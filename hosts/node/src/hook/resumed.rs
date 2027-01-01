@@ -6,15 +6,15 @@ use super::live_import::SessionLog;
 use super::turn_walk::{self, PlacedWalk, TurnWalk};
 use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
-    KEPT_BY, MACHINE, NOT_KEPT_WHOLE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE,
-    ROOM_TURNS, THREAD_VAR, TOOK, UNREAD, asks_digest, close_killed_starts, close_sessionless_in,
-    closing_text, current_seat, doors_taken, exchange, flat, harness_gone, harness_lines,
-    is_harness_line, keep_mark, kept_by_live, lineage, mark_closed, mark_line, mark_open,
-    mark_opened, marked_harness, newest_room_args, one_line, open_file, open_in_room, opened_of,
+    MACHINE, NOT_KEPT_WHOLE, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE, ROOM_TURNS,
+    THREAD_VAR, TOOK, UNREAD, asks_digest, beat_age, close_killed_starts, close_sessionless_in,
+    closing_text, current_seat, doors_taken, exchange, flat, harness_gone, is_harness_line,
+    keep_mark, kept_by_live, lineage, mark_closed, mark_header, mark_line, mark_open, mark_opened,
+    marked_harness, newest_room_args, one_line, open_file, open_in_room, open_marks, opened_of,
     over_ssh, own_turn, owner_words, pause_before, refusal_code, result_of, same_harness,
     same_machine, server_gone, session_file, session_named, session_of, sessionless_mark,
     sessionless_marks, standing, text_of, this_machine, turn_args, utc_text, view, whole_text,
-    words_of,
+    words_of, write_open_mark,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -27,27 +27,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// cannot be reached while reconciling an interrupted earlier opening.
 pub const INTERRUPTED_TURNS: &str = "sessions-interrupted";
 
-/// Mark file line binding the thread anchor of an open turn written in a thread.
 const THREAD_LINE: &str = "thread ";
-/// Mark file line binding the actual posted turn ID of an open turn.
 const TURN_LINE: &str = "turn ";
-/// Mark file line binding the normalized whole-ask FNV-1a digest (never raw prompt text).
+/// Only the normalized whole-ask digest may be written to a mark.
 const ASKS_LINE: &str = "asks ";
-/// Mark file line binding the place JSON of an open turn.
 const PLACE_LINE: &str = "place ";
-/// Mark file line that names the transcript of an open turn's start and how long it was then: the turn begins there.
+/// Transcript name and byte length when the turn opened.
 const LOG_LINE: &str = "log ";
-/// Mark file line recording when another ask cut this open turn (epoch ms) and that ask's digest alone.
+/// Epoch milliseconds and the digest of the cutting ask.
 const CUT_LINE: &str = "cut ";
-/// Mark file line recording the transcript stretch of this open turn up to its recorded cut.
 const CUT_LOG_LINE: &str = "cut-log ";
-/// Mark file line naming a note ID already booked by another turn of this session while this mark stood.
 const BOOKED_LINE: &str = "booked ";
-/// Mark file line of a start that went on with the open turn in a new process: the digest of what it was asked.
 const WENT_ON: &str = "went on ";
-/// Mark file line recording where the transcript stood when the preceding `went on ` start ran.
-/// Shares the `went on ` prefix so older programs classify it as metadata (`is_mark_meta`) and
-/// ignore it cleanly while keeping the preceding `went on <digest>` line.
+/// The shared prefix lets older programs ignore the log position while
+/// keeping the preceding `went on <digest>` line.
 const WENT_ON_LOG: &str = "went on log ";
 
 /// The fields of an interruption record beside its own: the transcript stretch until the cut, the
@@ -81,20 +74,30 @@ fn read_mark_text_for_end(folder: &Path, session: &str, killed: bool) -> Option<
         .or_else(|| killed.then(|| closing_text(&file)).flatten())
 }
 
-/// Whether a line in a mark file is bound metadata rather than a process lineage entry.
+/// Turn fields follow a session to its next harness. Match `went on log`
+/// before its shorter legacy prefix.
+fn turn_field(line: &str) -> Option<(&'static str, &str)> {
+    const FIELDS: &[&str] = &[
+        PLACE_LINE,
+        ROOM_LINE,
+        THREAD_LINE,
+        TURN_LINE,
+        ASKS_LINE,
+        TOOK,
+        LOG_LINE,
+        CUT_LINE,
+        CUT_LOG_LINE,
+        BOOKED_LINE,
+        WENT_ON_LOG,
+        WENT_ON,
+    ];
+    FIELDS
+        .iter()
+        .find_map(|&key| line.strip_prefix(key).map(|value| (key, value)))
+}
+
 pub(super) fn is_mark_meta(line: &str) -> bool {
-    line.starts_with(ROOM_LINE)
-        || line.starts_with(THREAD_LINE)
-        || line.starts_with(TURN_LINE)
-        || line.starts_with(ASKS_LINE)
-        || line.starts_with(TOOK)
-        || line.starts_with(PLACE_LINE)
-        || line.starts_with(LOG_LINE)
-        || line.starts_with(CUT_LINE)
-        || line.starts_with(CUT_LOG_LINE)
-        || line.starts_with(BOOKED_LINE)
-        || line.starts_with(WENT_ON)
-        || is_harness_line(line)
+    turn_field(line).is_some() || is_harness_line(line)
 }
 
 /// Normalized whole-ask FNV-1a 64-bit digest (16 hex chars); carries no prompt text.
@@ -218,40 +221,36 @@ impl OpenMark {
         let mut cut_said: Option<Stretch> = None;
         let mut booked = BTreeSet::new();
         let mut went_on: Vec<WentOn> = Vec::new();
-        for line in lines {
-            if let Some(v) = line.strip_prefix(PLACE_LINE).filter(|v| !v.is_empty()) {
-                place = Some(v.to_string());
-            } else if let Some(v) = line.strip_prefix(ROOM_LINE).filter(|v| !v.is_empty()) {
-                room = Some(v.to_string());
-            } else if let Some(v) = line.strip_prefix(TURN_LINE).filter(|v| !v.is_empty()) {
-                turn = Some(v.to_string());
-            } else if let Some(v) = line.strip_prefix(ASKS_LINE) {
-                asks = BoundAsk::parse(v);
-            } else if let Some(v) = line.strip_prefix(TOOK).filter(|v| !v.is_empty()) {
-                took.push(v.to_string());
-            } else if let Some(v) = line.strip_prefix(LOG_LINE) {
-                log = Transcript::marked(v);
-            } else if let Some(v) = line.strip_prefix(CUT_LINE) {
-                if cut_at.is_none()
-                    && let Some((at, digest)) = v.split_once(' ')
-                    && let (Ok(at), Some(by)) = (at.parse::<u64>(), AskDigest::parse(digest))
-                {
-                    cut_at = Some((at, by));
+        for (key, value) in lines.filter_map(turn_field) {
+            match key {
+                PLACE_LINE => place = Some(value.to_owned()),
+                ROOM_LINE => room = Some(value.to_owned()),
+                TURN_LINE => turn = Some(value.to_owned()),
+                ASKS_LINE => asks = BoundAsk::parse(value),
+                TOOK => took.push(value.to_owned()),
+                LOG_LINE => log = Transcript::marked(value),
+                CUT_LINE if cut_at.is_none() => {
+                    if let Some((at, digest)) = value.split_once(' ')
+                        && let (Ok(at), Some(by)) = (at.parse(), AskDigest::parse(digest))
+                    {
+                        cut_at = Some((at, by));
+                    }
                 }
-            } else if let Some(v) = line.strip_prefix(CUT_LOG_LINE) {
-                if cut_said.is_none() {
-                    cut_said = Stretch::marked(v);
+                CUT_LOG_LINE if cut_said.is_none() => cut_said = Stretch::marked(value),
+                BOOKED_LINE => {
+                    booked.insert(value.to_owned());
                 }
-            } else if let Some(v) = line.strip_prefix(BOOKED_LINE).filter(|v| !v.is_empty()) {
-                booked.insert(v.to_string());
-            } else if let Some(v) = line.strip_prefix(WENT_ON_LOG) {
-                if let Some(last) = went_on.last_mut().filter(|w| w.log.is_none()) {
-                    last.log = Transcript::marked(v);
+                WENT_ON_LOG => {
+                    if let Some(last) = went_on.last_mut().filter(|w| w.log.is_none()) {
+                        last.log = Transcript::marked(value);
+                    }
                 }
-            } else if let Some(v) = line.strip_prefix(WENT_ON) {
-                if let Some(ask) = BoundAsk::parse(v) {
-                    went_on.push(WentOn { ask, log: None });
+                WENT_ON => {
+                    if let Some(ask) = BoundAsk::parse(value) {
+                        went_on.push(WentOn { ask, log: None });
+                    }
                 }
+                _ => {}
             }
         }
         let cut = cut_at.map(|(at, by)| RecordedCut {
@@ -853,9 +852,8 @@ fn ran_here(text: &str, mine: &[String]) -> bool {
     same_machine(theirs, their_boot, ours, our_boot) && their_client == our_client
 }
 
-/// The mark `text` of `session` is bound to this process, as [`adopt_door_mark`] binds a door's: it names this process
-/// and those above it, so the new harness's door finds the turn there and nobody takes the session for gone; it keeps
-/// what it held (the room, the FIRST ask, where the transcript began), and what this process was `asked` beside it.
+/// The original ask and log position still identify the turn. Append each
+/// continuation after all earlier turn fields, including repeats.
 fn bind_anew(
     folder: &Path,
     session: &str,
@@ -863,16 +861,17 @@ fn bind_anew(
     asked: &str,
     transcript: Option<&Transcript>,
 ) {
-    let mut added = vec![format!("{WENT_ON}{}", BoundAsk::of(asked).digest_str())];
-    if let Some(log) = transcript {
-        added.push(format!("{WENT_ON_LOG}{}", log.line()));
-    }
-    let kept = text
+    let mut fields: Vec<String> = text
         .lines()
         .map(str::trim)
-        .filter(|line| is_mark_meta(line));
-    let bound: Vec<String> = kept.map(str::to_owned).chain(added).collect();
-    write_open_mark(folder, session, &bound);
+        .filter(|line| turn_field(line).is_some())
+        .map(str::to_owned)
+        .collect();
+    fields.push(format!("{WENT_ON}{}", BoundAsk::of(asked).digest_str()));
+    if let Some(log) = transcript {
+        fields.push(format!("{WENT_ON_LOG}{}", log.line()));
+    }
+    write_open_mark(folder, session, Some(&fields));
 }
 
 /// Whether the turn of the mark `open` stands open in the vault, as `read` gives it. A vault that does not answer says
@@ -1138,7 +1137,6 @@ pub(super) fn finish_opening(
     }
     if room.is_none()
         && let (Some(folder), Some(mark)) = (hook.folder.as_deref(), mark)
-        && !open_file(folder, mark).exists()
     {
         mark_open(folder, mark);
     }
@@ -1180,16 +1178,12 @@ pub(super) fn open_elsewhere(
     room: Option<&str>,
 ) -> Vec<OpenElsewhere> {
     let own = session.and_then(|session| OpenMark::read(folder, session)?.turn);
-    let files = std::fs::read_dir(folder.join(OPEN_TURNS));
-    let mut open: Vec<(u128, OpenElsewhere)> = files
+    let mut open: Vec<(u128, OpenElsewhere)> = open_marks(folder)
         .into_iter()
         .flatten()
-        .flatten()
-        .filter(|file| file.path().extension().is_none())
-        .filter_map(|file| {
-            let text = std::fs::read_to_string(file.path()).ok()?;
-            let at = text.lines().nth(1)?.trim().parse().ok()?;
-            Some((at, held_elsewhere(&text, room)?))
+        .filter_map(|(_, text)| {
+            let (_, at, _) = mark_header(&text);
+            Some((at?, held_elsewhere(&text, room)?))
         })
         .filter(|(_, open)| Some(&open.turn) != own.as_ref())
         .collect();
@@ -1474,13 +1468,10 @@ pub(super) fn find_adoptable_door_in(
     if session.is_some_and(|s| s.starts_with(DOOR_SESSION)) {
         return None;
     }
-    let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
+    let files = open_marks(folder).ok()?;
     let reach = DoorReach::here(room, thread);
-    // of equally new marks, the last read, as before
     files
-        .flatten()
-        .filter(|f| f.path().extension().is_none())
-        .filter_map(|file| reach.adoptable(&file))
+        .filter_map(|(file, text)| reach.adoptable(&file, &text))
         .max_by_key(|(at, _)| *at)
         .map(|(_, door)| door)
 }
@@ -1511,23 +1502,20 @@ impl<'a> DoorReach<'a> {
     /// start's reach ([`Self::reaches`]), and its server is not gone ([`server_gone`]: on this
     /// machine its process ended or its pid names a process started at another time, or the
     /// machine started again; on another machine, its beat is older than the bound).
-    fn adoptable(&self, file: &std::fs::DirEntry) -> Option<(u128, String)> {
-        let text = std::fs::read_to_string(file.path()).ok()?;
-        let mut lines = text.lines().map(str::trim);
-        let theirs = lines.next().filter(|s| s.starts_with(DOOR_SESSION))?;
-        let at = lines
-            .next()
-            .and_then(|l| l.parse::<u128>().ok())
-            .unwrap_or(0);
+    fn adoptable(&self, file: &std::fs::DirEntry, text: &str) -> Option<(u128, String)> {
+        let (theirs, at, lines) = mark_header(text);
+        if !theirs.starts_with(DOOR_SESSION) {
+            return None;
+        }
         // after the door's hook start: the server that ran it, then the server's ancestors
         let server: Vec<&str> = lines.skip(1).collect();
-        let promptless = OpenMark::parse(&text)
+        let promptless = OpenMark::parse(text)
             .and_then(|m| m.asks)
             .is_none_or(|b| matches!(b, BoundAsk::Promptless));
         let adoptable = promptless
-            && self.reaches(&text, &server)
-            && server_gone(&text, beat_age(file.metadata(), self.now)).is_none();
-        adoptable.then(|| (at, theirs.to_string()))
+            && self.reaches(text, &server)
+            && server_gone(text, beat_age(file.metadata(), self.now)).is_none();
+        adoptable.then(|| (at.unwrap_or(0), theirs.to_string()))
     }
 
     /// ROOM ISOLATION: a mark that names a room is in reach only of a start told that room, and only
@@ -1546,55 +1534,6 @@ impl<'a> DoorReach<'a> {
             (Some(first), Some(room)) => open_in_room(text, room) && named.all(|r| r == first),
             (Some(_), None) => false,
         }
-    }
-}
-
-/// How many seconds ago the mark that `file` is about was last beaten (its time of change); none when not read.
-fn beat_age(file: std::io::Result<std::fs::Metadata>, now: SystemTime) -> Option<u64> {
-    let beaten = file.and_then(|m| m.modified()).ok()?;
-    now.duration_since(beaten).ok().map(|d| d.as_secs())
-}
-
-fn live_kept_by_lines(file: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(file) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with(KEPT_BY) && kept_by_live(l))
-        .map(str::to_string)
-        .collect()
-}
-
-fn write_open_mark(folder: &Path, session: &str, extras: &[String]) {
-    let at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let _ = std::fs::create_dir_all(folder.join(OPEN_TURNS));
-    let file = open_file(folder, session);
-    let preserved_kept = live_kept_by_lines(&file);
-    let staged = file.with_extension(format!("{}.part", std::process::id()));
-    let processes = lineage();
-    let harness = harness_lines(session, &processes);
-    let mut made = format!(
-        "{session}\n{at}\n{}\n{MACHINE}{}\n{harness}",
-        processes.join("\n"),
-        this_machine()
-    );
-    for kept in preserved_kept {
-        made.push_str(&kept);
-        made.push('\n');
-    }
-    for extra in extras {
-        // what names the harness and the scope is this process's, written above
-        if !extra.is_empty() && !is_harness_line(extra) {
-            made.push_str(extra);
-            made.push('\n');
-        }
-    }
-    if std::fs::write(&staged, made).is_ok() && std::fs::rename(&staged, &file).is_err() {
-        let _ = std::fs::remove_file(&staged);
     }
 }
 
@@ -1630,18 +1569,28 @@ pub(super) fn bind_open_mark_in(
     turn: &str,
     asked: &str,
 ) {
-    let mut extras = vec![format!("{ROOM_LINE}{room}")];
+    let mut fields = vec![format!("{ROOM_LINE}{room}")];
+    append_turn_fields(&mut fields, place, thread, Some(turn), asked);
+    write_open_mark(folder, mark, Some(&fields));
+}
+
+fn append_turn_fields(
+    fields: &mut Vec<String>,
+    place: Option<&str>,
+    thread: Option<&str>,
+    turn: Option<&str>,
+    asked: &str,
+) {
     if let Some(thread) = thread.filter(|t| !t.is_empty()) {
-        extras.push(format!("{THREAD_LINE}{thread}"));
+        fields.push(format!("{THREAD_LINE}{thread}"));
     }
     if let Some(place) = compact_place(place) {
-        extras.push(format!("{PLACE_LINE}{place}"));
+        fields.push(format!("{PLACE_LINE}{place}"));
     }
-    if !turn.is_empty() {
-        extras.push(format!("{TURN_LINE}{turn}"));
+    if let Some(turn) = turn.filter(|t| !t.is_empty()) {
+        fields.push(format!("{TURN_LINE}{turn}"));
     }
-    extras.push(format!("{ASKS_LINE}{}", BoundAsk::of(asked).digest_str()));
-    write_open_mark(folder, mark, &extras);
+    fields.push(format!("{ASKS_LINE}{}", BoundAsk::of(asked).digest_str()));
 }
 
 #[cfg(test)]
@@ -1688,21 +1637,12 @@ pub(super) fn adopt_door_mark_in(
         .and_then(mark_thread)
         .or(fallback_thread);
     let turn = door_mark.as_ref().and_then(|m| m.turn.as_deref());
-    let mut extras = vec![format!("{TOOK}{door}")];
+    let mut fields = vec![format!("{TOOK}{door}")];
     if let Some(room) = room.filter(|r| !r.is_empty()) {
-        extras.push(format!("{ROOM_LINE}{room}"));
+        fields.push(format!("{ROOM_LINE}{room}"));
     }
-    if let Some(thread) = thread.filter(|t| !t.is_empty()) {
-        extras.push(format!("{THREAD_LINE}{thread}"));
-    }
-    if let Some(place) = compact_place(place) {
-        extras.push(format!("{PLACE_LINE}{place}"));
-    }
-    if let Some(turn) = turn.filter(|t| !t.is_empty()) {
-        extras.push(format!("{TURN_LINE}{turn}"));
-    }
-    extras.push(format!("{ASKS_LINE}{}", BoundAsk::of(asked).digest_str()));
-    write_open_mark(folder, mark, &extras);
+    append_turn_fields(&mut fields, place, thread, turn, asked);
+    write_open_mark(folder, mark, Some(&fields));
     mark_closed(folder, door);
 }
 

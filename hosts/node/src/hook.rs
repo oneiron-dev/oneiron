@@ -1852,27 +1852,69 @@ fn open_file(folder: &std::path::Path, session: &str) -> PathBuf {
         .join(core_base::hex::encode(session.as_bytes()))
 }
 
-/// A start of `session` marks its turn open in the key folder: the session, the moment (nanoseconds since the epoch)
-/// and the start's processes ([`lineage`]). Nothing is said when it cannot be marked.
+/// Staged writes and marks claimed by a closer have extensions. Only a published
+/// mark can be adopted or closed by a second process.
+fn open_marks(
+    folder: &std::path::Path,
+) -> std::io::Result<impl Iterator<Item = (std::fs::DirEntry, String)>> {
+    let files = std::fs::read_dir(folder.join(OPEN_TURNS))?;
+    Ok(files.flatten().filter_map(|file| {
+        let path = file.path();
+        if path.extension().is_some() {
+            return None;
+        }
+        Some((file, std::fs::read_to_string(path).ok()?))
+    }))
+}
+
+fn mark_nanos(at: std::time::SystemTime) -> u128 {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+/// The first two lines are the session and epoch nanoseconds. Some readers
+/// can use a mark with no valid time, and process matching depends on line order.
+fn mark_header(text: &str) -> (&str, Option<u128>, impl Iterator<Item = &str>) {
+    let mut lines = text.lines().map(str::trim);
+    let session = lines.next().unwrap_or_default();
+    let at = lines.next().and_then(|line| line.parse().ok());
+    (session, at, lines)
+}
+
 fn mark_open(folder: &std::path::Path, session: &str) {
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    if !still_open(folder, session) {
+        write_open_mark(folder, session, None);
+    }
+}
+
+/// A bare start has no binding. When rebinding a turn, keep the live door servers
+/// that already claimed it, after the new process lineage and before the turn fields.
+fn write_open_mark(folder: &std::path::Path, session: &str, binding: Option<&[String]>) {
+    let at = mark_nanos(std::time::SystemTime::now());
     let _ = std::fs::create_dir_all(folder.join(OPEN_TURNS));
     let file = open_file(folder, session);
+    let previous = binding.and_then(|_| std::fs::read_to_string(&file).ok());
+    let keepers: Vec<_> = previous
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(KEPT_BY) && kept_by_live(line))
+        .collect();
     let staged = file.with_extension(format!("{}.part", std::process::id()));
-    // the machine line last (row m3-killed-start-is-closed-at-the-next): a later start of the seat tells by it whether
-    // the start's processes can be looked at from where it runs
-    // and a hook's start names its harness after it (row m3-killed-hook-start-is-closed-at-next): a later start of the
-    // seat tells by it whether the harness still lives
     let processes = lineage();
-    let harness = harness_lines(session, &processes);
-    let made = format!(
+    let harness = MarkNaming::get().lines(session, &processes);
+    let mut made = format!(
         "{session}\n{at}\n{}\n{MACHINE}{}\n{harness}",
         processes.join("\n"),
         this_machine()
     );
+    let fields = binding.unwrap_or_default().iter().map(String::as_str);
+    for line in keepers.into_iter().chain(fields) {
+        made.push_str(line);
+        made.push('\n');
+    }
     if std::fs::write(&staged, made).is_ok() && std::fs::rename(&staged, &file).is_err() {
         let _ = std::fs::remove_file(&staged);
     }
@@ -1957,19 +1999,14 @@ fn doors_taken(
     let Some(digest) = asked.map(|a| format!("{HOOK_SESSION}{}-", asks_digest(a))) else {
         return Vec::new();
     };
-    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
-        return Vec::new();
-    };
-    files
+    open_marks(folder)
+        .into_iter()
         .flatten()
-        .filter(|f| f.path().extension().is_none())
-        .filter_map(|f| std::fs::read_to_string(f.path()).ok())
-        .filter(|t| {
-            t.lines()
-                .next()
-                .is_some_and(|s| s.trim().starts_with(&digest))
+        .filter(|(_, text)| {
+            let (session, ..) = mark_header(text);
+            session.starts_with(&digest)
         })
-        .flat_map(|t| took(&t))
+        .flat_map(|(_, text)| took(&text))
         .collect()
 }
 
@@ -2022,24 +2059,14 @@ fn mark_opened(folder: &std::path::Path, session: &str, room: &str) {
 /// whose start shares the nearest of this process's ancestors (the harness that started both), and of those that share
 /// the same, the newest; none when no turn is open.
 fn open_session(folder: &std::path::Path) -> Option<String> {
-    let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
+    let files = open_marks(folder).ok()?;
     let mine = lineage();
     let mut best: Option<(usize, u128, String)> = None;
-    for file in files.flatten() {
-        if file.path().extension().is_some() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(file.path()) else {
+    for (_, text) in files {
+        let (session, Some(at), lines) = mark_header(&text) else {
             continue;
         };
-        let mut lines = text.lines();
-        let (Some(session), Some(at)) = (
-            lines.next(),
-            lines.next().and_then(|a| a.trim().parse::<u128>().ok()),
-        ) else {
-            continue;
-        };
-        let theirs: BTreeSet<&str> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
+        let theirs: BTreeSet<&str> = lines.filter(|l| !l.is_empty()).collect();
         let near = mine
             .iter()
             .position(|p| theirs.contains(p.as_str()))
@@ -2075,10 +2102,7 @@ fn asks_digest(asked: &str) -> String {
 /// The session a start that names none marks its turn open under: [`HOOK_SESSION`], the digest of its asks, its
 /// process and its moment.
 fn sessionless_mark(asked: &str) -> String {
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let at = mark_nanos(std::time::SystemTime::now());
     format!(
         "{HOOK_SESSION}{}-{}-{at}",
         asks_digest(asked),
@@ -2109,30 +2133,26 @@ fn sessionless_marks(
     room: Option<&str>,
     thread: Option<&str>,
 ) -> Vec<String> {
-    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
+    let Ok(files) = open_marks(folder) else {
         return Vec::new();
     };
     let mine = lineage();
     let ours: Vec<&str> = mine.iter().skip(1).take(2).map(String::as_str).collect();
     let digest = digest.map(|digest| format!("{HOOK_SESSION}{digest}-"));
     let mut marks: Vec<(String, u128, Vec<String>)> = Vec::new();
-    for file in files.flatten().filter(|f| f.path().extension().is_none()) {
-        let Ok(text) = std::fs::read_to_string(file.path()) else {
-            continue;
-        };
+    for (_, text) in files {
         if let Some(stands_in) = mark_room(&text)
             && (room.is_some_and(|room| room != stands_in)
                 || !resumed::thread_matches(resumed::mark_thread(&text), thread))
         {
             continue;
         }
-        let mut lines = text.lines().map(str::trim);
-        let (Some(theirs), Some(at)) = (
-            lines.next().filter(|s| s.starts_with(HOOK_SESSION)),
-            lines.next().and_then(|a| a.parse::<u128>().ok()),
-        ) else {
+        let (theirs, Some(at), lines) = mark_header(&text) else {
             continue;
         };
+        if !theirs.starts_with(HOOK_SESSION) {
+            continue;
+        }
         let processes = lines
             .filter(|l| {
                 !l.is_empty()
@@ -2211,7 +2231,7 @@ fn start_given_for(
     by_room: bool,
     far: bool,
 ) -> bool {
-    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
+    let Ok(files) = open_marks(folder) else {
         return false;
     };
     let mine = lineage();
@@ -2232,25 +2252,12 @@ fn start_given_for(
     }
     let now = std::time::SystemTime::now();
     let found = files
-        .flatten()
-        .filter(|f| f.path().extension().is_none())
-        .filter_map(|file| {
-            let text = std::fs::read_to_string(file.path()).ok()?;
-            let mut lines = text.lines().map(str::trim);
-            let theirs = lines
-                .next()
-                .filter(|s| !s.is_empty() && !s.starts_with(DOOR_SESSION))?;
-            let at = lines
-                .next()
-                .and_then(|a| a.parse::<u128>().ok())
-                .unwrap_or(0);
-            let beat_age = file
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|m| now.duration_since(m).ok())
-                .map(|d| d.as_secs());
-            if harness_gone(&text, beat_age).is_some() {
+        .filter_map(|(file, text)| {
+            let (theirs, at, lines) = mark_header(&text);
+            if theirs.is_empty() || theirs.starts_with(DOOR_SESSION) {
+                return None;
+            }
+            if harness_gone(&text, beat_age(file.metadata(), now)).is_some() {
                 return None;
             }
             // the mark's processes: the hook start, its parent, its grandparent
@@ -2268,7 +2275,7 @@ fn start_given_for(
             // and not open in another room
             let far_match = far && !other_room && !other_thread && free;
             let kin = !other_room && !other_thread && free && same_harness(&mine, &hook);
-            (far_match || joined || kin).then(|| (kin, at, theirs.to_string()))
+            (far_match || joined || kin).then(|| (kin, at.unwrap_or(0), theirs.to_string()))
         })
         .max_by_key(|(kin, at, _)| (*kin, *at))
         .map(|(_, _, theirs)| theirs);
@@ -2555,11 +2562,6 @@ fn marked_harness(processes: &[String]) -> String {
     MarkNaming::get().harness_of(processes)
 }
 
-/// The lines a start's mark of `session` names its harness and its scope by ([`MarkNaming::lines`]).
-fn harness_lines(session: &str, processes: &[String]) -> String {
-    MarkNaming::get().lines(session, processes)
-}
-
 impl MarkNaming {
     fn harness_of(&self, processes: &[String]) -> String {
         self.harness
@@ -2584,7 +2586,6 @@ impl MarkNaming {
     }
 }
 
-/// Whether a line of a mark is one [`harness_lines`] writes: a rewrite of the mark writes them anew.
 fn is_harness_line(line: &str) -> bool {
     line.starts_with(HARNESS_SOURCE) || line.starts_with(SCOPE_LINE)
 }
@@ -2614,21 +2615,14 @@ fn harness_named(text: &str) -> bool {
 /// process's end for the turn's yet. A named harness, a harness at the far end of an ssh (judged by the servers that
 /// took the mark) and a mark of long ago are in no grace.
 fn in_grace(text: &str, now: std::time::SystemTime) -> bool {
-    let Some(at) = text
-        .lines()
-        .nth(1)
-        .and_then(|l| l.trim().parse::<u128>().ok())
-    else {
+    let (_, Some(at), _) = mark_header(text) else {
         return false;
     };
     let local = text
         .lines()
         .find_map(|l| l.trim().strip_prefix(HARNESS))
         .is_some_and(|h| h.contains('/') && !h.starts_with("far"));
-    let now = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let now = mark_nanos(now);
     let grace = u128::from(HARNESS_GONE_GRACE_SECONDS) * 1_000_000_000;
     local && !harness_named(text) && now.saturating_sub(at) < grace
 }
@@ -2803,27 +2797,17 @@ impl OpenUnknown {
     }
 }
 
-/// Age of an open mark in seconds, from both when it began (line 2, nanoseconds) and its file's last change.
-fn mark_age_seconds(
-    text: &str,
-    modified: Option<std::time::SystemTime>,
-    now: std::time::SystemTime,
-) -> u64 {
-    let now_ns = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let began_age = text
-        .lines()
-        .nth(1)
-        .and_then(|l| l.trim().parse::<u128>().ok())
+fn beat_age(file: std::io::Result<std::fs::Metadata>, now: std::time::SystemTime) -> Option<u64> {
+    let beaten = file.and_then(|m| m.modified()).ok()?;
+    now.duration_since(beaten).ok().map(|d| d.as_secs())
+}
+
+fn mark_age_seconds(began: Option<u128>, beat_age: Option<u64>, now: std::time::SystemTime) -> u64 {
+    let now_ns = mark_nanos(now);
+    let began_age = began
         .map(|at| (now_ns.saturating_sub(at) / 1_000_000_000) as u64)
         .unwrap_or(0);
-    let beat_age = modified
-        .and_then(|m| now.duration_since(m).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    began_age.max(beat_age)
+    began_age.max(beat_age.unwrap_or(0))
 }
 
 /// Open turns in `folder` whose marks nobody took and whose harness cannot be looked at from here
@@ -2838,30 +2822,20 @@ fn open_unknown_turns(
     let in_elsewhere: BTreeSet<&str> = elsewhere.iter().map(|open| open.turn.as_str()).collect();
     let here = this_machine();
     let now = std::time::SystemTime::now();
-    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
+    let Ok(files) = open_marks(folder) else {
         return (Vec::new(), BTreeMap::new());
     };
     let mut here_open: Vec<(u128, OpenUnknown)> = Vec::new();
     let mut elsewhere_ages: BTreeMap<String, u64> = BTreeMap::new();
-    for file in files.flatten() {
-        let path = file.path();
-        if path.extension().is_some() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+    for (file, text) in files {
         let Some(mark) = resumed::OpenMark::parse(&text) else {
             continue;
         };
         if mark.session.starts_with(DOOR_SESSION) || Some(mark.session.as_str()) == session {
             continue;
         }
-        let modified = file.metadata().and_then(|m| m.modified()).ok();
-        let beat_age = modified
-            .and_then(|m| now.duration_since(m).ok())
-            .map(|d| d.as_secs());
-        if harness_state_on(&text, beat_age, &here) != HarnessState::Unknown {
+        let beat = beat_age(file.metadata(), now);
+        if harness_state_on(&text, beat, &here) != HarnessState::Unknown {
             continue;
         }
         let (Some(room), Some(turn)) = (mark.room, mark.turn) else {
@@ -2870,18 +2844,14 @@ fn open_unknown_turns(
         if Some(&turn) == own.as_ref() {
             continue;
         }
-        let age = mark_age_seconds(&text, modified, now);
+        let (_, at, _) = mark_header(&text);
+        let age = mark_age_seconds(at, beat, now);
         if in_elsewhere.contains(turn.as_str()) {
             elsewhere_ages.insert(turn, age);
             continue;
         }
-        let at = text
-            .lines()
-            .nth(1)
-            .and_then(|l| l.trim().parse::<u128>().ok())
-            .unwrap_or(0);
         here_open.push((
-            at,
+            at.unwrap_or(0),
             OpenUnknown {
                 label: format!("unknown.{READ_TURN} {}", mark.session),
                 session: mark.session,
@@ -3196,7 +3166,7 @@ fn close_killed_starts(
     session: Option<&str>,
 ) -> Option<String> {
     let (place, room) = (hook.place.as_deref(), hook.room.as_deref());
-    let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
+    let files = open_marks(folder).ok()?;
     let now = std::time::SystemTime::now();
     let found_at = utc_text(
         now.duration_since(std::time::UNIX_EPOCH)
@@ -3205,21 +3175,9 @@ fn close_killed_starts(
     );
     let mut closed: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
-    for file in files.flatten() {
-        let path = file.path();
-        if path.extension().is_some() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        // the door's starts, the starts of hooks that named no session (row m3-killed-hook-start-is-closed-at-next),
-        // and the starts of hooks that named their session (row m3-killed-named-session-closed-at-next); never the
-        // starting session's own
-        let Some(theirs) = text.lines().next().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if Some(theirs) == session {
+    for (file, text) in files {
+        let (theirs, ..) = mark_header(&text);
+        if theirs.is_empty() || Some(theirs) == session {
             continue;
         }
         let door = theirs.starts_with(DOOR_SESSION);
@@ -3249,6 +3207,7 @@ fn close_killed_starts(
             continue;
         }
         // the mark is taken by this start alone; a start that lost the race leaves it to the one that won
+        let path = file.path();
         let taken = path.with_extension(format!("{}.closing", std::process::id()));
         if std::fs::rename(&path, &taken).is_err() {
             continue;
@@ -3355,12 +3314,9 @@ fn seconds_of(at: std::time::SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-/// When the start of a mark (its text) began, as UTC text: its second line, the moment in nanoseconds since the epoch.
 fn mark_began(text: &str) -> String {
-    text.lines()
-        .nth(1)
-        .and_then(|l| l.trim().parse::<u128>().ok())
-        .map(|n| utc_text((n / 1_000_000_000) as u64))
+    let (_, at, _) = mark_header(text);
+    at.map(|n| utc_text((n / 1_000_000_000) as u64))
         .unwrap_or_else(|| "not read".into())
 }
 
