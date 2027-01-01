@@ -31,7 +31,7 @@
 //! as running while any process of its cgroup lives (`ExitType=cgroup`): the end is the whole
 //! tree empty, not the exit of its first process.
 
-use crate::check::device_path;
+use crate::check::{apart, device_path, is_absolute_plain};
 use crate::{Backend, Bounds, Cause, End, Error, Failed, Linux, Observation, Plan, Request};
 use core_pack_api::base::{Id, hex};
 use core_pack_api::rows::scope::Moment;
@@ -43,6 +43,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod timing;
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 
@@ -117,16 +119,6 @@ const PLAIN_SHM_MOUNT: &str = "/dev/shm:ro";
 /// memory, since card units do not set `PrivateDevices=yes`).
 const CARD_SHM_MOUNT: &str = "/dev/shm:mode=1777,nosuid,nodev";
 
-/// Host socket node inside `/dev` closed on a card unit (when `/dev/log` is a real socket node
-/// rather than a symlink into the empty `/run`).
-const CARD_CLOSED_IN_DEV: &[&str] = &["/dev/log"];
-
-/// Host paths under `/run` explicitly given back to a card unit by name, read-only, because the
-/// card proof showed the driver needs them. Empty: the third card proof (25 Dec 03:47, RTX 4090,
-/// systemd 262) showed CUDA's steps need neither `/run/nvidia-persistenced` nor
-/// `/run/ssh-unix-local`.
-const CARD_DRIVER_RUN_PATHS: &[&str] = &[];
-
 /// Subdirectory inside a card unit's own scratch holding its compiled CUDA kernels.
 const KERNEL_CACHE_DIR: &str = "cuda-cache";
 
@@ -134,7 +126,7 @@ const KERNEL_CACHE_DIR: &str = "cuda-cache";
 const KERNEL_CACHE_ENV: &str = "CUDA_CACHE_PATH";
 
 /// Where an `Exec*` line or host act runs with respect to the job unit's mount-namespace view.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActPlacement {
     InsideUnitView,
@@ -142,7 +134,7 @@ enum ActPlacement {
 }
 
 /// One `Exec*` line or host act written by `host-job-unit` into any systemd unit.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct UnitAct {
     name: &'static str,
@@ -152,15 +144,7 @@ struct UnitAct {
     needs: &'static str,
 }
 
-/// Complete sweep of every `Exec*` line and host act written by `host-job-unit`.
-///
-/// Only the job's own entry runs inside the job unit's mount view (`TemporaryFileSystem=/:ro` +
-/// `MountAPIVFS=yes` + named binds). Every host act (the recorder on success/failure and the
-/// cutoff) runs in its own separate transient host service outside the job unit's mount view and
-/// slice: in systemd 262, neither `+` nor `!` skips `TemporaryFileSystem=` or
-/// `BindPaths=`/`BindReadOnlyPaths=`, and `+` clears `MountAPIVFS=yes` while keeping
-/// `TemporaryFileSystem=/:ro`, causing `setup_namespace()` to fail with `226/NAMESPACE`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 const UNIT_ACTS: &[UnitAct] = &[
     UnitAct {
         name: "job-entry",
@@ -234,34 +218,6 @@ impl RecorderTrigger {
     }
 }
 
-/// Builder for a separate transient host-act unit (`Type=oneshot`) that runs strictly outside the
-/// job unit's mount-namespace view and slice. By construction it carries no `TemporaryFileSystem=`,
-/// `BindPaths=`, `BindReadOnlyPaths=`, `MountAPIVFS=`, `--uid`, or `--slice`.
-struct HostActUnit {
-    unit_base: String,
-    trigger_args: Vec<String>,
-    script: String,
-    dir: String,
-    job_unit: String,
-}
-
-impl HostActUnit {
-    fn into_systemd_run_args(self) -> Vec<String> {
-        let mut args = vec![format!("--unit={}", self.unit_base)];
-        args.extend(self.trigger_args);
-        args.extend([
-            "--property=Type=oneshot".to_string(),
-            "--expand-environment=no".to_string(),
-            "--".to_string(),
-            "/bin/sh".to_string(),
-            self.script,
-            self.dir,
-            self.job_unit,
-        ]);
-        args
-    }
-}
-
 /// Run by the manager in its own host-view oneshot service (`<unit>-record-ok.service` on
 /// `OnSuccess=` or `<unit>-record-fail.service` on `OnFailure=`), after the job unit's whole
 /// cgroup is empty: writes the release evidence once. Its first line is the job unit's invocation
@@ -304,9 +260,7 @@ impl Backend for Linux {
             fs::symlink_metadata(&request.scratch).map_err(|_| Error::Isolation)?;
         let caller_uid = own_uid()?;
         let owned_by_caller = scratch_before.is_dir() && scratch_before.uid() == caller_uid;
-        let named = base_paths()
-            .chain(readable(request))
-            .chain([request.scratch.clone()])
+        let named = bind_paths(request)
             .chain(nodes(&request.bounds))
             .all(|path| safe(&path));
         if !scratch_before.is_dir() || !named || disk(&request.scratch)? > request.bounds.disk_bytes
@@ -316,7 +270,7 @@ impl Backend for Linux {
         // When the caller just created the scratch (owned by us, private), prepare
         // `<scratch>/cuda-cache` before handing `scratch` to `uid`, leaving no race window.
         if owned_by_caller && scratch_before.mode() & 0o007 == 0 {
-            let _ = KernelCache::prepare(request, uid, true);
+            let _ = KernelCache::prepare(request, caller_uid, uid);
         }
         given_to(&request.scratch, uid)?;
         let scratch = fs::symlink_metadata(&request.scratch).map_err(|_| Error::Isolation)?;
@@ -325,17 +279,11 @@ impl Backend for Linux {
             return Err(Error::Isolation);
         }
         if !owned_by_caller {
-            let _ = KernelCache::prepare(request, uid, false);
+            let _ = KernelCache::prepare(request, uid, uid);
         }
         let owner_paths =
             check_owner_readable_paths(&self.owner_readable()).map_err(Error::Failed)?;
-        check_bindable(
-            base_paths()
-                .chain(readable(request))
-                .chain([request.scratch.clone()])
-                .chain(owner_paths),
-        )
-        .map_err(Error::Failed)?;
+        check_bindable(bind_paths(request).chain(owner_paths)).map_err(Error::Failed)?;
         slice(plan)
     }
 
@@ -359,27 +307,25 @@ impl Backend for Linux {
         };
         let state = show(&service, "ActiveState").unwrap_or_default();
         let still = state.get("ActiveState").map(String::as_str);
-        if failed.status.is_some() && matches!(still, Some("inactive" | "failed")) {
-            let failed = match check_bindable(
-                base_paths()
-                    .chain(readable(&plan.request))
-                    .chain([plan.request.scratch.clone()])
-                    .chain(self.owner_readable()),
-            ) {
-                Err(bind_err) if !failed.stderr.contains(&bind_err.stderr) => {
-                    let detail = if failed.stderr.is_empty() {
-                        bind_err.stderr
-                    } else {
-                        format!("{}; {}", failed.stderr, bind_err.stderr)
-                    };
-                    Failed::new(&failed.command, failed.status, &detail)
-                }
-                _ => failed,
-            };
-            Err(Error::Failed(failed))
-        } else {
-            Err(Error::Unknown)
+        if failed.status.is_none() || !matches!(still, Some("inactive" | "failed")) {
+            return Err(Error::Unknown);
         }
+        let paths = bind_paths(&plan.request).chain(self.owner_readable());
+        if let Err(bind) = check_bindable(paths)
+            && !failed.stderr.contains(&bind.stderr)
+        {
+            let detail = if failed.stderr.is_empty() {
+                bind.stderr
+            } else {
+                format!("{}; {}", failed.stderr, bind.stderr)
+            };
+            return Err(Error::Failed(Failed::new(
+                &failed.command,
+                failed.status,
+                &detail,
+            )));
+        }
+        Err(Error::Failed(failed))
     }
 
     fn observe(&self, plan: &Plan) -> Result<Observation, Error> {
@@ -390,30 +336,28 @@ impl Backend for Linux {
         if field("LoadState") != "loaded" {
             return Ok(Observation::Unknown);
         }
-        if !matches!(field("ActiveState"), "inactive" | "failed") {
-            return Ok(Observation::Live);
-        }
+        let trigger = match field("ActiveState") {
+            "failed" => RecorderTrigger::OnFailure,
+            "inactive" => RecorderTrigger::OnSuccess,
+            _ => return Ok(Observation::Live),
+        };
         let started = micros(&service, "InactiveExitTimestamp")?;
         let ended = micros(&service, "InactiveEnterTimestamp")?;
         if started == 0 || ended < started {
             return Ok(Observation::Unknown);
         }
-        if !slice_empty(plan)? {
-            return Ok(Observation::Live);
-        }
-        let recorder_trigger = match field("ActiveState") {
-            "failed" => RecorderTrigger::OnFailure,
-            _ => RecorderTrigger::OnSuccess,
-        };
-        if recorder_busy(&recorder_trigger.service_name(&plan.unit))? {
+        if !slice_empty(plan)? || recorder_busy(&trigger.service_name(&plan.unit))? {
             return Ok(Observation::Live);
         }
         let cutoff = micros(
             &format!("{}-cutoff.service", plan.unit),
             "InactiveExitTimestamp",
         )?;
-        let exit = (field("ExecMainCode") == "1").then(|| field("ExecMainStatus").parse().ok());
-        let exit = exit.flatten();
+        let exit = if field("ExecMainCode") == "1" {
+            field("ExecMainStatus").parse().ok()
+        } else {
+            None
+        };
         Ok(Observation::Empty(End {
             key: plan.request.key,
             unit: plan.unit.clone(),
@@ -459,36 +403,35 @@ impl Backend for Linux {
     }
 
     fn set_owner_readable(&self, paths: Vec<PathBuf>) {
-        match self.owner_readable.write() {
-            Ok(mut guard) => *guard = paths,
-            Err(poisoned) => *poisoned.into_inner() = paths,
-        }
+        *self
+            .owner_readable
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = paths;
     }
 }
 
 /// Every unit `isolate` and `arm` made: triggers before their services, services before the slice.
 fn armed_units(plan: &Plan) -> [String; 8] {
+    let unit = &plan.unit;
+    let [ok, failed] = RecorderTrigger::ALL.map(|trigger| trigger.unit_base(unit));
     [
-        ".path",
-        "-cutoff.timer",
-        "-record-ok.path",
-        "-record-fail.path",
-        ".service",
-        "-record-ok.service",
-        "-record-fail.service",
-        ".slice",
+        format!("{unit}.path"),
+        format!("{unit}-cutoff.timer"),
+        format!("{ok}.path"),
+        format!("{failed}.path"),
+        format!("{unit}.service"),
+        format!("{ok}.service"),
+        format!("{failed}.service"),
+        format!("{unit}.slice"),
     ]
-    .map(|kind| format!("{}{kind}", plan.unit))
 }
 
-/// The last step of `isolate`: the manager starts the slice with the bounds of the whole tree.
 fn slice(plan: &Plan) -> Result<(), Error> {
     run("busctl", &slice_call(plan))
         .map(drop)
         .map_err(Error::Failed)
 }
 
-/// The steps of `arm`, in their order; the first that fails says why.
 fn arming(plan: &Plan, recorder: &Path, owner_readable: &[PathBuf]) -> Result<(), Failed> {
     if !safe(recorder) {
         let why = "the manager's property syntax does not take this path as written";
@@ -513,7 +456,10 @@ fn arming(plan: &Plan, recorder: &Path, owner_readable: &[PathBuf]) -> Result<()
     for trigger in RecorderTrigger::ALL {
         run("systemd-run", &recorder_service(plan, recorder, trigger))?;
     }
-    let at = plan.term.0.saturating_sub(margin(plan));
+    let at = plan
+        .term
+        .0
+        .saturating_sub(timing::stop(plan.request.bounds.grace_ms).margin_ms);
     let now = now_ms().ok_or_else(|| step("arm", "the clock reads before 1970"))?;
     let Some(after) = at.checked_sub(now).filter(|ms| *ms > 0) else {
         let why = format!("the cutoff, due at {at} ms, is not ahead of the clock at {now} ms");
@@ -547,20 +493,6 @@ fn release_of(invocation: &str) -> Option<Id> {
     crate::journal::id_of(&format!("01{invocation}{}", "0".repeat(32))).ok()
 }
 
-/// The margin the manager's own latency may use before `term` and before the deadline.
-fn margin(plan: &Plan) -> u64 {
-    (plan.request.bounds.grace_ms / 8).min(50)
-}
-
-/// From TERM to KILL: the grace less three margins, never zero (zero means no limit).
-fn stop_ms(plan: &Plan) -> u64 {
-    plan.request
-        .bounds
-        .grace_ms
-        .saturating_sub(3 * margin(plan))
-        .max(1)
-}
-
 fn now_ms() -> Option<u64> {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     u64::try_from(since.as_millis()).ok()
@@ -577,91 +509,62 @@ fn base_paths() -> impl Iterator<Item = PathBuf> {
     MACHINE_BASE.iter().map(|entry| PathBuf::from(entry.path))
 }
 
-/// Checks that every named host path to be bound exists and can be stat'd (following symlinks as
-/// systemd's `BindReadOnlyPaths=`/`BindPaths=` do). Any path that cannot be bound refuses the start
-/// and says the path.
-fn check_bindable(paths: impl IntoIterator<Item = PathBuf>) -> Result<(), Failed> {
+fn bind_paths(request: &Request) -> impl Iterator<Item = PathBuf> + '_ {
+    base_paths()
+        .chain(readable(request))
+        .chain([request.scratch.clone()])
+}
+
+fn bind_error(path: &Path, reason: impl std::fmt::Display) -> Failed {
+    let path = path.display();
+    step(
+        &format!("bind {path}"),
+        &format!("named path {path} cannot be bound: {reason}"),
+    )
+}
+
+// Follow symlinks here, as systemd does for BindReadOnlyPaths and BindPaths.
+fn check_bindable(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<(), Failed> {
     for path in paths {
-        if let Err(error) = fs::metadata(&path) {
-            return Err(step(
-                &format!("bind {}", path.display()),
-                &format!("named path {} cannot be bound: {error}", path.display()),
-            ));
-        }
+        fs::metadata(&path).map_err(|err| bind_error(path.as_ref(), err))?;
     }
     Ok(())
 }
 
-/// Normalizes an Owner-named host path and verifies it is a safe absolute plain path (never `/`,
-/// never relative or `..`, never holding systemd syntax metacharacters). Refuses the start and
-/// names the path if it cannot be bound.
-fn check_owner_readable_path(path: &Path) -> Result<PathBuf, Failed> {
-    if !crate::check::is_absolute_plain(path) || !safe(path) {
-        return Err(step(
-            &format!("bind {}", path.display()),
-            &format!(
-                "named path {} cannot be bound: owner-named path must be a safe absolute path",
-                path.display()
-            ),
-        ));
-    }
-    Ok(path.components().collect())
-}
-
-/// Validates, normalizes, and deduplicates every Owner-named host path in order.
-fn check_owner_readable_paths(owner_readable: &[PathBuf]) -> Result<Vec<PathBuf>, Failed> {
-    let mut checked = Vec::with_capacity(owner_readable.len());
+fn check_owner_readable_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Failed> {
+    let mut checked = Vec::with_capacity(paths.len());
     let mut seen = std::collections::BTreeSet::new();
-    for path in owner_readable {
-        let normalized = check_owner_readable_path(path)?;
-        if seen.insert(normalized.clone()) {
-            checked.push(normalized);
+    for path in paths {
+        if !is_absolute_plain(path) || !safe(path) {
+            return Err(bind_error(
+                path,
+                "owner-named path must be a safe absolute path",
+            ));
+        }
+        if seen.insert(path) {
+            checked.push(path.components().collect());
         }
     }
     Ok(checked)
 }
 
-/// Verifies every Owner-named host path can be bound on this host right now: valid syntax, exists
-/// on the host filesystem (`check_bindable`), and does not overlap the private recorder directory.
-/// Refuses the start naming the offending path on any violation.
 fn check_owner_readable_bindable(
     owner_readable: &[PathBuf],
     recorder: &Path,
 ) -> Result<Vec<PathBuf>, Failed> {
     let checked = check_owner_readable_paths(owner_readable)?;
-    check_bindable(checked.iter().cloned())?;
-    let canonical_recorder = recorder
-        .canonicalize()
-        .unwrap_or_else(|_| recorder.to_path_buf());
-    for normalized in &checked {
-        let canonical = normalized
-            .canonicalize()
-            .unwrap_or_else(|_| normalized.clone());
-        if recorder.starts_with(normalized)
-            || normalized.starts_with(recorder)
-            || canonical_recorder.starts_with(&canonical)
-            || canonical.starts_with(&canonical_recorder)
-        {
-            return Err(step(
-                &format!("bind {}", normalized.display()),
-                &format!(
-                    "named path {} cannot be bound: overlaps the unit's private recorder directory",
-                    normalized.display()
-                ),
+    check_bindable(&checked)?;
+    let resolve = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let canonical_recorder = resolve(recorder);
+    for path in &checked {
+        if !apart(recorder, path) || !apart(&canonical_recorder, &resolve(path)) {
+            return Err(bind_error(
+                path,
+                "overlaps the unit's private recorder directory",
             ));
         }
     }
     Ok(checked)
-}
-
-/// Read-only bind properties for the extra host paths named by the machine's Owner
-/// (`machine.unit_readable_paths`). Called by [`unit_view_with_owner_readable`] and nothing else.
-/// Emits no `-` ignore-missing prefix so any path the manager refuses fails the start and names
-/// the path; emits nothing when `owner_readable` is empty (row 1's view).
-fn owner_readable_binds(owner_readable: &[PathBuf]) -> impl Iterator<Item = String> + '_ {
-    owner_readable
-        .iter()
-        .map(|path| format!("BindReadOnlyPaths={}", path.display()))
 }
 
 /// The mirror's files the job may read: the entry and the inputs, nothing else.
@@ -752,7 +655,7 @@ fn slice_call(plan: &Plan) -> Vec<String> {
     call
 }
 
-/// The `systemd-run` arguments of the held service: every wall, its stop sequence, its recorder.
+#[cfg(test)]
 fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
     held_service_with(
         plan,
@@ -762,6 +665,7 @@ fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
     )
 }
 
+#[cfg(test)]
 fn held_service_with(
     plan: &Plan,
     recorder: &Path,
@@ -800,20 +704,7 @@ fn held_service_with_owner_readable(
     args
 }
 
-/// Host-verified CUDA kernel cache policy for a unit.
-///
-/// `InScratch(PathBuf)` is constructed only by [`KernelCache::verified_with_scratch_uid`], which
-/// proves:
-/// - the unit names a card (`bounds.device.is_some()`);
-/// - `request.scratch` is an absolute plain `safe` directory with no other-access bits and no
-///   declared output colliding with `cuda-cache`;
-/// - `<request.scratch>/cuda-cache` is a real directory (never a symlink) on the same filesystem as
-///   `request.scratch`, canonicalizing strictly to `<scratch>/cuda-cache`, with exact mode `0700`
-///   and owned by the unit's account.
-///
-/// Any other state — a unit that names no card, or a folder that could not be made, is missing,
-/// foreign, symlinked, wrong-mode, or outside the unit's scratch — collapses to `None`, so the unit
-/// starts with no `CUDA_CACHE_PATH` (and never with a path outside its scratch).
+/// A rejected cache must leave the job usable without CUDA_CACHE_PATH.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum KernelCache {
     None,
@@ -821,11 +712,11 @@ enum KernelCache {
 }
 
 impl KernelCache {
-    fn eligible_cache_path(request: &Request) -> Option<PathBuf> {
+    fn checked_scratch(request: &Request, uid: u32) -> Option<(PathBuf, fs::Metadata)> {
         if request.bounds.device.is_none() {
             return None;
         }
-        if !crate::check::is_absolute_plain(&request.scratch) || !safe(&request.scratch) {
+        if !is_absolute_plain(&request.scratch) || !safe(&request.scratch) {
             return None;
         }
         if request
@@ -839,60 +730,39 @@ impl KernelCache {
         if path.parent() != Some(request.scratch.as_path()) || !safe(&path) {
             return None;
         }
-        Some(path)
+        let scratch = fs::symlink_metadata(&request.scratch).ok()?;
+        (scratch.is_dir() && scratch.uid() == uid && scratch.mode() & 0o007 == 0)
+            .then_some((path, scratch))
     }
 
-    /// Host-side preparation of `<scratch>/cuda-cache` (mode `0700`, owned by `unit_uid`) before
-    /// the unit starts. Never fails the unit: any creation, permission, or ownership failure, or
-    /// any foreign/untrusted existing entry, leaves the cache unused (`KernelCache::None`).
-    fn prepare(request: &Request, unit_uid: u32, scratch_owned_by_caller: bool) -> Self {
-        let Some(cache_path) = Self::eligible_cache_path(request) else {
+    fn prepare(request: &Request, expected_scratch_uid: u32, unit_uid: u32) -> Self {
+        let Some((cache_path, _)) = Self::checked_scratch(request, expected_scratch_uid) else {
             return Self::None;
         };
-        let expected_scratch_uid = if scratch_owned_by_caller {
-            let Ok(caller_uid) = own_uid() else {
-                return Self::None;
-            };
-            caller_uid
-        } else {
-            unit_uid
-        };
-        let Ok(scratch_meta) = fs::symlink_metadata(&request.scratch) else {
-            return Self::None;
-        };
-        if !scratch_meta.is_dir()
-            || scratch_meta.uid() != expected_scratch_uid
-            || scratch_meta.mode() & 0o007 != 0
-        {
-            return Self::None;
-        }
         match fs::DirBuilder::new().mode(0o700).create(&cache_path) {
             Ok(()) => {
-                let setup = (|| -> std::io::Result<()> {
-                    let made = fs::symlink_metadata(&cache_path)?;
-                    if !made.is_dir() {
-                        return Err(std::io::Error::other("kernel cache is not a directory"));
-                    }
-                    fs::set_permissions(&cache_path, fs::Permissions::from_mode(0o700))?;
-                    if made.uid() != unit_uid {
-                        lchown(&cache_path, Some(unit_uid), None)?;
-                    }
-                    Ok(())
-                })();
-                if setup.is_err() {
+                if Self::set_permissions(&cache_path, unit_uid).is_err() {
                     let _ = fs::remove_dir(&cache_path);
                     return Self::None;
                 }
             }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                // Never adopt, chmod, or chown an existing entry: fall through to strict
-                // verification. A foreign, symlinked, non-directory, or loose-mode entry is
-                // rejected; an already host-prepared mode-0700 directory of `unit_uid` inside this
-                // order's scratch is kept.
-            }
+            // Never chmod or chown an existing entry. Verify it from scratch below.
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
             Err(_) => return Self::None,
         }
         Self::verified_with_scratch_uid(request, expected_scratch_uid, unit_uid)
+    }
+
+    fn set_permissions(cache_path: &Path, unit_uid: u32) -> std::io::Result<()> {
+        let made = fs::symlink_metadata(cache_path)?;
+        if !made.is_dir() {
+            return Err(std::io::Error::other("kernel cache is not a directory"));
+        }
+        fs::set_permissions(cache_path, fs::Permissions::from_mode(0o700))?;
+        if made.uid() != unit_uid {
+            lchown(cache_path, Some(unit_uid), None)?;
+        }
+        Ok(())
     }
 
     fn for_plan(plan: &Plan) -> Self {
@@ -914,18 +784,10 @@ impl KernelCache {
         expected_scratch_uid: u32,
         expected_cache_uid: u32,
     ) -> Self {
-        let Some(cache_path) = Self::eligible_cache_path(request) else {
+        let Some((cache_path, scratch_meta)) = Self::checked_scratch(request, expected_scratch_uid)
+        else {
             return Self::None;
         };
-        let Ok(scratch_meta) = fs::symlink_metadata(&request.scratch) else {
-            return Self::None;
-        };
-        if !scratch_meta.is_dir()
-            || scratch_meta.uid() != expected_scratch_uid
-            || scratch_meta.mode() & 0o007 != 0
-        {
-            return Self::None;
-        }
         let Ok(cache_meta) = fs::symlink_metadata(&cache_path) else {
             return Self::None;
         };
@@ -959,48 +821,18 @@ impl KernelCache {
     }
 }
 
-/// Device-side socket-file walls paired with `AF_UNIX` on a card unit: empty private `/run`,
-/// `/var/run` and `/dev/shm` (`mode=1777,nosuid,nodev`), closed `/dev/log` inside `/dev`, and only
-/// driver paths under `/run` proven needed (currently none).
-#[derive(Clone, Copy)]
-struct CardSocketView {
-    run_mounts: &'static [&'static str],
-    shm_mount: &'static str,
-    closed_in_dev: &'static [&'static str],
-    allow_under_run: &'static [&'static str],
-}
-
-impl CardSocketView {
-    const fn standard() -> Self {
-        Self {
-            run_mounts: PRIVATE_RUN_MOUNTS,
-            shm_mount: CARD_SHM_MOUNT,
-            closed_in_dev: CARD_CLOSED_IN_DEV,
-            allow_under_run: CARD_DRIVER_RUN_PATHS,
-        }
-    }
-}
-
-/// Socket family and socket-file policy of a unit: paired in one type so a unit never allows
-/// `AF_UNIX` without also pairing empty private `/run`, `/var/run`, `/dev/shm` and closed
-/// `/dev/log`.
+/// CUDA requires AF_UNIX for cuInit (otherwise error 304 on systemd 262).
+/// It needs private writable /dev/shm but no host driver or daemon sockets.
 #[derive(Clone, Copy)]
 enum SocketWall {
-    /// No card: empty allow list (no family at all, `AF_UNIX` included), empty read-only `/run`,
-    /// `/var/run`, and `/dev/shm`.
     Closed,
-    /// A named card: `AF_UNIX` alone, paired with [`CardSocketView`]. The second card proof
-    /// (24 Dec 22:26, RTX 4090, systemd 262) showed `libcuda.so.1`'s `cuInit` returns
-    /// `CUDA_ERROR_OPERATING_SYSTEM (304)` when `AF_UNIX` is blocked, and passes with
-    /// `RestrictAddressFamilies=AF_UNIX` alone; the third card proof (25 Dec 03:47) showed CUDA
-    /// needs neither `/run/nvidia-persistenced` nor `/run/ssh-unix-local`.
-    LocalForCard(CardSocketView),
+    LocalForCard,
 }
 
 impl SocketWall {
     fn for_bounds(bounds: &Bounds) -> Self {
         if bounds.device.is_some() {
-            Self::LocalForCard(CardSocketView::standard())
+            Self::LocalForCard
         } else {
             Self::Closed
         }
@@ -1008,81 +840,23 @@ impl SocketWall {
 
     fn address_families(self) -> &'static str {
         match self {
-            // No family at all: an empty allow list. `none` is the word of a unit file; systemd 262
-            // takes it from `systemd-run` as the name of a family and refuses the whole unit.
+            // systemd-run 262 parses "none" as an unknown family. Use the empty allow list.
             Self::Closed => "RestrictAddressFamilies=",
-            // `libcuda.so.1` needs `AF_UNIX` (`cuInit` answers `CUDA_ERROR_OPERATING_SYSTEM` (304)
-            // without it on systemd 262); IP stays closed (`PrivateNetwork=yes`,
-            // `IPAddressDeny=any`), abstract sockets stay isolated (`PrivateNetwork=yes`), and
-            // `unit_view` builds the root from nothing with empty private `/run`, `/var/run`, and
-            // `/dev/shm`.
-            Self::LocalForCard(_) => "RestrictAddressFamilies=AF_UNIX",
-        }
-    }
-
-    fn run_mounts(self) -> &'static [&'static str] {
-        match self {
-            Self::Closed => PRIVATE_RUN_MOUNTS,
-            Self::LocalForCard(view) => view.run_mounts,
-        }
-    }
-
-    fn shm_mount(self) -> &'static str {
-        match self {
-            Self::Closed => PLAIN_SHM_MOUNT,
-            Self::LocalForCard(view) => view.shm_mount,
-        }
-    }
-
-    fn closed_in_dev(self) -> &'static [&'static str] {
-        match self {
-            Self::Closed => &[],
-            Self::LocalForCard(view) => view.closed_in_dev,
-        }
-    }
-
-    fn allow_under_run(self) -> &'static [&'static str] {
-        match self {
-            Self::Closed => &[],
-            Self::LocalForCard(view) => view.allow_under_run,
+            Self::LocalForCard => "RestrictAddressFamilies=AF_UNIX",
         }
     }
 }
 
-fn inaccessible_paths(paths: &[&str]) -> String {
-    let mut property = String::from("InaccessiblePaths=");
-    for (index, path) in paths.iter().enumerate() {
-        if index > 0 {
-            property.push(' ');
-        }
-        property.push('-');
-        property.push_str(path);
-    }
-    property
+#[cfg(test)]
+fn unit_view(plan: &Plan, sockets: SocketWall) -> Vec<String> {
+    unit_view_with_owner_readable(plan, sockets, &[])
 }
 
-/// Builds the complete mount-namespace view of EVERY job unit — card or plain — from nothing.
-///
-/// Nothing of the host stands in the unit unless named by one of three sources:
-/// - the empty root (`TemporaryFileSystem=/:ro`), kernel views (`MountAPIVFS=yes`,
-///   `BindLogSockets=no`, `ProtectProc=invisible`, `ProtectKernelTunables=yes`,
-///   `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `PrivateIPC=yes`), and empty private
-///   `/run`, `/var/run`, and `/dev/shm`;
-/// - the machine's read-only base ([`MACHINE_BASE`], bound by `BindReadOnlyPaths=`, no `-`);
-/// - the order (entry and inputs read-only by `BindReadOnlyPaths=`, scratch read-write by
-///   `BindPaths=`, no `-`, with any host-verified kernel cache inside scratch);
-/// - the device (`PrivateDevices=yes` when none, or `DevicePolicy=closed` with `DeviceAllow` for
-///   the named device's nodes, writable private `/dev/shm`, and closed `/dev/log`).
-///
 /// `ProtectSystem=strict` is intentionally omitted: in systemd's `setup_namespace()`,
 /// `ProtectSystem=strict` puts `MountMode::READONLY` (13) on `/`, which sorts before
 /// `MountMode::TMPFS` (17) and causes `drop_duplicates()` to drop `TemporaryFileSystem=/:ro`.
 /// With `TemporaryFileSystem=/:ro`, `/` is remounted read-only non-recursively while every base
 /// and order read-only entry uses `BindReadOnlyPaths=`.
-fn unit_view(plan: &Plan, sockets: SocketWall) -> Vec<String> {
-    unit_view_with_owner_readable(plan, sockets, &[])
-}
-
 fn unit_view_with_owner_readable(
     plan: &Plan,
     sockets: SocketWall,
@@ -1099,29 +873,24 @@ fn unit_view_with_owner_readable(
         "ProtectControlGroups=yes",
         "PrivateIPC=yes",
     ]));
-    view.extend(
-        sockets
-            .run_mounts()
-            .iter()
-            .map(|mount| format!("TemporaryFileSystem={mount}")),
-    );
-    view.push(format!("TemporaryFileSystem={}", sockets.shm_mount()));
-    view.extend(device_walls(&request.bounds));
-    if !sockets.closed_in_dev().is_empty() {
-        view.push(inaccessible_paths(sockets.closed_in_dev()));
+    for mount in PRIVATE_RUN_MOUNTS {
+        view.push(format!("TemporaryFileSystem={mount}"));
     }
+    let shm = match sockets {
+        SocketWall::Closed => PLAIN_SHM_MOUNT,
+        SocketWall::LocalForCard => CARD_SHM_MOUNT,
+    };
+    view.push(format!("TemporaryFileSystem={shm}"));
+    view.extend(device_walls(&request.bounds));
+    if matches!(sockets, SocketWall::LocalForCard) {
+        // /dev/log may be a socket node rather than a symlink into our empty /run.
+        view.push("InaccessiblePaths=-/dev/log".to_string());
+    }
+    let base = MACHINE_BASE.iter().map(|entry| Path::new(entry.path));
     view.extend(
-        sockets
-            .allow_under_run()
-            .iter()
-            .map(|path| format!("BindReadOnlyPaths={path}")),
+        base.chain(owner_readable.iter().map(PathBuf::as_path))
+            .map(|path| format!("BindReadOnlyPaths={}", path.display())),
     );
-    view.extend(
-        MACHINE_BASE
-            .iter()
-            .map(|entry| format!("BindReadOnlyPaths={}", entry.path)),
-    );
-    view.extend(owner_readable_binds(owner_readable));
     view.push(format!("BindPaths={}", request.scratch.display()));
     view.extend(readable(request).map(|path| format!("BindReadOnlyPaths={}", path.display())));
     view
@@ -1144,13 +913,15 @@ fn walls_with_sockets(plan: &Plan, _recorder: &Path, sockets: SocketWall) -> Vec
         "UMask=0077",
     ]);
     walls.extend([
-        format!("TimeoutStopSec={}ms", stop_ms(plan)),
+        format!(
+            "TimeoutStopSec={}ms",
+            timing::stop(bounds.grace_ms).timeout_ms
+        ),
         format!("MemoryMax={}", bounds.memory_bytes),
         format!("TasksMax={}", bounds.tasks),
         format!("LimitFSIZE={}", bounds.disk_bytes),
-        RecorderTrigger::OnSuccess.trigger_property(&plan.unit),
-        RecorderTrigger::OnFailure.trigger_property(&plan.unit),
     ]);
+    walls.extend(RecorderTrigger::ALL.map(|trigger| trigger.trigger_property(&plan.unit)));
     walls
 }
 
@@ -1182,38 +953,59 @@ fn device_walls(bounds: &Bounds) -> Vec<String> {
     walls
 }
 
-/// The `systemd-run` arguments of one held host recorder service, triggered by `OnSuccess=` or
-/// `OnFailure=` on `<unit>.service` and running strictly outside the job unit's mount view.
-fn recorder_service(plan: &Plan, recorder: &Path, trigger: RecorderTrigger) -> Vec<String> {
-    let (dir, unit) = (recorder.display(), &plan.unit);
-    let suffix = trigger.suffix();
-    HostActUnit {
-        unit_base: trigger.unit_base(unit),
-        trigger_args: vec![format!(
-            "--path-property=PathExists={dir}/{unit}.{suffix}.exec"
-        )],
-        script: format!("{dir}/{unit}.record.sh"),
-        dir: dir.to_string(),
-        job_unit: unit.clone(),
-    }
-    .into_systemd_run_args()
+// On systemd 262 neither + nor ! escapes a service's bind mounts. A + prefix also
+// clears MountAPIVFS, causing 226/NAMESPACE with an empty root. Keep host scripts
+// in their own services outside both the job's mount view and its slice.
+fn host_service(
+    plan: &Plan,
+    recorder: &Path,
+    name: String,
+    trigger: impl IntoIterator<Item = String>,
+    script: &str,
+) -> Vec<String> {
+    let mut args = vec![format!("--unit={name}")];
+    args.extend(trigger);
+    args.extend([
+        "--property=Type=oneshot".to_string(),
+        "--expand-environment=no".to_string(),
+        "--".to_string(),
+        "/bin/sh".to_string(),
+    ]);
+    args.extend([
+        format!("{}/{}.{script}.sh", recorder.display(), plan.unit),
+        recorder.display().to_string(),
+        plan.unit.clone(),
+    ]);
+    args
 }
 
-/// The `systemd-run` arguments of the cutoff timer, `after_ms` from now, running strictly outside
-/// the job unit's mount view.
+fn recorder_service(plan: &Plan, recorder: &Path, trigger: RecorderTrigger) -> Vec<String> {
+    let path = format!(
+        "{}/{}.{}.exec",
+        recorder.display(),
+        plan.unit,
+        trigger.suffix()
+    );
+    host_service(
+        plan,
+        recorder,
+        trigger.unit_base(&plan.unit),
+        [format!("--path-property=PathExists={path}")],
+        "record",
+    )
+}
+
 fn cutoff_timer(plan: &Plan, recorder: &Path, after_ms: u64) -> Vec<String> {
-    let (dir, unit) = (recorder.display(), &plan.unit);
-    HostActUnit {
-        unit_base: format!("{unit}-cutoff"),
-        trigger_args: vec![
+    host_service(
+        plan,
+        recorder,
+        format!("{}-cutoff", plan.unit),
+        [
             format!("--on-active={after_ms}ms"),
             "--timer-property=AccuracySec=1us".to_string(),
         ],
-        script: format!("{dir}/{unit}.cutoff.sh"),
-        dir: dir.to_string(),
-        job_unit: unit.clone(),
-    }
-    .into_systemd_run_args()
+        "cutoff",
+    )
 }
 
 /// `systemctl show` of `unit`: the named properties by name.
@@ -1229,20 +1021,22 @@ fn show(unit: &str, properties: &str) -> Result<BTreeMap<String, String>, Error>
         .collect())
 }
 
-/// A timestamp property of `unit` in microseconds since the epoch (0: never).
-fn micros(unit: &str, property: &str) -> Result<u64, Error> {
+fn get_property(unit: &str, property: &str) -> Result<String, Error> {
     let path = object_path(unit);
     let interface = "org.freedesktop.systemd1.Unit";
-    let out = run(
+    run(
         "busctl",
         &words(["get-property", SYSTEMD, &path, interface, property]),
-    );
-    let out = out.map_err(|_| Error::Unknown)?;
-    let value = out
+    )
+    .map_err(|_| Error::Unknown)
+}
+
+fn micros(unit: &str, property: &str) -> Result<u64, Error> {
+    get_property(unit, property)?
         .trim()
         .strip_prefix("t ")
-        .and_then(|value| value.parse().ok());
-    value.ok_or(Error::Unknown)
+        .and_then(|value| value.parse().ok())
+        .ok_or(Error::Unknown)
 }
 
 /// The manager's object path of a unit: every byte but a letter or a digit as `_` and two hex.
@@ -1276,14 +1070,7 @@ fn recorder_busy(unit: &str) -> Result<bool, Error> {
 
 /// The pending systemd job id from `org.freedesktop.systemd1.Unit.Job` (`(uo)`), or 0 when idle.
 fn unit_job_id(unit: &str) -> Result<u32, Error> {
-    let path = object_path(unit);
-    let interface = "org.freedesktop.systemd1.Unit";
-    let out = run(
-        "busctl",
-        &words(["get-property", SYSTEMD, &path, interface, "Job"]),
-    )
-    .map_err(|_| Error::Unknown)?;
-    parse_unit_job_id(&out).ok_or(Error::Unknown)
+    parse_unit_job_id(&get_property(unit, "Job")?).ok_or(Error::Unknown)
 }
 
 fn parse_unit_job_id(output: &str) -> Option<u32> {
@@ -1311,7 +1098,7 @@ fn slice_empty(plan: &Plan) -> Result<bool, Error> {
 }
 
 fn words<const N: usize>(items: [&str; N]) -> Vec<String> {
-    items.map(String::from).to_vec()
+    Vec::from(items.map(String::from))
 }
 
 /// The standard output of a host program that succeeded; its diagnostics go to our stderr. One
@@ -1323,7 +1110,12 @@ fn run(program: &str, args: &[String]) -> Result<String, Failed> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    stand_ins(&mut command);
+    #[cfg(test)]
+    tests::STAND_INS.with_borrow(|folder| {
+        if let Some(folder) = folder {
+            command.env("PATH", folder);
+        }
+    });
     let line = || told(program, args);
     let out = {
         #[cfg(test)]
@@ -1353,17 +1145,16 @@ fn run(program: &str, args: &[String]) -> Result<String, Failed> {
 /// after it. The words of the job's own program behind it are counted, never shown.
 fn told(program: &str, args: &[String]) -> String {
     let mut line = quoted(program);
-    let mut args = args.iter();
-    for arg in args.by_ref() {
-        line = format!("{line} {}", quoted(arg));
-        if arg == "--" {
-            break;
-        }
+    // Show the executable after `--`, never its arguments.
+    let visible = args
+        .iter()
+        .position(|arg| arg == "--")
+        .map_or(args.len(), |delimiter| (delimiter + 2).min(args.len()));
+    for arg in &args[..visible] {
+        line.push(' ');
+        line.push_str(&quoted(arg));
     }
-    if let Some(entry) = args.next() {
-        line = format!("{line} {}", quoted(entry));
-    }
-    match args.count() {
+    match args.len() - visible {
         0 => line,
         1 => format!("{line} (and 1 word more, not shown)"),
         more => format!("{line} (and {more} words more, not shown)"),
@@ -1379,19 +1170,6 @@ fn quoted(word: &str) -> String {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
-
-/// Under test, a test's stand-ins answer for the host's programs, once it put them on the path.
-#[cfg(test)]
-fn stand_ins(command: &mut Command) {
-    tests::STAND_INS.with_borrow(|folder| {
-        if let Some(folder) = folder {
-            command.env("PATH", folder);
-        }
-    });
-}
-
-#[cfg(not(test))]
-fn stand_ins(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
@@ -1590,9 +1368,9 @@ mod tests {
     #[test]
     fn the_stop_sequence_fits_in_the_grace() {
         for grace in [1, 7, 8, 100, 2_000, 9_999] {
-            let plan = plan(grace);
-            assert!(stop_ms(&plan) >= 1, "{grace}");
-            assert!(stop_ms(&plan) + 3 * margin(&plan) <= grace, "{grace}");
+            let stop = timing::stop(grace);
+            assert!(stop.timeout_ms >= 1, "{grace}");
+            assert!(stop.timeout_ms + 3 * stop.margin_ms <= grace, "{grace}");
         }
         let plan = plan(2_000);
         let timer = cutoff_timer(&plan, Path::new("/journal"), 7_950);
@@ -2344,7 +2122,7 @@ esac"#;
 
         // Run the script's real audit_sockets() against live AF_UNIX stream/dgram sockets,
         // a symlink to a live socket, a dead socket, and an empty directory.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let prove_file = tmp.path().join("prove.py");
         fs::write(&prove_file, &prove_py).unwrap();
         let talk_file = tmp.path().join("talk.py");
@@ -2466,13 +2244,13 @@ print("ok")
     fn a_card_unit_keeps_its_compiled_kernels_in_its_orders_scratch() {
         let place = tempfile::tempdir().unwrap();
         let scratch = make_private_scratch(&place.path().join("order-scratch"));
-        let uid = own_uid().unwrap();
+        let uid = fs::metadata(place.path()).unwrap().uid();
 
         let mut card = plan(2_000);
         card.request.bounds.device = Some("nvidia0".into());
         card.request.scratch = scratch.clone();
 
-        let cache = KernelCache::prepare(&card.request, uid, false);
+        let cache = KernelCache::prepare(&card.request, uid, uid);
         let expected_cache = scratch.join(KERNEL_CACHE_DIR);
         assert_eq!(cache, KernelCache::InScratch(expected_cache.clone()));
 
@@ -2521,7 +2299,7 @@ print("ok")
         let compiled = expected_cache.join("kernel.cubin");
         fs::write(&compiled, b"compiled").unwrap();
         assert_eq!(
-            KernelCache::prepare(&card.request, uid, false),
+            KernelCache::prepare(&card.request, uid, uid),
             KernelCache::InScratch(expected_cache)
         );
         assert_eq!(fs::read(&compiled).unwrap(), b"compiled");
@@ -2532,7 +2310,7 @@ print("ok")
         let place = tempfile::tempdir().unwrap();
         let scratch_a = make_private_scratch(&place.path().join("order-a"));
         let scratch_b = make_private_scratch(&place.path().join("order-b"));
-        let uid = own_uid().unwrap();
+        let uid = fs::metadata(place.path()).unwrap().uid();
 
         let make_card = |label: &[u8], scratch: PathBuf| {
             let mut p = plan(2_000);
@@ -2545,8 +2323,8 @@ print("ok")
         let order_a = make_card(b"order-a", scratch_a.clone());
         let order_b = make_card(b"order-b", scratch_b.clone());
 
-        let cache_a = KernelCache::prepare(&order_a.request, uid, false);
-        let cache_b = KernelCache::prepare(&order_b.request, uid, false);
+        let cache_a = KernelCache::prepare(&order_a.request, uid, uid);
+        let cache_b = KernelCache::prepare(&order_b.request, uid, uid);
         let args_a = held_service_with(
             &order_a,
             Path::new("/journal"),
@@ -2598,13 +2376,13 @@ print("ok")
         let _clear = ClearStandIns::new();
         let place = tempfile::tempdir().unwrap();
         let scratch = make_private_scratch(&place.path().join("cpu-scratch"));
-        let uid = own_uid().unwrap();
+        let uid = fs::metadata(place.path()).unwrap().uid();
 
         let mut plain = plan(2_000);
         plain.request.bounds.device = None;
         plain.request.scratch = scratch.clone();
 
-        let cache = KernelCache::prepare(&plain.request, uid, false);
+        let cache = KernelCache::prepare(&plain.request, uid, uid);
         assert_eq!(cache, KernelCache::None);
         assert!(
             !scratch.join(KERNEL_CACHE_DIR).exists(),
@@ -2620,7 +2398,7 @@ print("ok")
         fs::create_dir(&manual).unwrap();
         fs::set_permissions(&manual, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
-            KernelCache::prepare(&plain.request, uid, false),
+            KernelCache::prepare(&plain.request, uid, uid),
             KernelCache::None
         );
         assert_eq!(
@@ -2642,7 +2420,7 @@ print("ok")
 
         let _clear = ClearStandIns::new();
         let place = tempfile::tempdir().unwrap();
-        let uid = own_uid().unwrap();
+        let uid = fs::metadata(place.path()).unwrap().uid();
         let foreign_uid = if uid == 65_534 { 1 } else { 65_534 };
 
         let card_with_scratch = |scratch: PathBuf| {
@@ -2669,7 +2447,7 @@ print("ok")
         let ro_scratch = make_private_scratch(&place.path().join("ro-scratch"));
         fs::set_permissions(&ro_scratch, fs::Permissions::from_mode(0o500)).unwrap();
         let ro_card = card_with_scratch(ro_scratch.clone());
-        let ro_cache = KernelCache::prepare(&ro_card.request, uid, false);
+        let ro_cache = KernelCache::prepare(&ro_card.request, uid, uid);
         fs::set_permissions(&ro_scratch, fs::Permissions::from_mode(0o700)).unwrap();
         if uid != 0 {
             assert_eq!(ro_cache, KernelCache::None);
@@ -2681,7 +2459,7 @@ print("ok")
             let unchownable = make_private_scratch(&place.path().join("unchownable"));
             let card = card_with_scratch(unchownable.clone());
             assert_eq!(
-                KernelCache::prepare(&card.request, foreign_uid, true),
+                KernelCache::prepare(&card.request, uid, foreign_uid),
                 KernelCache::None
             );
             assert!(
@@ -2705,7 +2483,7 @@ print("ok")
             KernelCache::None
         );
         assert_eq!(
-            KernelCache::prepare(&foreign_card.request, foreign_uid, false),
+            KernelCache::prepare(&foreign_card.request, foreign_uid, foreign_uid),
             KernelCache::None
         );
         if uid != 65_534 {
@@ -2719,7 +2497,7 @@ print("ok")
         symlink(&outside, symlink_scratch.join(KERNEL_CACHE_DIR)).unwrap();
         let sym_card = card_with_scratch(symlink_scratch);
         assert_eq!(
-            KernelCache::prepare(&sym_card.request, uid, false),
+            KernelCache::prepare(&sym_card.request, uid, uid),
             KernelCache::None
         );
         assert_eq!(
@@ -2748,7 +2526,7 @@ print("ok")
         symlink(&real_scratch, &alias).unwrap();
         let alias_card = card_with_scratch(alias);
         assert_eq!(
-            KernelCache::prepare(&alias_card.request, uid, false),
+            KernelCache::prepare(&alias_card.request, uid, uid),
             KernelCache::None
         );
         assert_eq!(
@@ -2761,7 +2539,7 @@ print("ok")
         fs::write(file_scratch.join(KERNEL_CACHE_DIR), b"not-a-dir").unwrap();
         let file_card = card_with_scratch(file_scratch);
         assert_eq!(
-            KernelCache::prepare(&file_card.request, uid, false),
+            KernelCache::prepare(&file_card.request, uid, uid),
             KernelCache::None
         );
         assert_eq!(
@@ -2778,7 +2556,7 @@ print("ok")
             fs::set_permissions(&cache_dir, fs::Permissions::from_mode(bad_mode)).unwrap();
             let card = card_with_scratch(mode_scratch);
             assert_eq!(
-                KernelCache::prepare(&card.request, uid, false),
+                KernelCache::prepare(&card.request, uid, uid),
                 KernelCache::None,
                 "mode {bad_mode:o} must not be accepted"
             );
@@ -2804,7 +2582,7 @@ print("ok")
         ] {
             let card = card_with_scratch(bad_scratch);
             assert_eq!(
-                KernelCache::prepare(&card.request, uid, false),
+                KernelCache::prepare(&card.request, uid, uid),
                 KernelCache::None
             );
             assert_eq!(KernelCache::verified(&card.request, uid), KernelCache::None);
@@ -2813,7 +2591,7 @@ print("ok")
         let mut out_card = card_with_scratch(output_collision.clone());
         out_card.request.outputs = vec![PathBuf::from(KERNEL_CACHE_DIR)];
         assert_eq!(
-            KernelCache::prepare(&out_card.request, uid, false),
+            KernelCache::prepare(&out_card.request, uid, uid),
             KernelCache::None
         );
         assert!(!output_collision.join(KERNEL_CACHE_DIR).exists());
@@ -3299,7 +3077,7 @@ print("ok")
             "judges walked paths against printed flat_named list alone"
         );
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let prove_file = tmp.path().join("prove.py");
         let talk_file = tmp.path().join("talk.py");
         fs::write(&prove_file, &prove_py).unwrap();
@@ -3464,7 +3242,7 @@ print("ok")
             "bash clean() trap must also remove the planted folder"
         );
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let prove_file = tmp.path().join("prove.py");
         let talk_file = tmp.path().join("talk.py");
         fs::write(&prove_file, &prove_py).unwrap();
@@ -4342,7 +4120,7 @@ print("ok")
             "talk.py must define and call judge_unit_host_acts_and_release for both card and plain units"
         );
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let talk_file = tmp.path().join("talk.py");
         fs::write(&talk_file, &talk_py).unwrap();
 

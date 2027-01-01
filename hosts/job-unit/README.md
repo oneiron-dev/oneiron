@@ -140,10 +140,10 @@ mount, or socket enters the unit's view:
   journal sockets into `/run`.
 - `TemporaryFileSystem=/run:ro` and `TemporaryFileSystem=/var/run:ro` (mode 17, taking precedence
   over `MountAPIVFS`'s mode 18 on `/run`) give every unit empty read-only `/run` and `/var/run`.
-  Nothing under `/run` is given back (`CARD_DRIVER_RUN_PATHS` is empty).
+  CUDA needs no host sockets under `/run`.
 - `TemporaryFileSystem=/dev/shm:ro` (for a plain unit, overriding `PrivateDevices=yes`'s bind of
   host `/dev/shm`) or `TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev` (for a card unit,
-  paired in `SocketWall`/`CardSocketView` with `RestrictAddressFamilies=AF_UNIX` and
+  paired in `SocketWall` with `RestrictAddressFamilies=AF_UNIX` and
   `InaccessiblePaths=-/dev/log`) replaces `/dev/shm` with an empty private `tmpfs`.
 - `MACHINE_BASE` (one `const` in `hosts/job-unit/src/linux.rs`, each entry paired with a clause
   saying what needs it) is bound read-only by `BindReadOnlyPaths=`: the system software trees

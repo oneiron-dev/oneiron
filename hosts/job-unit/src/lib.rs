@@ -182,10 +182,7 @@ fn bounded(text: &str) -> String {
     if text.len() <= SAID_BYTES {
         return text.to_string();
     }
-    let mut cut = SAID_BYTES;
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
+    let cut = text.floor_char_boundary(SAID_BYTES);
     format!("{} ... ({} bytes more)", &text[..cut], text.len() - cut)
 }
 
