@@ -50,7 +50,7 @@ fn settlement_enforces_fanout_tainted_width_cap_per_round() {
     let mut candidates = Vec::new();
     for name in ["ana", "bo"] {
         let who = entity(&mut v, name, home());
-        claim(&mut v, who, "water", Source::UserStated, &[], name, home());
+        stated_water(&mut v, who, name);
         let mut c = candidate(&mut v, who, "tea", &tea);
         c.imported = true;
         candidates.push(c);
@@ -117,6 +117,10 @@ fn settle(v: &mut Vault, candidates: Vec<Candidate>) -> Settled {
 
 fn lineage(v: &mut Vault, key: &RowKey) -> Lineage {
     row(v, &lineage_key(key)).read().unwrap()
+}
+
+fn stated_water(v: &mut Vault, who: EntityId, origin: &str) -> RowKey {
+    claim(v, who, "water", Source::UserStated, &[], origin, home())
 }
 
 fn single_valued(v: &mut Vault) {
@@ -211,7 +215,7 @@ fn a_bad_marker_member_refuses_its_dependent_but_an_independent_claim_and_its_ev
     let mut bad = candidate(&mut v, ana, "coffee", &first);
     // Valid pinned row but not evidence: a proposed claim cannot be built on.
     single_valued(&mut v);
-    let person = claim(&mut v, bo, "water", Source::UserStated, &[], "bo", home());
+    let person = stated_water(&mut v, bo, "bo");
     let other = candidate(&mut v, bo, "tea", &first);
     let answer = settle(&mut v, vec![other]);
     let Proposed { head, proposed } = &answer.items[0].outcome else {
@@ -535,6 +539,15 @@ pub(super) fn conflicts(v: &mut Vault, subject: EntityId) -> Vec<MarkerSeen> {
         .markers
 }
 
+fn keep(marker: &RowKey, winner: &RowKey) -> ConflictSettleAsked {
+    ConflictSettleAsked {
+        marker: marker.clone(),
+        answer: Some(ConflictAnswer::KeepOne {
+            keep: winner.clone(),
+        }),
+    }
+}
+
 fn sole_conflict(v: &mut Vault, subject: EntityId) -> MarkerSeen {
     let mut open = conflicts(v, subject);
     assert_eq!(open.len(), 1, "{open:?}");
@@ -546,15 +559,7 @@ fn agent_round_opens_conflict_marker_against_persons_stated_head() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
     let agent = steward_agent(&mut v);
-    let head = claim(
-        &mut v,
-        ana,
-        "water",
-        Source::UserStated,
-        &[],
-        "first",
-        home(),
-    );
+    let head = stated_water(&mut v, ana, "first");
     let source = v.keep_record("tea or coffee", home());
     let ask = SettleAsked {
         candidates: alternatives(&mut v, ana, &source),
@@ -569,12 +574,7 @@ fn agent_round_opens_conflict_marker_against_persons_stated_head() {
         assert_eq!(c.writer.id, agent.person.0);
         assert_eq!(c.approval, ApprovalState::Proposed);
     }
-    let mut decide = ConflictSettleAsked {
-        marker: marker.marker,
-        answer: Some(ConflictAnswer::KeepOne {
-            keep: proposals[0].clone(),
-        }),
-    };
+    let mut decide = keep(&marker.marker, proposals[0]);
     assert_eq!(
         agent_act(&mut v, agent, verbs::CONFLICT_SETTLE, &decide).unwrap_err(),
         words::CHANGED_SINCE
@@ -671,10 +671,7 @@ fn demote_and_conflict_settle_return_round_and_revert_restores_withdrawn_claims(
         .collect();
     assert_eq!(losers.len(), 2);
     let before = body_of(&mut v, &open.marker);
-    let ask = ConflictSettleAsked {
-        marker: open.marker.clone(),
-        answer: Some(ConflictAnswer::KeepOne { keep: head.clone() }),
-    };
+    let ask = keep(&open.marker, &head);
     let closed: ConflictSettled = v.owner(verbs::CONFLICT_SETTLE, &ask, home());
     assert!(conflicts(&mut v, ana).is_empty());
     for (key, _) in &losers {
@@ -702,7 +699,7 @@ fn marker_with_two_new_members_indexes_and_reverts_cleanly() {
     v.name_agent(agent.person);
     let ana = entity(&mut v, "ana", home());
     let bo = entity(&mut v, "bo", home());
-    let person = claim(&mut v, bo, "water", Source::UserStated, &[], "bo", home());
+    let person = stated_water(&mut v, bo, "bo");
     let tea = v.keep_record("tea", home());
     let mut candidates = alternatives(&mut v, ana, &tea);
     candidates.push(candidate(&mut v, bo, "tea", &tea));
@@ -747,15 +744,7 @@ fn retrying_imported_or_tool_output_proposal_writes_no_duplicate() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
     single_valued(&mut v);
-    let head = claim(
-        &mut v,
-        ana,
-        "water",
-        Source::UserStated,
-        &[],
-        "first",
-        home(),
-    );
+    let head = stated_water(&mut v, ana, "first");
     for (text, source) in [("tea", Source::Imported), ("coffee", Source::ToolOutput)] {
         let record = v.keep_record(text, home());
         let mut c = candidate(&mut v, ana, text, &record);
@@ -788,6 +777,13 @@ fn retrying_imported_or_tool_output_proposal_writes_no_duplicate() {
         rows.iter().filter(|(k, _)| k.table == TABLE_CLAIM).count(),
         3
     );
+}
+
+fn undo_outside_round(v: &mut Vault, round: RowKey) {
+    let undo = RevertAsked { round, item: None };
+    let reply = v.as_the_machine(verbs::REVERT, &undo, home());
+    let back: Reverted = decode(&done(reply, &verbs::REVERT).0);
+    assert_eq!(back.reverted, [0]);
 }
 
 fn vault_with_outside_steward(hold: bool) -> Vault {
@@ -845,13 +841,7 @@ fn replace_honors_hold_outside_claims_both_false_and_true() {
             Some(claim_of_key(&prior).unwrap().1)
         );
         if hold {
-            let undo = RevertAsked {
-                round: result.round.unwrap(),
-                item: None,
-            };
-            let reply = v.as_the_machine(verbs::REVERT, &undo, home());
-            let back: Reverted = decode(&done(reply, &verbs::REVERT).0);
-            assert_eq!(back.reverted, vec![0]);
+            undo_outside_round(&mut v, result.round.unwrap());
             assert_eq!(body_of(&mut v, key).approval, ApprovalState::Rejected);
         }
     }
@@ -871,12 +861,7 @@ fn outside_writer_settles_and_reverts_conflict_under_hold_outside_claims() {
     for member in [winner, loser] {
         assert_ne!(body_of(&mut v, member).source, Source::UserStated);
     }
-    let ask = ConflictSettleAsked {
-        marker: open.marker.clone(),
-        answer: Some(ConflictAnswer::KeepOne {
-            keep: winner.clone(),
-        }),
-    };
+    let ask = keep(&open.marker, winner);
     let (bytes, _) = done(
         v.as_the_machine(verbs::CONFLICT_SETTLE, &ask, home()),
         &verbs::CONFLICT_SETTLE,
@@ -894,15 +879,7 @@ fn outside_writer_settles_and_reverts_conflict_under_hold_outside_claims() {
     assert_eq!(body_of(&mut v, winner).belief, BeliefState::Believed);
     assert!(conflicts(&mut v, ana).is_empty());
 
-    let undo = RevertAsked {
-        round: closed.round.unwrap(),
-        item: None,
-    };
-    let (bytes, _) = done(
-        v.as_the_machine(verbs::REVERT, &undo, home()),
-        &verbs::REVERT,
-    );
-    assert_eq!(decode::<Reverted>(&bytes).reverted, vec![0]);
+    undo_outside_round(&mut v, closed.round.unwrap());
     assert_eq!(body_of(&mut v, &resolved).belief, BeliefState::Withdrawn);
     assert_eq!(body_of(&mut v, loser).belief, BeliefState::Believed);
     let reopened = sole_conflict(&mut v, ana);
@@ -910,19 +887,12 @@ fn outside_writer_settles_and_reverts_conflict_under_hold_outside_claims() {
     assert_eq!(reopened.members, open.members);
 }
 
-fn named(
-    v: &mut Vault,
-    key: &RowKey,
-    text: &str,
-    name: &str,
-    predicate: &str,
-    value: &str,
-) -> Candidate {
+fn named(v: &mut Vault, key: &RowKey, text: &str, name: &str, predicate: &str) -> Candidate {
     let subject = Subject::Named {
         kind: "person".into(),
         name: name.into(),
     };
-    let mut c = from_source(v, subject, value, key);
+    let mut c = from_source(v, subject, "tea", key);
     c.made_from = MadeFrom::Model;
     c.predicate = predicate.into();
     c.passage.end = text.len() as u32;
@@ -935,37 +905,16 @@ fn named(
 fn settle_resolves_named_subject_to_matching_or_source_entity() {
     let mut v = installed(test_notes::notes().with_pack(declaration(), body()));
     let ingrid = contact(&mut v, "ingrid-1", "Ingrid", home());
-    let record = "Ingrid moved the heron survey to Tuesday.";
+    let record = "Ingrid drinks tea.";
     let key = v.keep_record(record, home());
-    let matched = named(
-        &mut v,
-        &key,
-        record,
-        "ingrid",
-        "fact.moved",
-        "the heron survey",
-    );
-    let mut note = |origin, label, text, name, predicate, value| {
-        let key = test_notes::put(&mut v, home(), test_notes::NOTE, origin, label, &[]);
+    let matched = named(&mut v, &key, record, "ingrid", "fact.drinks");
+    let mut note = |origin, name, text, predicate| {
+        let key = test_notes::put(&mut v, home(), test_notes::NOTE, origin, "Log", &[]);
         test_notes::edit(&mut v, home(), &key, 0, text);
-        named(&mut v, &key, text, name, predicate, value)
+        named(&mut v, &key, text, name, predicate)
     };
-    let fallback = note(
-        1,
-        "Field Log",
-        "Astrid scheduled the marsh inspection for Wednesday.",
-        "Astrid",
-        "fact.scheduled",
-        "marsh inspection",
-    );
-    let preferred = note(
-        2,
-        "Boat Log",
-        "Ingrid confirmed the boat booking.",
-        "INGRID",
-        "fact.confirmed",
-        "boat booking",
-    );
+    let fallback = note(1, "Astrid", "Astrid orders tea.", "fact.orders");
+    let preferred = note(2, "INGRID", "Ingrid buys tea.", "fact.buys");
     let note_id = EntityId(Id::from_stored(&fallback.source.key.key).unwrap());
     let results = settle(&mut v, vec![matched, fallback, preferred]);
     assert_eq!(results.items.len(), 3);
@@ -984,17 +933,12 @@ fn settle_still_refuses_named_subject_when_no_entity_exists_at_place() {
     contact(&mut v, "soren-a", "Soren", home());
     contact(&mut v, "soren-b", "Soren", home());
     let candidates = [
-        (
-            "Maren",
-            "Maren prefers dark roast coffee.",
-            "fact.prefers",
-            "dark roast coffee",
-        ),
-        ("soren", "Soren lives in Bergen.", "fact.lives_in", "Bergen"),
+        ("Maren", "Maren drinks tea."),
+        ("soren", "Soren drinks tea."),
     ]
-    .map(|(name, text, predicate, value)| {
+    .map(|(name, text)| {
         let key = v.keep_record(text, home());
-        named(&mut v, &key, text, name, predicate, value)
+        named(&mut v, &key, text, name, "fact.drinks")
     });
     let result = settle(&mut v, candidates.into());
     assert!(result.round.is_none());

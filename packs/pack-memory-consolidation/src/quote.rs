@@ -121,11 +121,15 @@ mod tests {
 
     #[test]
     fn one_occurrence_binds_two_are_ambiguous_none_is_not_found() {
-        assert_eq!(bind_quote("I moved to Kyoto.", "to Kyoto"), QuoteBinding::Bound { start: 8, end: 16 });
+        let text = "I moved to Kyoto.";
+        assert!(quote_is_at_span(text, "Kyoto", (11, 16)));
+        assert!(!quote_is_at_span(text, "Kyoto", (0, 5)));
+        assert!(!quote_is_at_span("tea, tea", "tea", (0, 3)));
         assert_eq!(bind_quote("tea, tea", "tea"), QuoteBinding::QuoteAmbiguous);
         assert_eq!(bind_quote("aaa", "aa"), QuoteBinding::QuoteAmbiguous, "overlapping occurrences count");
         assert_eq!(bind_quote("I moved", "Kyoto"), QuoteBinding::QuoteNotFound);
         assert_eq!(bind_quote("I moved", ""), QuoteBinding::EmptyQuote);
+        assert_eq!(bind_quote(&"a".repeat(TEXT_BYTES_AT_MOST + 1), "b"), QuoteBinding::TextTooLong);
         assert_eq!(bind_quote("I MOVED", "i moved"), QuoteBinding::QuoteNotFound, "no case folding");
     }
 
@@ -136,15 +140,6 @@ mod tests {
         assert_eq!(bind_quote(text, "moved to Kyoto"), QuoteBinding::Bound { start: 0, end: text.len() });
         assert_eq!(bind_quote("é  à", "é à"), QuoteBinding::Bound { start: 0, end: "é  à".len() });
         assert_eq!(bind_quote("a  b a b", "a b"), QuoteBinding::Bound { start: 5, end: 8 }, "the exact match wins over the folded");
-    }
-
-    #[test]
-    fn at_settle_the_quote_must_bind_at_the_named_span() {
-        let text = "I moved to Kyoto.";
-        assert!(quote_is_at_span(text, "Kyoto", (11, 16)));
-        assert!(!quote_is_at_span(text, "Kyoto", (0, 5)));
-        assert!(!quote_is_at_span("Kyoto, Kyoto", "Kyoto", (0, 5)));
-        assert_eq!(bind_quote(&"a".repeat(TEXT_BYTES_AT_MOST + 1), "b"), QuoteBinding::TextTooLong);
     }
 
     proptest! {
@@ -159,6 +154,8 @@ mod tests {
                 prop_assert_eq!(result, QuoteBinding::Bound { start, end: start + quote.len() });
             }
             if let QuoteBinding::Bound { start, end } = result {
+                prop_assert!(quote_is_at_span(&text, &quote, (start, end)));
+                prop_assert!(!quote_is_at_span(&text, &quote, (start, end + 1)));
                 let found = text.get(start..end).expect("character boundaries");
                 let words = |s: &str| format!("<{s}>").split_whitespace().collect::<Vec<_>>().join(" ");
                 prop_assert_eq!(words(found), words(&quote));
