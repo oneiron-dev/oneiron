@@ -1,812 +1,380 @@
-//! A hook start and end told a thread place their one turn in that thread after its last turn,
-//! keep the room's trunk untouched, and write nothing when any placing name is refused.
-
+use crate::{kept::run_hook, project::members};
 use host_node::hook::{ADDRESSED_VAR, ANSWERS_VAR, NOT_KEPT_WHOLE, REPLY_VIEW_VAR, THREAD_VAR};
-use proofs_host::program::{Home, Seat, fed, now_ms, text, wait_for, world};
+use proofs_host::program::{Home, Seat, now_ms, text, wait_for, world};
+use proofs_host::shows;
 use proofs_host::threads::passed;
 use serde_json::{Value, json};
 use std::process::Command;
 
-fn run_hook(
-    home: &Home,
-    seat: &Seat,
-    place: &Value,
-    room: &Value,
-    args: &[&str],
-    event: &str,
-    env: &[(&str, &str)],
-) -> (String, String) {
-    let mut cmd = home.hook_at(seat, place, room, args);
-    cmd.envs(env.iter().copied());
-    let out = fed(&mut cmd, event.as_bytes());
-    assert!(out.status.success(), "{args:?}: {out:?}");
+fn roster<const N: usize>(names: [&str; N]) -> (Home, [Seat; N]) {
+    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
+    home.never_ask();
+    let seats = members(&home, names);
+    (home, seats)
+}
+
+#[track_caller]
+fn ok(mut hook: Command, event: &str) -> String {
+    let (out, err) = run_hook(&mut hook, event);
+    assert_eq!(err, "");
+    out
+}
+
+#[track_caller]
+fn denied(mut hook: Command, event: &str, word: &str) {
+    let (out, err) = run_hook(&mut hook, event);
+    if event.is_empty() {
+        assert!(out.is_empty(), "{out}");
+    } else {
+        assert_eq!(out, format!("{NOT_KEPT_WHOLE}\n"));
+    }
+    assert!(err.contains(word), "expected {word}: {err}");
+}
+
+fn stop(session: &str, asked: &str, said: &str) -> String {
+    json!({"hook_event_name":"Stop","session_id":session,"asked":asked,"said":said}).to_string()
+}
+
+fn post(home: &Home, seat: &Seat, place: &Value, args: Value) -> (Value, Value) {
+    let mut reply = home.call_as(seat, place, "talk.turn.post", args);
+    assert_eq!(reply["result"]["answer"], "done", "{reply}");
+    let done = &mut reply["result"];
+    passed(done);
     (
-        String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
+        done["output"]["turn"].take(),
+        done["output"]["messages"][0].take(),
     )
 }
 
-fn wait_after_turn(turn: &Value) {
-    let at = turn["row"]["at"].as_u64().unwrap_or(0);
-    wait_for("the clock to pass the turn", || {
-        (now_ms() > at).then_some(())
-    });
+fn wait_after(turn: &Value) {
+    let at = turn["row"]["at"].as_u64().expect("turn timestamp");
+    wait_for("clock past turn", || (now_ms() > at).then_some(()));
 }
 
-fn post_trunk(
-    home: &Home,
-    seat: &Seat,
-    place: &Value,
-    room: &Value,
-    words: &str,
-    addressed: Value,
-) -> (Value, Value) {
-    let args = home.post_at(place, room, words, addressed);
-    let mut answer = home.call_as(seat, place, "talk.turn.post", args.clone());
-    assert_eq!(
-        answer["result"]["answer"], "done",
-        "{words} ({args}): {answer}"
-    );
-    let done = answer["result"].take();
-    passed(&done);
-    (
-        done["output"]["turn"].clone(),
-        done["output"]["messages"][0].clone(),
-    )
+fn includes(turn: &Value, said: &str) {
+    let words = proofs_host::kit::words(turn);
+    assert!(words.contains(said), "{words}");
 }
 
-fn post_trunk_after(
-    home: &Home,
-    seat: &Seat,
-    place: &Value,
-    room: &Value,
-    head: Value,
-    words: &str,
-    addressed: Value,
-) -> (Value, Value) {
-    let args = json!({
-        "placing": {
-            "room": room,
-            "thread": null,
-            "head": head,
-            "answers": null,
-            "addressed": addressed,
-            "once_for": null,
-            "continues": null,
-            "regenerates": null,
-            "started_session": null,
-        },
-        "parts": [{"text": words, "quote": null}],
-        "end": "Complete",
-    });
-    let mut answer = home.call_as(seat, place, "talk.turn.post", args.clone());
-    assert_eq!(
-        answer["result"]["answer"], "done",
-        "{words} ({args}): {answer}"
-    );
-    let done = answer["result"].take();
-    passed(&done);
-    (
-        done["output"]["turn"].clone(),
-        done["output"]["messages"][0].clone(),
-    )
+struct Desk<'a> {
+    home: &'a Home,
+    bob: &'a Seat,
+    room: Value,
 }
 
-fn post_reply(
-    home: &Home,
-    seat: &Seat,
-    room: &Value,
-    thread: &Value,
-    after: &Value,
-    words: &str,
-    addressed: Value,
-) -> (Value, Value) {
-    let args = json!({
-        "placing": {
-            "room": room,
-            "thread": thread,
-            "head": after,
-            "answers": null,
-            "addressed": addressed,
-            "once_for": null,
-            "continues": null,
-            "regenerates": null,
-            "started_session": null,
-        },
-        "parts": [{"text": words, "quote": null}],
-        "end": "Complete",
-    });
-    let done = home.act(seat, "talk.turn.post", args);
-    passed(&done);
-    (
-        done["output"]["turn"].clone(),
-        done["output"]["messages"][0].clone(),
-    )
-}
+impl<'a> Desk<'a> {
+    fn new(home: &'a Home, bob: &'a Seat, roster: &[&Seat]) -> Self {
+        Self {
+            home,
+            bob,
+            room: home.room(roster),
+        }
+    }
 
-fn read_turn(home: &Home, seat: &Seat, room: &Value, turn: &Value) -> Value {
-    let out = home.by(seat, "talk.read.turn", json!({"room": room, "turn": turn}));
-    out["turn"].clone()
-}
+    fn hook(&self, args: &[&str]) -> Command {
+        self.home.hook(self.bob, &self.room, args)
+    }
 
-fn read_thread_turns(home: &Home, room: &Value, thread: &Value) -> Vec<Value> {
-    let page = home.owner(
-        "talk.read.thread",
-        json!({"room": room, "thread": thread, "after": null, "rows": 50}),
-    );
-    page["turns"].as_array().cloned().unwrap_or_default()
-}
+    fn answer(&self, session: &str, prompt: &str, root: &Value, msg: &Value, to: &Seat) -> String {
+        let mut start = self.hook(&["start", "--session", session, "--query", prompt]);
+        start.args([
+            "--thread",
+            text(root),
+            "--answers",
+            text(msg),
+            "--addressed",
+            text(&to.id),
+        ]);
+        ok(start, "")
+    }
 
-fn trunk_turns_in(home: &Home, place: &Value, room: &Value) -> (Value, Vec<Value>) {
-    let page = home.owner_at(
-        place,
-        "talk.read.room",
-        json!({"room": room, "after": null, "rows": 50}),
-    );
-    let trunk: Vec<Value> = page["turns"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| t["row"]["thread"].is_null())
-        .collect();
-    (page["head"].clone(), trunk)
-}
+    fn post(&self, seat: &Seat, words: &str) -> (Value, Value) {
+        let args = self.home.post(&self.room, words, json!([]));
+        post(self.home, seat, &self.home.place, args)
+    }
 
-fn stop_event(session: &str, asked: &str, said: &str) -> String {
-    json!({
-        "hook_event_name": "Stop",
-        "session_id": session,
-        "asked": asked,
-        "said": said,
-    })
-    .to_string()
-}
+    fn reply(&self, seat: &Seat, root: &Value, words: &str) -> Value {
+        let mut args = self.home.post(&self.room, words, json!([]));
+        args["placing"]["thread"] = root.clone();
+        args["placing"]["head"] = root.clone();
+        post(self.home, seat, &self.home.place, args).0
+    }
 
-fn joined_messages(turn: &Value) -> String {
-    turn["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+    fn read(&self, turn: &Value) -> Value {
+        let query = json!({"room":self.room,"turn":turn});
+        self.home.by(self.bob, "talk.read.turn", query)["turn"].take()
+    }
+
+    fn replies(&self, p: &Value) -> Vec<Value> {
+        let query = json!({"room":self.room,"thread":p,"after":null,"rows":50});
+        let page = self.home.owner("talk.read.thread", query);
+        page["turns"].as_array().unwrap().clone()
+    }
+
+    fn trunk(&self) -> (Value, Vec<Value>) {
+        let mut page = self.home.turns(&self.room, 50);
+        let trunk = page["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|turn| turn["row"]["thread"].is_null())
+            .cloned()
+            .collect();
+        (page["head"].take(), trunk)
+    }
+
+    fn head(&self, head: &Value, n: usize) {
+        let (actual, trunk) = self.trunk();
+        assert_eq!(actual, *head);
+        assert_eq!(trunk.len(), n);
+    }
 }
 
 #[test]
 fn a_hook_start_told_a_thread_writes_its_turn_in_that_thread_and_its_end_ends_it() {
-    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
-    home.never_ask();
-    let alice = home.seat("alice");
-    let bob = home.seat("bob");
-    home.member(&alice);
-    home.member(&bob);
-    let room = home.room(&[&alice, &bob]);
-
-    let (p, msg_p) = post_trunk(
-        &home,
-        &alice,
-        &home.place,
-        &room,
-        "Is the gate painted yet?",
-        json!([{"Person": bob.id}]),
+    let (home, [alice, bob]) = roster(["alice", "bob"]);
+    let d = Desk::new(&home, &bob, &[&alice, &bob]);
+    let question = "Is the gate painted yet?";
+    let args = home.post(&d.room, question, json!([{"Person":bob.id}]));
+    let (p, msg) = post(&home, &alice, &home.place, args);
+    let session = "thread-s1";
+    let shown = d.answer(session, "check the gate", &p, &msg, &alice);
+    assert!(shown.contains(question));
+    let check = |end: &str| {
+        let replies = d.replies(&p);
+        assert_eq!(replies.len(), 1);
+        let turn = d.read(&replies[0]["turn"]);
+        shows!(turn,{"turn":replies[0]["turn"],"end":end,"row":{
+            "thread":p,"follows":p,"answers":msg,"addressed_to":[alice.id]
+        }});
+        d.head(&p, 1);
+        turn
+    };
+    let opened = check("Incomplete");
+    let said = "Painted green on Friday.";
+    let end = ok(
+        d.hook(&["end", "--session", session]),
+        &stop(session, "check the gate", said),
     );
-
-    let (out, err) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &[
-            "start",
-            "--session",
-            "thread-s1",
-            "--query",
-            "check the gate",
-            "--thread",
-            text(&p),
-            "--answers",
-            text(&msg_p),
-            "--addressed",
-            text(&alice.id),
-        ],
-        "",
-        &[],
-    );
-    assert_eq!(err, "");
-    assert!(
-        out.contains("Is the gate painted yet?"),
-        "start in a thread must show the post it answers: {out}"
-    );
-
-    let replies = read_thread_turns(&home, &room, &p);
-    assert_eq!(
-        replies.len(),
-        1,
-        "expected one opened reply in thread: {replies:?}"
-    );
-    let t1_id = replies[0]["turn"].clone();
-    let t1 = read_turn(&home, &bob, &room, &t1_id);
-    assert_eq!(t1["row"]["thread"], p);
-    assert_eq!(t1["row"]["follows"], p);
-    assert_eq!(t1["row"]["answers"], msg_p);
-    assert_eq!(t1["row"]["addressed_to"], json!([alice.id]));
-    assert_eq!(t1["end"], "Incomplete");
-
-    let (head_after_start, trunk_after_start) = trunk_turns_in(&home, &home.place, &room);
-    assert_eq!(
-        head_after_start, p,
-        "room head must not move for a thread start"
-    );
-    assert_eq!(trunk_after_start.len(), 1);
-
-    let (end_out, end_err) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &["end", "--session", "thread-s1"],
-        &stop_event("thread-s1", "check the gate", "Painted green on Friday."),
-        &[],
-    );
-    assert_eq!(end_err, "");
-    assert!(
-        end_out.contains(&format!("kept turn {}", text(&t1_id))),
-        "end must keep the same opened turn: {end_out}"
-    );
-
-    let t1_done = read_turn(&home, &bob, &room, &t1_id);
-    assert_eq!(t1_done["turn"], t1_id);
-    assert_eq!(t1_done["end"], "Complete");
-    assert_eq!(t1_done["row"]["thread"], p);
-    assert_eq!(t1_done["row"]["follows"], p);
-    assert_eq!(t1_done["row"]["answers"], msg_p);
-    assert_eq!(t1_done["row"]["addressed_to"], json!([alice.id]));
-    assert!(joined_messages(&t1_done).contains("Painted green on Friday."));
-
-    let replies_after_end = read_thread_turns(&home, &room, &p);
-    assert_eq!(
-        replies_after_end.len(),
-        1,
-        "one exchange must write no second turn: {replies_after_end:?}"
-    );
-    let (head_after_end, trunk_after_end) = trunk_turns_in(&home, &home.place, &room);
-    assert_eq!(
-        head_after_end, p,
-        "room head must not move for a thread end"
-    );
-    assert_eq!(trunk_after_end.len(), 1, "trunk must hold no new turn");
+    assert!(end.contains(&format!("kept turn {}", text(&opened["turn"]))));
+    let closed = check("Complete");
+    assert_eq!(closed["turn"], opened["turn"]);
+    includes(&closed, said);
 }
 
 #[test]
 fn a_second_exchange_follows_the_threads_last_turn() {
-    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
-    home.never_ask();
-    let alice = home.seat("alice");
-    let bob = home.seat("bob");
-    let carol = home.seat("carol");
-    home.member(&alice);
-    home.member(&bob);
-    home.member(&carol);
-    let room = home.room(&[&alice, &bob, &carol]);
+    let (home, [alice, bob, carol]) = roster(["alice", "bob", "carol"]);
+    let d = Desk::new(&home, &bob, &[&alice, &bob, &carol]);
+    let to_bob = || json!([{"Person":bob.id}]);
+    let args = home.post(&d.room, "Check the north fence", to_bob());
+    let (root, msg) = post(&home, &alice, &home.place, args);
+    let thread = text(&root);
+    let query = "inspect north fence";
+    d.answer("ex1", query, &root, &msg, &alice);
+    let end = d.hook(&["end", "--session", "ex1", "--thread", thread]);
+    ok(end, &stop("ex1", query, "Two slats are warped."));
+    let replies = d.replies(&root);
+    assert_eq!(replies.len(), 1);
+    let first = &replies[0];
+    shows!(first,{"end":"Complete","row":{"follows":root}});
+    wait_after(first);
 
-    let (p, msg_p) = post_trunk(
-        &home,
-        &alice,
-        &home.place,
-        &room,
-        "Check the north fence",
-        json!([{"Person": bob.id}]),
+    let words = "North post is loose too.";
+    let mut args = home.post(&d.room, words, to_bob());
+    args["placing"]["thread"] = root.clone();
+    args["placing"]["head"] = first["turn"].clone();
+    let (last, msg) = post(&home, &carol, &home.place, args);
+    let hook = |args: &[&str]| {
+        let mut hook = d.hook(args);
+        hook.envs([
+            (THREAD_VAR, thread),
+            (ANSWERS_VAR, text(&msg)),
+            (ADDRESSED_VAR, text(&carol.id)),
+        ]);
+        hook
+    };
+    let query = "tighten north post";
+    let start = hook(&["start", "--session", "ex2", "--query", query]);
+    assert!(ok(start, "").contains(words));
+    let replies = d.replies(&root);
+    assert_eq!(replies.len(), 3);
+    let id = &replies[2]["turn"];
+    let check = |end: &str| {
+        let turn = d.read(id);
+        shows!(turn,{"turn":id,"end":end,"row":{
+            "thread":root,"follows":last,"answers":msg,"addressed_to":[carol.id]
+        }});
+        turn
+    };
+    check("Incomplete");
+    let end = hook(&["end", "--session", "ex2"]);
+    let out = ok(end, &stop("ex2", query, "Braced the north post."));
+    assert!(out.contains(&format!("kept turn {}", text(id))));
+    wait_after(&check("Complete"));
+
+    let end = d.hook(&["end", "--session", "no-start", "--thread", thread]);
+    let out = ok(
+        end,
+        &stop("no-start", "add bolt", "Added a galvanized bolt."),
     );
-
-    let (_, err1) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &[
-            "start",
-            "--session",
-            "ex1",
-            "--query",
-            "inspect north fence",
-            "--thread",
-            text(&p),
-            "--answers",
-            text(&msg_p),
-            "--addressed",
-            text(&alice.id),
-        ],
-        "",
-        &[],
-    );
-    assert_eq!(err1, "");
-    let (_, end_err1) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &["end", "--session", "ex1", "--thread", text(&p)],
-        &stop_event("ex1", "inspect north fence", "Two slats are warped."),
-        &[],
-    );
-    assert_eq!(end_err1, "");
-
-    let replies1 = read_thread_turns(&home, &room, &p);
-    assert_eq!(replies1.len(), 1);
-    let t1 = replies1[0]["turn"].clone();
-    assert_eq!(replies1[0]["row"]["follows"], p);
-    assert_eq!(replies1[0]["end"], "Complete");
-    wait_after_turn(&replies1[0]);
-
-    let (t2, msg_t2) = post_reply(
-        &home,
-        &carol,
-        &room,
-        &p,
-        &t1,
-        "North post is loose too.",
-        json!([{"Person": bob.id}]),
-    );
-
-    let env = [
-        (THREAD_VAR, text(&p)),
-        (ANSWERS_VAR, text(&msg_t2)),
-        (ADDRESSED_VAR, text(&carol.id)),
-    ];
-    let (out2, err2) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &["start", "--session", "ex2", "--query", "tighten north post"],
-        "",
-        &env,
-    );
-    assert_eq!(err2, "");
-    assert!(
-        out2.contains("North post is loose too."),
-        "second start in thread must show the reply it answers: {out2}"
-    );
-
-    let replies2 = read_thread_turns(&home, &room, &p);
-    assert_eq!(replies2.len(), 3);
-    let t3_id = replies2[2]["turn"].clone();
-    let t3 = read_turn(&home, &bob, &room, &t3_id);
-    assert_eq!(t3["row"]["thread"], p);
-    assert_eq!(
-        t3["row"]["follows"], t2,
-        "second exchange must follow the thread's last turn"
-    );
-    assert_eq!(t3["row"]["answers"], msg_t2);
-    assert_eq!(t3["row"]["addressed_to"], json!([carol.id]));
-    assert_eq!(t3["end"], "Incomplete");
-
-    let (end_out2, end_err2) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &["end", "--session", "ex2"],
-        &stop_event("ex2", "tighten north post", "Braced the north post."),
-        &env,
-    );
-    assert_eq!(end_err2, "");
-    assert!(end_out2.contains(&format!("kept turn {}", text(&t3_id))));
-
-    let t3_done = read_turn(&home, &bob, &room, &t3_id);
-    assert_eq!(t3_done["end"], "Complete");
-    assert_eq!(t3_done["row"]["thread"], p);
-    assert_eq!(t3_done["row"]["follows"], t2);
-    assert_eq!(t3_done["row"]["answers"], msg_t2);
-    assert_eq!(t3_done["row"]["addressed_to"], json!([carol.id]));
-    wait_after_turn(&t3_done);
-
-    // An end with no prior opening stays in the named thread after its last turn, never on trunk.
-    let (end_only_out, end_only_err) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &["end", "--session", "no-start", "--thread", text(&p)],
-        &stop_event("no-start", "add bolt", "Added a galvanized bolt."),
-        &[],
-    );
-    assert_eq!(end_only_err, "");
-    let replies3 = read_thread_turns(&home, &room, &p);
-    assert_eq!(replies3.len(), 4);
-    let t4 = &replies3[3];
-    assert!(end_only_out.contains(&format!("kept turn {}", text(&t4["turn"]))));
-    assert_eq!(t4["row"]["thread"], p);
-    assert_eq!(t4["row"]["follows"], t3_id);
-    assert_eq!(t4["end"], "Complete");
-
-    let (head, trunk) = trunk_turns_in(&home, &home.place, &room);
-    assert_eq!(head, p);
-    assert_eq!(trunk.len(), 1);
+    let replies = d.replies(&root);
+    assert_eq!(replies.len(), 4);
+    let last = &replies[3];
+    assert!(out.contains(&format!("kept turn {}", text(&last["turn"]))));
+    shows!(last,{"end":"Complete","row":{"thread":root,"follows":id}});
+    d.head(&root, 1);
 }
 
 #[test]
 fn a_hook_told_nothing_places_its_turn_as_today() {
-    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
-    home.never_ask();
-    let alice = home.seat("alice");
-    let bob = home.seat("bob");
-    home.member(&alice);
-    home.member(&bob);
-    let room = home.room(&[&alice, &bob]);
-
-    let (p, _) = post_trunk(
-        &home,
-        &alice,
-        &home.place,
-        &room,
-        "Trunk status update?",
-        json!([]),
-    );
-
-    let (_, start_err) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &["start", "--session", "plain-s", "--query", "status update"],
+    let (home, [alice, bob]) = roster(["alice", "bob"]);
+    let d = Desk::new(&home, &bob, &[&alice, &bob]);
+    let (p, _) = d.post(&alice, "Trunk status update?");
+    let query = "status update";
+    ok(
+        d.hook(&["start", "--session", "plain-s", "--query", query]),
         "",
-        &[],
     );
-    assert_eq!(start_err, "");
-
-    let (end_out, end_err) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room,
-        &["end", "--session", "plain-s"],
-        &stop_event("plain-s", "status update", "All clear on the trunk."),
-        &[],
-    );
-    assert_eq!(end_err, "");
-
-    let (head, trunk) = trunk_turns_in(&home, &home.place, &room);
+    let end = d.hook(&["end", "--session", "plain-s"]);
+    let out = ok(end, &stop("plain-s", query, "All clear on the trunk."));
+    let (head, trunk) = d.trunk();
     assert_eq!(trunk.len(), 2);
-    let t1_id = trunk[1]["turn"].clone();
-    assert_eq!(head, t1_id, "trunk head must advance as today");
-    assert!(end_out.contains(&format!("kept turn {}", text(&t1_id))));
-
-    let t1 = read_turn(&home, &bob, &room, &t1_id);
-    assert!(t1["row"]["thread"].is_null());
-    assert_eq!(t1["row"]["follows"], p);
-    assert!(t1["row"]["answers"].is_null());
-    assert_eq!(t1["row"]["addressed_to"], json!([]));
-    assert_eq!(t1["end"], "Complete");
+    assert_eq!(head, trunk[1]["turn"]);
+    assert!(out.contains(&format!("kept turn {}", text(&head))));
+    shows!(d.read(&head),{"end":"Complete","row":{
+        "thread":null,"follows":p,"answers":null,"addressed_to":[]
+    }});
 }
 
 #[test]
 fn a_thread_of_another_room_an_unreadable_thread_or_a_stranger_writes_nothing() {
-    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
-    home.never_ask();
-    let alice = home.seat("alice");
-    let bob = home.seat("bob");
-    let stranger = home.seat("stranger");
-    home.member(&alice);
-    home.member(&bob);
-    home.member(&stranger);
+    let (home, [alice, bob, stranger]) = roster(["alice", "bob", "stranger"]);
+    let d = Desk::new(&home, &bob, &[&alice]);
+    let (hidden, _) = d.post(&alice, "Before Bob joined this room");
+    let join = json!({"room":d.room,"who":bob.id,"history":"FromNow","role":null});
+    home.owner("scope.add_to_room", join);
+    let mut args = home.post(&d.room, "First visible topic", json!([]));
+    args["placing"]["head"] = Value::Null;
+    let (p1, _) = post(&home, &alice, &home.place, args);
+    let (p2, m2) = d.post(&alice, "Second visible topic");
+    let reply = d.reply(&alice, &p1, "Reply inside p1");
 
-    // Room 1: Alice posts `p_unreadable` before Bob joins with `FromNow`, so Bob is a member of
-    // Room 1 with full posting power on its trunk, yet cannot read `p_unreadable`.
-    let room1 = home.room(&[&alice]);
-    let (p_unreadable, _) = post_trunk(
-        &home,
-        &alice,
-        &home.place,
-        &room1,
-        "Before Bob joined this room",
-        json!([]),
-    );
-    home.owner_at(
-        &home.place,
-        "scope.add_to_room",
-        json!({"room": room1, "who": bob.id, "history": "FromNow", "role": null}),
-    );
-    let (p1, _m1) = post_trunk_after(
-        &home,
-        &alice,
-        &home.place,
-        &room1,
-        Value::Null,
-        "First visible topic",
-        json!([]),
-    );
-    let (p2, m2) = post_trunk(
-        &home,
-        &alice,
-        &home.place,
-        &room1,
-        "Second visible topic",
-        json!([]),
-    );
-    let (r1_reply, _) = post_reply(
-        &home,
-        &alice,
-        &room1,
-        &p1,
-        &p1,
-        "Reply inside p1",
-        json!([]),
-    );
-
-    // Room 2 at a place of its own, with Alice and Bob both members.
-    let place2 = world();
-    home.member_at(&alice, &place2);
-    home.member_at(&bob, &place2);
-    let room2 = home.owner_at(&place2, "scope.make_room", Value::Null);
+    let other = world();
     for seat in [&alice, &bob] {
-        home.owner_at(
-            &place2,
-            "scope.add_to_room",
-            json!({"room": room2, "who": seat.id, "history": "Full", "role": null}),
-        );
+        home.member_at(seat, &other);
     }
-    let (p_other_room, _) = post_trunk(
-        &home,
-        &alice,
-        &place2,
-        &room2,
-        "Post in another room",
-        json!([]),
-    );
-
-    let all_turns_count = |place: &Value, room: &Value| -> usize {
-        home.owner_at(
-            place,
-            "talk.read.room",
-            json!({"room": room, "after": null, "rows": 50}),
-        )["turns"]
-            .as_array()
-            .unwrap()
-            .len()
+    let room = home.room_at(&other, &[&alice, &bob]);
+    let args = home.post_at(&other, &room.id, "Post in another room", json!([]));
+    let (foreign, _) = post(&home, &alice, &other, args);
+    let state = || {
+        let query = json!({"room":room.id,"after":null,"rows":50});
+        let second = home.owner_at(&other, "talk.read.room", query);
+        (home.turns(&d.room, 50), d.replies(&p1), second)
     };
+    let before = state();
+    assert_eq!(before.0["turns"].as_array().unwrap().len(), 4);
+    assert_eq!(before.1.len(), 1);
+    assert_eq!(before.2["turns"].as_array().unwrap().len(), 1);
+    d.head(&p2, 3);
 
-    let assert_nothing_written = |label: &str| {
-        assert_eq!(
-            all_turns_count(&home.place, &room1),
-            4,
-            "{label}: room1 must gain no turn"
-        );
-        let (head1, trunk1) = trunk_turns_in(&home, &home.place, &room1);
-        assert_eq!(head1, p2, "{label}: room1 trunk head must not move");
-        assert_eq!(
-            trunk1.len(),
-            3,
-            "{label}: room1 trunk count must not change"
-        );
-        assert_eq!(
-            read_thread_turns(&home, &room1, &p1).len(),
-            1,
-            "{label}: p1 thread must gain no reply"
-        );
-        assert_eq!(
-            all_turns_count(&place2, &room2),
-            1,
-            "{label}: room2 must gain no turn"
-        );
-    };
-
-    let cases: [(&str, Vec<&str>, &str); 5] = [
+    let wrong_reader = ["--thread", text(&p1), "--addressed", text(&stranger.id)];
+    let cases = [
+        (&["--thread", text(&foreign)][..], "talk.link_refused"),
+        (&["--thread", text(&hidden)], "talk.link_refused"),
         (
-            "thread of another room",
-            vec!["--thread", text(&p_other_room)],
+            &["--thread", text(&p1), "--answers", text(&m2)],
             "talk.link_refused",
         ),
-        (
-            "unreadable thread in same room",
-            vec!["--thread", text(&p_unreadable)],
-            "talk.link_refused",
-        ),
-        (
-            "message not in thread",
-            vec!["--thread", text(&p1), "--answers", text(&m2)],
-            "talk.link_refused",
-        ),
-        (
-            "stranger not on roster",
-            vec!["--thread", text(&p1), "--addressed", text(&stranger.id)],
-            "talk.not_in_room",
-        ),
-        (
-            "shape refused (reply as thread)",
-            vec!["--thread", text(&r1_reply)],
-            "talk.shape_refused",
-        ),
+        (&wrong_reader, "talk.not_in_room"),
+        (&["--thread", text(&reply)], "talk.shape_refused"),
     ];
-
-    for (idx, (label, placing_args, expected_word)) in cases.iter().enumerate() {
-        let s_start = format!("bad-start-{idx}");
-        let mut start_args = vec!["start", "--session", &s_start, "--query", "refused start"];
-        start_args.extend(placing_args.iter().copied());
-        let (start_out, start_err) =
-            run_hook(&home, &bob, &home.place, &room1, &start_args, "", &[]);
-        assert!(
-            start_out.is_empty(),
-            "{label} start must emit nothing: {start_out:?}"
-        );
-        assert!(
-            start_err.contains(expected_word),
-            "{label} start must end with {expected_word}, got: {start_err:?}"
-        );
-        assert_nothing_written(&format!("{label} (start)"));
-
-        let s_end = format!("bad-end-{idx}");
-        let mut end_args = vec!["end", "--session", &s_end];
-        end_args.extend(placing_args.iter().copied());
-        let (end_out, end_err) = run_hook(
-            &home,
-            &bob,
-            &home.place,
-            &room1,
-            &end_args,
-            &stop_event(&s_end, "refused end", "must never land"),
-            &[],
-        );
-        assert_eq!(
-            end_out,
-            format!("{NOT_KEPT_WHOLE}\n"),
-            "{label} end must keep nothing: {end_out:?}"
-        );
-        assert!(
-            end_err.contains(expected_word),
-            "{label} end must end with {expected_word}, got: {end_err:?}"
-        );
-        assert_nothing_written(&format!("{label} (end)"));
+    for (i, (flags, word)) in cases.into_iter().enumerate() {
+        let session = format!("bad-start-{i}");
+        let mut start = d.hook(&["start", "--session", &session, "--query", "refused start"]);
+        start.args(flags);
+        denied(start, "", word);
+        assert_eq!(state(), before, "start {flags:?}");
+        let session = format!("bad-end-{i}");
+        let mut end = d.hook(&["end", "--session", &session]);
+        end.args(flags);
+        denied(end, &stop(&session, "refused end", "must never land"), word);
+        assert_eq!(state(), before, "end {flags:?}");
     }
-
-    // Even when an open turn already exists in thread p1, an end told a stranger writes nothing
-    // onto that open turn either.
-    let (_, open_err) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room1,
-        &[
-            "start",
-            "--session",
-            "open-keep",
-            "--query",
-            "keep open clean",
-            "--thread",
-            text(&p1),
-        ],
-        "",
-        &[],
-    );
-    assert_eq!(open_err, "");
-    let replies = read_thread_turns(&home, &room1, &p1);
+    let prompt = "keep open clean";
+    let mut start = d.hook(&["start", "--session", "open-keep", "--query", prompt]);
+    start.args(["--thread", text(&p1)]);
+    ok(start, "");
+    let replies = d.replies(&p1);
     assert_eq!(replies.len(), 2);
-    let t_open = replies[1]["turn"].clone();
-    let msg_count_before = read_turn(&home, &bob, &room1, &t_open)["messages"]
-        .as_array()
-        .unwrap()
-        .len();
-
-    let (refused_out, refused_err) = run_hook(
-        &home,
-        &bob,
-        &home.place,
-        &room1,
-        &[
-            "end",
-            "--session",
-            "open-keep",
-            "--thread",
-            text(&p1),
-            "--addressed",
-            text(&stranger.id),
-        ],
-        &stop_event("open-keep", "keep open clean", "should not write"),
-        &[],
+    let id = &replies[1]["turn"];
+    let opened = d.read(id);
+    let mut end = d.hook(&["end", "--session", "open-keep"]);
+    end.args(wrong_reader);
+    denied(
+        end,
+        &stop("open-keep", prompt, "should not write"),
+        "talk.not_in_room",
     );
-    assert_eq!(refused_out, format!("{NOT_KEPT_WHOLE}\n"));
-    assert!(
-        refused_err.contains("talk.not_in_room"),
-        "expected talk.not_in_room, got: {refused_err:?}"
-    );
-    let after = read_turn(&home, &bob, &room1, &t_open);
+    let after = d.read(id);
     assert_eq!(after["end"], "Incomplete");
-    assert_eq!(
-        after["messages"].as_array().unwrap().len(),
-        msg_count_before,
-        "refused placing end must write nothing onto the open turn"
-    );
-    assert_eq!(read_thread_turns(&home, &room1, &p1).len(), 2);
-    assert_eq!(trunk_turns_in(&home, &home.place, &room1).0, p2);
+    assert_eq!(after["messages"], opened["messages"]);
+    assert_eq!(d.replies(&p1), replies);
+    d.head(&p2, 3);
 }
 
-/// One hook run with this event: what it printed, and what it said on its standard error.
-fn ran(mut hook: Command, event: &str) -> (String, String) {
-    let out = fed(&mut hook, event.as_bytes());
-    assert!(out.status.success(), "{out:?}");
-    (
-        String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
-    )
-}
-
-/// An exchange that names no session is ONE turn of the thread its start was told, though its end is told none: with a
-/// key folder, whose mark holds the thread, and at the Owner's door, where the open turn alone does.
 #[test]
 fn sessionless_and_folderless_thread_end_without_flag_closes_thread_turn() {
-    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
-    home.never_ask();
-    let (alice, bob) = (home.seat("alice"), home.seat("bob"));
-    home.member(&alice);
-    home.member(&bob);
-    let room = home.room(&[&alice, &bob]);
-    let posted = |words| post_trunk(&home, &alice, &home.place, &room, words, json!([]));
-    let (_, elsewhere) = posted("Who has the ladder?");
-    let (p, _) = posted("Is the shed dry?");
-
+    let (home, [alice, bob]) = roster(["alice", "bob"]);
+    let d = Desk::new(&home, &bob, &[&alice, &bob]);
+    let (_, elsewhere) = d.post(&alice, "Who has the ladder?");
+    let (p, _) = d.post(&alice, "Is the shed dry?");
     for (keyed, ask) in [(true, "sweep the shed"), (false, "air the shed")] {
-        let hook = |args: &[&str], event: &str| {
+        let hook = |args: &[&str]| {
             if keyed {
-                return ran(home.hook(&bob, &room, args), event);
+                return d.hook(args);
             }
             let mut hook = home.program();
             hook.arg("hook").args(args);
-            hook.args(["--place", &home.place.to_string(), "--room", text(&room)]);
-            ran(hook, event)
+            hook.args(["--place", &home.place.to_string(), "--room", text(&d.room)]);
+            hook
         };
-        let before = read_thread_turns(&home, &room, &p).len();
-        let (_, err) = hook(&["start", "--query", ask, "--thread", text(&p)], "");
-        assert_eq!(err, "");
-        let opened = read_thread_turns(&home, &room, &p);
-        assert_eq!(opened.len(), before + 1, "{opened:?}");
+        let before = d.replies(&p).len();
+        ok(hook(&["start", "--query", ask, "--thread", text(&p)]), "");
+        let opened = d.replies(&p);
+        assert_eq!(opened.len(), before + 1);
         assert_eq!(opened[before]["end"], "Incomplete");
-
         let said = format!("Done: {ask}.");
-        let event = json!({"hook_event_name": "Stop", "asked": ask, "said": said}).to_string();
-        // Found in the thread, it answers no message of another one either.
-        let (out, err) = hook(&["end", "--answers", text(&elsewhere)], &event);
-        assert_eq!(out, format!("{NOT_KEPT_WHOLE}\n"));
-        assert!(err.contains("talk.link_refused"), "{err}");
-        assert_eq!(read_thread_turns(&home, &room, &p), opened);
-
-        let (out, err) = hook(&["end"], &event);
-        assert_eq!(err, "");
-        let turn = &opened[before]["turn"];
-        assert!(out.contains(&format!("kept turn {}", text(turn))), "{out}");
-        let ended = read_thread_turns(&home, &room, &p);
-        assert_eq!(ended.len(), opened.len(), "{ended:?}");
-        assert_eq!(ended[before]["turn"], *turn);
-        assert_eq!(ended[before]["end"], "Complete");
-        assert!(joined_messages(&ended[before]).contains(&said));
-        let (head, trunk) = trunk_turns_in(&home, &home.place, &room);
-        assert_eq!((head, trunk.len()), (p.clone(), 2));
+        let event = json!({"hook_event_name":"Stop","asked":ask,"said":said}).to_string();
+        denied(
+            hook(&["end", "--answers", text(&elsewhere)]),
+            &event,
+            "talk.link_refused",
+        );
+        assert_eq!(d.replies(&p), opened);
+        let out = ok(hook(&["end"]), &event);
+        let id = &opened[before]["turn"];
+        assert!(out.contains(&format!("kept turn {}", text(id))), "{out}");
+        let ended = d.replies(&p);
+        assert_eq!(ended.len(), opened.len());
+        shows!(ended[before],{"turn":id,"end":"Complete"});
+        includes(&ended[before], &said);
+        d.head(&p, 2);
     }
 }
 
-/// A start with no session and no words, which no end could tell for its own, opens no turn in the thread it is told, and
-/// refuses each name that a post there would be refused for.
 #[test]
 fn sessionless_promptless_start_with_thread_opens_no_orphan_turn() {
-    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
-    home.never_ask();
-    let [alice, bob, stranger] = ["alice", "bob", "stranger"].map(|label| home.seat(label));
-    for seat in [&alice, &bob, &stranger] {
-        home.member(seat);
-    }
-    let room = home.room(&[&alice, &bob]);
-    let posted = |words| post_trunk(&home, &alice, &home.place, &room, words, json!([]));
-    let (_, elsewhere) = posted("Who has the ladder?");
-    let (p, asked) = posted("Is the well covered?");
-    let (reply, _) = post_reply(&home, &alice, &room, &p, &p, "Not yet.", json!([]));
-    let stands = || {
-        let trunk = trunk_turns_in(&home, &home.place, &room);
-        (trunk, read_thread_turns(&home, &room, &p))
-    };
+    let (home, [alice, bob, stranger]) = roster(["alice", "bob", "stranger"]);
+    let d = Desk::new(&home, &bob, &[&alice, &bob]);
+    let (_, elsewhere) = d.post(&alice, "Who has the ladder?");
+    let (p, asked) = d.post(&alice, "Is the well covered?");
+    let reply = d.reply(&alice, &p, "Not yet.");
+    let stands = || (d.trunk(), d.replies(&p));
     let before = stands();
     let start = |query: &str, told: &[&str]| {
         let args = [&["start", "--query", query][..], told].concat();
-        let said = ran(home.hook(&bob, &room, &args), "");
+        let said = run_hook(&mut d.hook(&args), "");
         assert_eq!(stands(), before, "{args:?}");
         said
     };
@@ -832,10 +400,10 @@ fn sessionless_promptless_start_with_thread_opens_no_orphan_turn() {
     assert_eq!(start("", &answers).1, "");
 
     for (told, word) in [
-        (&["--thread", text(&room)][..], "talk.link_refused"),
+        (&["--thread", text(&d.room)][..], "talk.link_refused"),
         (&["--thread", text(&reply)], "talk.shape_refused"),
         (&[thread, answers].concat(), "talk.link_refused"),
-        (&["--answers", text(&room)], "talk.link_refused"),
+        (&["--answers", text(&d.room)], "talk.link_refused"),
         (
             &[thread, ["--addressed", text(&stranger.id)]].concat(),
             "talk.not_in_room",
@@ -849,19 +417,19 @@ fn sessionless_promptless_start_with_thread_opens_no_orphan_turn() {
     let place = home.place.to_string();
     for (given, missing) in [
         (["--place", &place], "no room"),
-        (["--room", text(&room)], "no place"),
+        (["--room", text(&d.room)], "no place"),
     ] {
         let mut hook = home.program();
         hook.args(["hook", "start", "--query", ""]);
         hook.args(thread).args(given);
-        let (out, err) = ran(hook, "");
+        let (out, err) = run_hook(&mut hook, "");
         assert_eq!(out, "");
         assert!(err.contains(missing), "{err}");
     }
 
     let event = json!({"hook_event_name": "Stop", "asked": "cover it", "said": "Covered."});
-    let end = home.hook(&bob, &room, &["end", "--thread", text(&p)]);
-    assert_eq!(ran(end, &event.to_string()).1, "");
+    let mut end = d.hook(&["end", "--thread", text(&p)]);
+    assert_eq!(run_hook(&mut end, &event.to_string()).1, "");
     let (trunk, replies) = stands();
     assert_eq!((trunk, replies.len()), (before.0, before.1.len() + 1));
     assert!(

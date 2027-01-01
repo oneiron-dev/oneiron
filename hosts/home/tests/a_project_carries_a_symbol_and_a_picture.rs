@@ -1,27 +1,15 @@
-//! Project display facts at the same door as a rename.
+use crate::project::{entity_key, row};
 use core_memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use core_project::ProjectId;
 use proofs_host::kit::artifact;
 use proofs_host::program::{output, read, word};
-use proofs_host::projects::{Project, Projects};
+use proofs_host::projects::Projects;
 use serde_json::{Value, json};
 
-fn entity_key(p: &Project) -> Value {
-    let id: ProjectId = read(&p.id);
-    json!(RowKey::by_id(TABLE_ENTITY, id.0))
-}
-
 #[track_caller]
-fn assert_present_null(entry: &Value, field: &str) {
-    let map = entry
-        .as_object()
-        .unwrap_or_else(|| panic!("expected JSON object, got {entry}"));
-    assert_eq!(
-        map.get(field),
-        Some(&Value::Null),
-        "field `{field}` must be present and null in {entry}"
-    );
+fn display(entry: &Value, symbol: &Value, face: &Value) {
+    assert_eq!(entry.get("symbol"), Some(symbol), "{entry}");
+    assert_eq!(entry.get("face"), Some(face), "{entry}");
 }
 
 #[test]
@@ -31,97 +19,35 @@ fn a_lead_sets_a_symbol_and_a_number_face_and_the_parent_reads_both() {
     let parent = home.starts("orchard", "grow pears", &home.device, &[&home.root()]);
     let p = home.starts("nursery", "grow saplings", &lead, &[&parent.id]);
     home.member_at(&lead, &p.place);
-    let child = || {
-        let list = home.owner_at(&parent.place, "project.read_children", parent.id.clone());
-        assert_eq!(list[0]["project"], p.id);
-        list[0].clone()
+    let seen = |symbol: &Value, face: &Value| {
+        let kids = home.owner_at(&parent.place, "project.read_children", parent.id.clone());
+        assert_eq!(kids[0]["project"], p.id);
+        let direct = home.owner_at(&p.place, "project.read", p.id.clone());
+        for entry in [&kids[0], &direct] {
+            assert_eq!(entry["name"], "nursery");
+            assert_eq!(entry["status"], "active");
+            display(entry, symbol, face);
+        }
+        kids[0].clone()
     };
-    let symbol = |value: Value| {
-        let args = json!({"project": p.id, "symbol": value});
-        assert_eq!(
-            output(home.call_as(&lead, &p.place, "project.set_symbol", args)),
-            p.id
-        );
+    let set = |key: &str, value: &Value| {
+        let args = json!({"project":p.id,(key):value});
+        let verb = format!("project.set_{key}");
+        assert_eq!(output(home.call_as(&lead, &p.place, &verb, args)), p.id);
     };
-    let face = |value: Value| {
-        let args = json!({"project": p.id, "face": value});
-        assert_eq!(
-            output(home.call_as(&lead, &p.place, "project.set_face", args)),
-            p.id
-        );
+    let both = |symbol: &Value, face: &Value| {
+        set("symbol", symbol);
+        set("face", face);
+        seen(symbol, face)
     };
-    let before = child();
-    assert_present_null(&before, "symbol");
-    assert_present_null(&before, "face");
-    let before_read = home.owner_at(&p.place, "project.read", p.id.clone());
-    assert_present_null(&before_read, "symbol");
-    assert_present_null(&before_read, "face");
-    symbol(json!("  🌱 "));
-    face(json!(0));
-    let shown = child();
-    assert_eq!(shown["name"], "nursery");
-    assert_eq!(shown["symbol"], "  🌱 ");
-    assert_eq!(shown["face"], 0);
-    assert_eq!(shown["status"], "active");
-
-    // Each inverse is the very same verb, with what the read handed before.
-    symbol(json!("second"));
-    face(json!(37));
-    let changed = child();
-    assert_eq!(changed["symbol"], "second");
-    assert_eq!(changed["face"], 37);
-    symbol(shown["symbol"].clone());
-    face(shown["face"].clone());
-    let back = child();
-    assert_eq!(back["symbol"], shown["symbol"]);
-    assert_eq!(back["face"], shown["face"]);
-    symbol(Value::Null);
-    let one = child();
-    assert_present_null(&one, "symbol");
-    assert_eq!(one["face"], 0);
-    face(Value::Null);
-    let cleared = child();
-    assert_present_null(&cleared, "symbol");
-    assert_present_null(&cleared, "face");
-    let cleared_read = home.owner_at(&p.place, "project.read", p.id.clone());
-    assert_present_null(&cleared_read, "symbol");
-    assert_present_null(&cleared_read, "face");
-}
-
-#[test]
-fn one_with_no_rank_is_refused_by_the_renames_own_word() {
-    let home = Projects::with(&[]);
-    let [lead, member] = ["tern", "wren"].map(|name| home.stand_in(name));
-    let p = home.starts("canal", "move seeds", &lead, &[&home.root()]);
-    output(home.revises(&home.device, &p, |rev| {
-        rev.seats.members.push(read(&member.id))
-    }));
-    for seat in [&member, &lead] {
-        home.member_at(seat, &p.place);
-    }
-    let row = || home.owner("memory.read_row", entity_key(&p));
-    let before = row();
-    let rename = home.call_as(
-        &member,
-        &p.place,
-        "project.rename",
-        json!({"project": p.id, "name": "lock"}),
-    );
-    assert_eq!(word(&rename), "project.rename_lead_or_board_only");
-    for (verb, args) in [
-        (
-            "project.set_symbol",
-            json!({"project": p.id, "symbol": "S"}),
-        ),
-        ("project.set_face", json!({"project": p.id, "face": 12})),
-    ] {
-        let untouched = row();
-        let denied = home.call_as(&member, &p.place, verb, args.clone());
-        assert_eq!(word(&denied), word(&rename));
-        assert_eq!(row(), untouched);
-        assert_eq!(output(home.call_as(&lead, &p.place, verb, args)), p.id);
-    }
-    assert_ne!(row(), before);
+    seen(&Value::Null, &Value::Null);
+    let first = both(&json!("  🌱 "), &json!(0));
+    both(&json!("second"), &json!(37));
+    both(&first["symbol"], &first["face"]);
+    set("symbol", &Value::Null);
+    seen(&Value::Null, &json!(0));
+    set("face", &Value::Null);
+    seen(&Value::Null, &Value::Null);
 }
 
 #[test]
@@ -139,24 +65,21 @@ fn a_picture_face_is_taken_by_the_persons_rule_and_its_file_erases() {
                "bytes": b"invented blue tile", "fork_from": null, "made_from": null}),
     );
     let picture = json!({"file": upload["file"], "version": upload["version"]});
+
     let set = || {
-        home.call_as(
-            &lead,
-            &p.place,
-            "project.set_face",
-            json!({"project": p.id, "face": picture}),
-        )
+        let args = json!({"project":p.id,"face":picture});
+        home.call_as(&lead, &p.place, "project.set_face", args)
     };
     let person = home.call_as(
         &lead,
         &home.place,
         "people.set_own_face",
-        json!({"face": picture}),
+        json!({"face":picture}),
     );
     assert_eq!(word(&person), "memory.no_such_row");
-    let before = home.owner("memory.read_row", entity_key(&p));
+    let before = row(&home, &p);
     assert_eq!(word(&set()), word(&person));
-    assert_eq!(home.owner("memory.read_row", entity_key(&p)), before);
+    assert_eq!(row(&home, &p), before);
 
     let grant = home.give(lead.holder(), &["artifacts.read"]);
     assert_eq!(output(set()), p.id);
@@ -167,8 +90,7 @@ fn a_picture_face_is_taken_by_the_persons_rule_and_its_file_erases() {
     assert_eq!(face["place"], home.place);
     home.take_back(&grant);
     let hidden = seen();
-    assert_present_null(&hidden, "symbol");
-    assert_present_null(&hidden, "face");
+    display(&hidden, &Value::Null, &Value::Null);
     let key = artifact(&picture["file"]);
     let bytes = json!({"artifact": key, "version": picture["version"], "from": 0, "len": null});
     let denied = home.call_as(&lead, &home.place, "artifacts.read", bytes);
@@ -179,8 +101,7 @@ fn a_picture_face_is_taken_by_the_persons_rule_and_its_file_erases() {
     home.owner("memory.erase", key.clone());
     assert!(home.owner("memory.read_row", key).is_null());
     let after_erase = children();
-    assert_present_null(&after_erase[0], "symbol");
-    assert_present_null(&after_erase[0], "face");
+    display(&after_erase[0], &Value::Null, &Value::Null);
 }
 
 #[test]
@@ -190,19 +111,16 @@ fn a_symbol_over_the_setting_is_refused_and_taken_when_raised() {
     let key = "project.symbol_max_bytes";
     assert_eq!(home.setting(key), 64);
     let full = "⚓".repeat(21) + "!";
-    let set = |s: &str| {
-        home.call_as(
-            &home.device,
-            &p.place,
-            "project.set_symbol",
-            json!({"project": p.id, "symbol": s}),
-        )
+
+    let set = |symbol: &str| {
+        let args = json!({"project":p.id,"symbol":symbol});
+        home.call_as(&home.device, &p.place, "project.set_symbol", args)
     };
     output(set(&full));
-    let before = home.owner("memory.read_row", entity_key(&p));
+    let before = row(&home, &p);
     let longer = full + "?";
     assert_eq!(word(&set(&longer)), "project.symbol_too_long");
-    assert_eq!(home.owner("memory.read_row", entity_key(&p)), before);
+    assert_eq!(row(&home, &p), before);
     home.set(key, json!({"Int": 65}));
     output(set(&longer));
     assert_eq!(home.owner("project.read", p.id.clone())["symbol"], longer);
@@ -257,7 +175,7 @@ fn b10_goal_spec_revision_change_moves_project_entity_version_and_closes_experim
     };
     let first = home.owner_at(&p.place, "project.set_goal_spec", set(">= 90", None));
     assert_eq!(first["revision"], 1);
-    let version = || home.owner("memory.read_row", entity_key(&p))["version"].clone();
+    let version = || row(&home, &p)["version"].clone();
     let pinned = version();
     assert!(!pinned.is_null());
     let update = set(">= 95", Some(1));

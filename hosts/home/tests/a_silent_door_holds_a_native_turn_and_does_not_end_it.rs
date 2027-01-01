@@ -1,53 +1,32 @@
-//! A silent door holds a native turn and does not end it (Design 26 Dec 05:39, row H):
-//! - past the 10 s lease with nothing heard, the turn begins nothing new and holds;
-//! - a fresh "stands" word read at the door after the lapse resumes the turn to a whole end;
-//! - a word read before the lapse that arrives late renews nothing;
-//! - ENDED, a stop, or the profile's `deadline_s` ends the turn at once, in a hold too;
-//! - an ask of a model already in flight at the lapse has its answer taken when it comes,
-//!   while the next step waits for the door;
-//! - a pause heard while the door answers stops the turn as fast as before.
+//! A native clock holds a turn until it hears a fresh lease, a stop or its deadline.
 
-#[allow(dead_code)]
-#[path = "../src/native/mod.rs"]
-mod native;
-
+use crate::native::{
+    self,
+    ports::{OBSERVER, Point},
+};
 use host_node::clock::native::{Begin, Permission, Since};
-use native::ports::{OBSERVER, Point};
 use proofs_host::between::Between;
 use proofs_host::native::delivered;
-use proofs_host::program::{PATIENCE, wait_for};
-use proofs_host::program::{in_a_home_of_its_own, program, read};
+use proofs_host::program::{PATIENCE, in_a_home_of_its_own, program, read, wait_for};
 use proofs_host::seats::native_lead::{LEAD_PROGRAMS, LEAD_READS, LEAD_WORKS, Line, NativeLead};
 use proofs_host::shows;
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
-#[cfg(target_os = "linux")]
-use std::thread;
-#[cfg(target_os = "linux")]
-use std::time::Duration;
 use std::time::Instant;
-
-/// The native clock's fixed lease constant (`hosts/node/src/clock/mod.rs`).
 #[cfg(target_os = "linux")]
-const LEASE: Duration = Duration::from_secs(10);
+use std::{thread, time::Duration};
 
-/// Small margin past the last recorded door answer so the clock's 10 s lease has strictly lapsed.
+const TIDE: &str = "When is high water?";
 #[cfg(target_os = "linux")]
-const PAST_LEASE: Duration = Duration::from_millis(10_500);
-
-/// How long to hold after an event (e.g. a late word or an in-flight answer settling) to verify
-/// that the clock's monitor loop (250 ms poll) did not spuriously begin a step.
-#[cfg(target_os = "linux")]
-const QUIET_LOOK: Duration = Duration::from_millis(600);
+const MOORINGS: &str = "Are the moorings fast?";
 
 fn reply(words: &str) -> Value {
     json!({"op": "reply", "text": words})
 }
 
-/// Whether a JSON-RPC request at the door is the native clock's periodic `talk.wake.read` poll batch.
 fn is_wake_poll(request: &Value) -> bool {
     request["method"] == "calls"
         && request["params"]["calls"]
@@ -55,416 +34,304 @@ fn is_wake_poll(request: &Value) -> bool {
             .is_some_and(|calls| calls.iter().any(|call| call["verb"] == "talk.wake.read"))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Mode {
+    #[default]
     Open,
     Silent,
     CaptureOne,
+    Capturing,
+    Captured,
+    Deliver,
     Closed,
 }
 
-struct GateState {
-    mode: Mode,
-    last_stands_at: Option<Instant>,
-    blocked_polls: usize,
-    capture_sent: bool,
-    captured_receipt_ms: Option<u64>,
-    release_late: bool,
-    late_delivered: usize,
-    lose_turn_read: Option<Permission>,
-    drop_opening_read: bool,
+enum Lose {
+    Now,
+    AfterLease(Permission),
 }
 
-/// A deterministic gate over the door's wake polls: the test owns every silence and every next word.
+#[derive(Default)]
+struct State {
+    mode: Mode,
+    last: Option<Instant>,
+    blocked: usize,
+    lose_read: Option<Lose>,
+}
+
+#[derive(Default)]
+struct Polls {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Polls {
+    fn before(&self, request: &Value) -> bool {
+        if request["method"] == "call" && request["params"]["verb"] == "talk.read.turn" {
+            let fault = self.state.lock().unwrap().lose_read.take();
+            if let Some(fault) = fault {
+                if let Lose::AfterLease(permission) = fault {
+                    wait_for("read crossing a lease", || {
+                        permission.is_held().then_some(())
+                    });
+                }
+                return false;
+            }
+        }
+        if !is_wake_poll(request) {
+            return true;
+        }
+        let mut state = self.state.lock().unwrap();
+        let held = |s: &mut State| !matches!(s.mode, Mode::Open | Mode::Closed | Mode::CaptureOne);
+        if held(&mut state) {
+            state.blocked += 1;
+            self.changed.notify_all();
+            state = self.changed.wait_while(state, held).unwrap();
+        }
+        if state.mode == Mode::CaptureOne {
+            state.mode = Mode::Capturing;
+        }
+        state.mode != Mode::Closed
+    }
+
+    fn after(&self, request: &Value, answer: Value) -> Option<Value> {
+        if !is_wake_poll(request) {
+            return Some(answer);
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.mode == Mode::Capturing {
+            let receipt = &answer["result"]["answers"][0]["result"]["receipt"];
+            assert!(receipt["at"].is_u64(), "undated wake receipt {receipt}");
+            state.mode = Mode::Captured;
+            self.changed.notify_all();
+            state = self
+                .changed
+                .wait_while(state, |s| s.mode == Mode::Captured)
+                .unwrap();
+            if state.mode == Mode::Deliver {
+                state.mode = Mode::Silent;
+            }
+        } else {
+            state.last = Some(Instant::now());
+        }
+        self.changed.notify_all();
+        (state.mode != Mode::Closed).then_some(answer)
+    }
+
+    fn change(&self, mode: Mode) -> Option<Instant> {
+        let mut state = self.state.lock().unwrap();
+        let blocked = state.blocked;
+        state.mode = mode;
+        self.changed.notify_all();
+        let waiting = |s: &mut State| match mode {
+            Mode::Silent => s.blocked == blocked,
+            Mode::CaptureOne => s.mode != Mode::Captured,
+            Mode::Deliver => s.mode != Mode::Silent || s.blocked == blocked,
+            _ => false,
+        };
+        let (state, result) = self
+            .changed
+            .wait_timeout_while(state, PATIENCE, waiting)
+            .unwrap();
+        let last = state.last;
+        drop(state);
+        assert!(
+            !result.timed_out(),
+            "timed out setting wake polls to {mode:?}"
+        );
+        last
+    }
+}
+
 struct Gate {
-    state: Arc<Mutex<GateState>>,
-    cv: Arc<Condvar>,
+    polls: Arc<Polls>,
     between: Between,
 }
 
 impl Gate {
     fn new(real: &Path) -> Self {
-        let state = Arc::new(Mutex::new(GateState {
-            mode: Mode::Open,
-            last_stands_at: None,
-            blocked_polls: 0,
-            capture_sent: false,
-            captured_receipt_ms: None,
-            release_late: false,
-            late_delivered: 0,
-            lose_turn_read: None,
-            drop_opening_read: false,
-        }));
-        let cv = Arc::new(Condvar::new());
-        let (st_before, cv_before) = (state.clone(), cv.clone());
-        let (st_after, cv_after) = (state.clone(), cv.clone());
+        let polls = Arc::new(Polls::default());
+        let (before, after) = (polls.clone(), polls.clone());
         let between = Between::gating(
             real,
-            move |request| {
-                if !is_wake_poll(request) {
-                    if request["method"] == "call" && request["params"]["verb"] == "talk.read.turn"
-                    {
-                        let mut st = st_before.lock().unwrap();
-                        if std::mem::take(&mut st.drop_opening_read) {
-                            return false;
-                        }
-                        let lose = st.lose_turn_read.take();
-                        drop(st);
-                        if let Some(permission) = lose {
-                            // The call is in flight. Only drop it once the clock actually holds.
-                            wait_for("the read to cross the lapse", || {
-                                permission.is_held().then_some(())
-                            });
-                            return false;
-                        }
-                    }
-                    return true;
-                }
-                let mut st = st_before.lock().unwrap();
-                let mut counted = false;
-                loop {
-                    match st.mode {
-                        Mode::Open => return true,
-                        Mode::Closed => return false,
-                        Mode::CaptureOne if !st.capture_sent => {
-                            st.capture_sent = true;
-                            cv_before.notify_all();
-                            return true;
-                        }
-                        Mode::Silent | Mode::CaptureOne => {
-                            if !counted {
-                                st.blocked_polls += 1;
-                                counted = true;
-                                cv_before.notify_all();
-                            }
-                            st = cv_before.wait(st).unwrap();
-                        }
-                    }
-                }
-            },
-            move |request, answer| {
-                if !is_wake_poll(request) {
-                    return Some(answer);
-                }
-                let mut st = st_after.lock().unwrap();
-                if st.mode == Mode::Closed {
-                    return None;
-                }
-                if st.mode == Mode::CaptureOne
-                    && st.capture_sent
-                    && st.captured_receipt_ms.is_none()
-                {
-                    let receipt_ms = answer["result"]["answers"][0]["result"]["receipt"]["at"]
-                        .as_u64()
-                        .expect("the vault dates the wake poll receipt");
-                    st.captured_receipt_ms = Some(receipt_ms);
-                    cv_after.notify_all();
-                    while !st.release_late && st.mode != Mode::Closed {
-                        st = cv_after.wait(st).unwrap();
-                    }
-                    if st.mode == Mode::Closed {
-                        return None;
-                    }
-                    st.late_delivered += 1;
-                    cv_after.notify_all();
-                    return Some(answer);
-                }
-                st.last_stands_at = Some(Instant::now());
-                cv_after.notify_all();
-                Some(answer)
-            },
+            move |r| before.before(r),
+            move |r, a| after.after(r, a),
         );
-        Self { state, cv, between }
+        Self { polls, between }
     }
-
-    fn door(&self) -> PathBuf {
-        self.between.door.clone()
+    fn silence(&self) -> Instant {
+        self.polls
+            .change(Mode::Silent)
+            .expect("at least one Stands before silence")
     }
-
-    /// Holds all subsequent wake polls before they reach the real door, and waits until one poll
-    /// is blocked at the gate (guaranteeing no earlier poll is still in flight). Returns the
-    /// exact instant the last live `Stands` answer left the real door.
-    fn silence_and_wait_blocked(&self) -> Instant {
-        let mut st = self.state.lock().unwrap();
-        let target = st.blocked_polls + 1;
-        st.mode = Mode::Silent;
-        self.cv.notify_all();
-        let deadline = Instant::now() + PATIENCE;
-        while st.blocked_polls < target {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for a blocked wake poll");
-            let (guard, _) = self.cv.wait_timeout(st, left).unwrap();
-            st = guard;
-        }
-        st.last_stands_at
-            .expect("the clock heard at least one Stands answer before silence")
+    fn lose(&self, how: Lose) {
+        let previous = self.polls.state.lock().unwrap().lose_read.replace(how);
+        assert!(previous.is_none(), "previous read was never attempted");
     }
-
-    /// Lets exactly one blocked wake poll reach the real door now, captures its reply before
-    /// returning it to the clock, and waits until the real door has answered it.
-    #[cfg(target_os = "linux")]
-    fn capture_one_pre_lapse(&self) -> u64 {
-        let mut st = self.state.lock().unwrap();
-        st.mode = Mode::CaptureOne;
-        self.cv.notify_all();
-        let deadline = Instant::now() + PATIENCE;
-        while st.captured_receipt_ms.is_none() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out waiting to capture pre-lapse answer"
-            );
-            let (guard, _) = self.cv.wait_timeout(st, left).unwrap();
-            st = guard;
-        }
-        st.captured_receipt_ms.unwrap()
+    fn lost(&self) -> bool {
+        self.polls.state.lock().unwrap().lose_read.is_none()
     }
-
-    /// Delivers the previously captured pre-lapse answer to the clock while keeping the door
-    /// silent for the following poll, and waits until that following poll hits the gate (proving
-    /// the clock's poll thread handed the late answer to its monitor).
-    #[cfg(target_os = "linux")]
-    fn deliver_captured_and_keep_silent(&self) {
-        let mut st = self.state.lock().unwrap();
-        let next_blocked = st.blocked_polls + 1;
-        st.mode = Mode::Silent;
-        st.release_late = true;
-        self.cv.notify_all();
-        let deadline = Instant::now() + PATIENCE;
-        while st.late_delivered == 0 || st.blocked_polls < next_blocked {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out waiting for late answer delivery and next blocked poll"
-            );
-            let (guard, _) = self.cv.wait_timeout(st, left).unwrap();
-            st = guard;
-        }
-    }
-
-    /// Resumes forwarding wake polls to the real door.
     fn open(&self) {
-        let mut st = self.state.lock().unwrap();
-        st.mode = Mode::Open;
-        self.cv.notify_all();
-    }
-
-    /// Drops any blocked polls cleanly so teardown never waits on a silent socket.
-    fn close(&self) {
-        let mut st = self.state.lock().unwrap();
-        st.mode = Mode::Closed;
-        self.cv.notify_all();
+        self.polls.change(Mode::Open);
     }
 }
 
 impl Drop for Gate {
     fn drop(&mut self) {
-        self.close();
+        self.polls.change(Mode::Closed);
     }
 }
 
-// The installed Home CLI dispatches native clock profiles only on Linux.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_installed_clock_refuses_a_native_profile_before_taking_the_wake() {
     let lead = NativeLead::open(&[LEAD_READS]);
-    lead.is_asked("When is high water?");
+    lead.is_asked(TIDE);
     let gate = Gate::new(&lead.home.seats);
-    let profile = lead.profile_at(&gate.door(), json!({}));
+    let profile = lead.profile_at(&gate.between.door, json!({}));
     host_node::clock::read_profile(&profile).unwrap();
     crate::home::house_clock_refused(&lead.home, &lead.team, &profile);
     assert!(gate.between.asked().is_empty());
     assert!(lead.turns().is_empty());
 }
 
-/// Waits until `since` is strictly older than the 10 s lease.
 #[cfg(target_os = "linux")]
-fn wait_past_lease(since: Instant) {
-    if let Some(left) = PAST_LEASE.checked_sub(since.elapsed()) {
-        thread::sleep(left);
+fn waiting(question: &str, deadline: Option<u64>) -> (NativeLead, Gate, Instant) {
+    let mut lead = NativeLead::open(&[LEAD_READS]);
+    if let Some(seconds) = deadline {
+        lead.home.wake_limits_with_deadline(1, 60, seconds);
     }
+    lead.is_asked(question);
+    let gate = Gate::new(&lead.home.seats);
+    lead.starts_at(&gate.between.door, json!({}));
+    lead.asked();
+    let last = gate.silence();
+    (lead, gate, last)
 }
 
-/// Waits until the first `model` step in the clock's journal is settled as `Applied`.
 #[cfg(target_os = "linux")]
-fn wait_model_applied(lead: &NativeLead) {
-    wait_for("the in-flight model ask to be taken", || {
-        let steps = lead.steps();
-        (steps
-            .first()
-            .is_some_and(|(op, state)| op == "model" && state["Applied"].is_object()))
-        .then_some(())
+fn answer_past_lease(lead: &NativeLead, last: Instant, answer: Value) {
+    // The clock's lease lasts ten seconds. Measure from the last answer at the door.
+    thread::sleep(Duration::from_millis(10500).saturating_sub(last.elapsed()));
+    assert!(lead.home.clock_events("end").is_empty());
+    assert_eq!(lead.steps(), vec![("model".into(), Value::Null)]);
+    lead.says(answer);
+    wait_for("model ask applied", || {
+        let first = lead.steps().into_iter().next()?;
+        (first.0 == "model" && first.1["Applied"].is_object()).then_some(())
     });
 }
 
-/// (a) Silent past the lease, then "stands": at the base the turn ends; after the row it ends
-/// WHOLE, with one take, one start and one end, and its journal shows no step begun in the silence.
 #[cfg(target_os = "linux")]
-#[test]
-fn silent_past_the_lease_then_stands_ends_whole() {
-    let mut lead = NativeLead::open(&[LEAD_READS]);
-    lead.is_asked("When is high water?");
-    let gate = Gate::new(&lead.home.seats);
-    lead.starts_at(&gate.door(), json!({}));
-
-    lead.asked();
-    let last_stands = gate.silence_and_wait_blocked();
-    wait_past_lease(last_stands);
-
-    // Past the 10 s lease: the turn has NOT ended; it holds.
-    assert!(
-        lead.home.clock_events("end").is_empty(),
-        "turn ended during silence: {:?}",
-        lead.home.clock_events("end")
-    );
-
-    // Answer the in-flight ask during silence; its answer is taken, and the next step (close) holds.
-    lead.says(reply("At nine."));
-    wait_model_applied(&lead);
-    thread::sleep(QUIET_LOOK);
-    assert_eq!(
-        lead.steps().len(),
-        1,
-        "a step began in silence: {:?}",
-        lead.steps()
-    );
+fn still_held(lead: &NativeLead) {
+    // Give the 250 ms monitor another two polls before checking for a spurious step.
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(lead.steps().len(), 1, "{:?}", lead.steps());
     lead.has_said(&[], "Incomplete");
     assert!(lead.home.clock_events("end").is_empty());
+}
 
-    // Now the door answers "stands" with a fresh post-lapse read: the turn resumes and ends whole.
-    gate.open();
+#[cfg(target_os = "linux")]
+fn one_turn(lead: &NativeLead) {
+    shows!(lead.home.wake(&lead.team),{"takes":1});
+    for kind in ["start", "end"] {
+        assert_eq!(lead.home.clock_events(kind).len(), 1);
+    }
+}
+
+fn completed(lead: &NativeLead, end: Value, said: &str) {
+    shows!(end,{"outcome":"complete","turn":lead.turns()[0]["turn"]});
+    lead.has_said(&[said], "Complete");
+}
+
+fn model_and_close(steps: &[(String, Value)]) {
+    let [(model, applied), (close, done)] = steps else {
+        panic!("{steps:?}")
+    };
+    assert_eq!(model, "model");
+    assert_eq!(close, "close");
+    assert!(applied["Applied"].is_object() && done["Complete"].is_object());
+}
+
+#[cfg(target_os = "linux")]
+fn finished(lead: &mut NativeLead, said: &str) {
     let end = lead.ends(1);
-    shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
-    lead.has_said(&["At nine."], "Complete");
-    let steps = lead.steps();
-    assert_eq!(steps.len(), 2, "{steps:?}");
-    assert_eq!(
-        (steps[0].0.as_str(), steps[1].0.as_str()),
-        ("model", "close")
-    );
-    assert!(steps[0].1["Applied"].is_object() && steps[1].1["Complete"].is_object());
-    shows!(lead.home.wake(&lead.team), {"takes": 1});
-    assert_eq!(lead.home.clock_events("start").len(), 1);
-    assert_eq!(lead.home.clock_events("end").len(), 1);
+    completed(lead, end, said);
+    one_turn(lead);
     lead.rests(1);
     lead.clock_stops();
 }
 
-/// (b) Silent, then ENDED: the turn stops at that word; nothing begun between.
+#[cfg(target_os = "linux")]
+#[test]
+fn silent_past_the_lease_then_stands_ends_whole() {
+    let (mut lead, gate, last) = waiting(TIDE, None);
+    answer_past_lease(&lead, last, reply("At nine."));
+    still_held(&lead);
+    gate.open();
+    finished(&mut lead, "At nine.");
+    model_and_close(&lead.steps());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn silent_then_ended_stops_at_that_word() {
-    let mut lead = NativeLead::open(&[LEAD_READS]);
-    lead.is_asked("Are the moorings fast?");
-    let gate = Gate::new(&lead.home.seats);
-    lead.starts_at(&gate.door(), json!({}));
-
-    lead.asked();
-    let last_stands = gate.silence_and_wait_blocked();
-    wait_past_lease(last_stands);
-    assert!(lead.home.clock_events("end").is_empty());
-
-    // Answer arrives during silence; the turn holds before beginning `close`.
-    lead.says(reply("They are fast."));
-    wait_model_applied(&lead);
-    thread::sleep(QUIET_LOOK);
-    assert_eq!(lead.steps().len(), 1, "{:?}", lead.steps());
-    lead.has_said(&[], "Incomplete");
-    assert!(lead.home.clock_events("end").is_empty());
-
-    // The Owner pauses the wakes, and the door delivers that ENDED word.
+    let (mut lead, gate, last) = waiting(MOORINGS, None);
+    answer_past_lease(&lead, last, reply("They are fast."));
+    still_held(&lead);
     lead.home.wakes("paused");
-    let word_at = Instant::now();
+    let paused = Instant::now();
     gate.open();
     let end = lead.ends(1);
     assert!(
-        word_at.elapsed() < Duration::from_secs(5),
-        "did not stop promptly on ENDED: {:?}",
-        word_at.elapsed()
+        paused.elapsed() < Duration::from_secs(5),
+        "stop took {:?}",
+        paused.elapsed()
     );
-    shows!(end, {"outcome": "stopped", "turn": null});
-    assert_eq!(
-        lead.steps().len(),
-        1,
-        "a step began before ENDED: {:?}",
-        lead.steps()
-    );
+    shows!(end,{"outcome":"stopped","turn":null});
+    assert_eq!(lead.steps().len(), 1);
     assert_eq!(lead.steps()[0].0, "model");
     lead.has_said(&[], "Incomplete");
-    shows!(lead.home.wake(&lead.team), {"takes": 1});
-    assert_eq!(lead.home.clock_events("start").len(), 1);
-    assert_eq!(lead.home.clock_events("end").len(), 1);
+    one_turn(&lead);
     lead.clock_stops();
 }
 
-/// (c) Silent for good: nothing begun after the lapse; the turn ends at its deadline, with the
-/// deadline outcome.
 #[cfg(target_os = "linux")]
 #[test]
 fn silent_for_good_begins_nothing_and_ends_at_its_deadline() {
-    let deadline_s = 35u64;
-    let mut lead = NativeLead::open(&[LEAD_READS]);
-    lead.home.wake_limits_with_deadline(1, 60, deadline_s);
-    lead.is_asked("Are the moorings fast?");
-    let gate = Gate::new(&lead.home.seats);
-    lead.starts_at(&gate.door(), json!({}));
-
-    lead.asked();
-    let last_stands = gate.silence_and_wait_blocked();
-    wait_past_lease(last_stands);
-
-    // Past the 10 s lease, still well before the 35 s deadline: holding, not ended.
-    assert!(
-        lead.home.clock_events("end").is_empty(),
-        "ended before deadline: {:?}",
-        lead.home.clock_events("end")
-    );
-
-    lead.says(reply("Should never be said."));
-    wait_model_applied(&lead);
-    assert_eq!(lead.steps().len(), 1, "{:?}", lead.steps());
-    lead.has_said(&[], "Incomplete");
-
-    // The door stays silent for good: nothing begins, and the turn ends at its deadline.
+    let deadline = 35;
+    let (mut lead, gate, last) = waiting(MOORINGS, Some(deadline));
+    answer_past_lease(&lead, last, reply("Should never be said."));
+    still_held(&lead);
     let end = lead.ends(1);
-    shows!(end, {"outcome": "deadline", "turn": null});
-    let elapsed_ms = end["elapsed_ms"].as_u64().expect("elapsed_ms recorded");
+    shows!(end,{"outcome":"deadline","turn":null});
     assert!(
-        elapsed_ms >= (deadline_s - 1) * 1_000,
-        "ended too soon for {deadline_s}s deadline: {elapsed_ms} ms"
+        end["elapsed_ms"].as_u64().unwrap() >= (deadline - 1) * 1000,
+        "{end}"
     );
-    assert_eq!(
-        lead.steps().len(),
-        1,
-        "a step began after lapse: {:?}",
-        lead.steps()
-    );
+    assert_eq!(lead.steps().len(), 1);
     assert_eq!(lead.steps()[0].0, "model");
     lead.has_said(&[], "Incomplete");
-    shows!(lead.home.wake(&lead.team), {"takes": 1});
-    assert_eq!(lead.home.clock_events("start").len(), 1);
-    assert_eq!(lead.home.clock_events("end").len(), 1);
-    gate.close();
+    one_turn(&lead);
+    drop(gate);
 }
 
-/// (d) A pause heard while the door answers stops the turn as fast as today.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pause_heard_while_the_door_answers_is_as_fast_as_today() {
     let mut lead = NativeLead::open(&[LEAD_READS]);
-    lead.is_asked("Are the moorings fast?");
+    lead.is_asked(MOORINGS);
     lead.starts(json!({}));
-
     lead.asked();
-    let paused_at = Instant::now();
+    let paused = Instant::now();
     lead.home.wakes("paused");
     let end = lead.ends(1);
-    let took = paused_at.elapsed();
-    shows!(end, {"outcome": "stopped", "turn": null});
     assert!(
-        took < Duration::from_secs(5),
-        "pause took {took:?} while the door answered (lease is {LEASE:?})"
+        paused.elapsed() < Duration::from_secs(5),
+        "stop took {:?}",
+        paused.elapsed()
     );
+    shows!(end,{"outcome":"stopped","turn":null});
     lead.says(reply("They are fast."));
     lead.home.wakes("resumed");
     lead.has_said(&[], "Incomplete");
@@ -472,128 +339,49 @@ fn a_pause_heard_while_the_door_answers_is_as_fast_as_today() {
     lead.clock_stops();
 }
 
-/// (e) An ask of a model in flight at the lapse: its answer is taken when it comes; the next
-/// step waits for the door.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_ask_in_flight_at_the_lapse_is_taken_and_the_next_step_waits() {
-    let mut lead = NativeLead::open(&[LEAD_READS]);
-    lead.is_asked("When is high water?");
-    let gate = Gate::new(&lead.home.seats);
-    lead.starts_at(&gate.door(), json!({}));
-
-    // Ask #1 is in flight when the door falls silent and the lease lapses.
-    lead.asked();
-    let last_stands = gate.silence_and_wait_blocked();
-    wait_past_lease(last_stands);
-
-    // Still in flight at the lapse: open `model` step, no end event.
-    assert!(lead.home.clock_events("end").is_empty());
-    assert_eq!(lead.steps(), vec![("model".into(), Value::Null)]);
-
-    // The model answers during the silence: the answer is taken immediately (`Applied`),
-    // while the next step (`read_pins`) waits for the door.
-    lead.says(json!({"op": "read_pins"}));
-    wait_model_applied(&lead);
-    thread::sleep(QUIET_LOOK);
-    assert_eq!(
-        lead.steps().len(),
-        1,
-        "next step began during silence: {:?}",
-        lead.steps()
-    );
+    let (mut lead, gate, last) = waiting(TIDE, None);
+    answer_past_lease(&lead, last, json!({"op":"read_pins"}));
+    still_held(&lead);
+    let read = "board.room_pin.read";
     assert!(
         lead.home
             .receipts()
             .iter()
-            .all(|receipt| receipt["verb"] != "board.room_pin.read"),
-        "read_pins ran during silence"
+            .all(|receipt| receipt["verb"] != read)
     );
-    assert!(lead.home.clock_events("end").is_empty());
-
-    // Once the door answers "stands" after the lapse, the next step runs and Ask #2 receives it.
     gate.open();
-    let ask2 = lead.asked();
-    assert!(
-        ask2.observed().contains("board.room_pin.read"),
-        "read_pins did not run after resume: {}",
-        ask2.data
-    );
+    let next = lead.asked();
+    assert!(next.observed().contains(read), "{}", next.data);
     lead.says(reply("At nine."));
-    let end = lead.ends(1);
-    shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
-    let ops: Vec<String> = lead.steps().into_iter().map(|(op, _)| op).collect();
+    finished(&mut lead, "At nine.");
+    let ops: Vec<_> = lead.steps().into_iter().map(|(op, _)| op).collect();
     assert_eq!(ops, ["model", "read.1", "model", "close"]);
-    lead.has_said(&["At nine."], "Complete");
-    shows!(lead.home.wake(&lead.team), {"takes": 1});
-    assert_eq!(lead.home.clock_events("start").len(), 1);
-    assert_eq!(lead.home.clock_events("end").len(), 1);
-    lead.rests(1);
-    lead.clock_stops();
 }
 
-/// (f) A word read before the lapse that arrives late renews nothing (even when its own lease
-/// would still extend past `now`); a subsequent fresh word read after the lapse resumes the turn.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_late_word_renews_nothing() {
-    let mut lead = NativeLead::open(&[LEAD_READS]);
-    lead.is_asked("When is high water?");
-    let gate = Gate::new(&lead.home.seats);
-    lead.starts_at(&gate.door(), json!({}));
-
-    lead.asked();
-    let baseline = gate.silence_and_wait_blocked();
-
-    // At ~4 s (well BEFORE the 10 s lapse), let one poll reach the real door and capture its reply.
-    // When delivered at ~10.5 s (AFTER the lapse), `read_at + 10s ~= 14s > 10.5s`, so only a
-    // check that rejects pre-lapse reads after a lapse keeps it from renewing.
-    let pre_lapse_at = Duration::from_secs(4);
-    if let Some(left) = pre_lapse_at.checked_sub(baseline.elapsed()) {
-        thread::sleep(left);
-    }
-    let _captured_ms = gate.capture_one_pre_lapse();
+    let (mut lead, gate, last) = waiting(TIDE, None);
+    thread::sleep(Duration::from_secs(4).saturating_sub(last.elapsed()));
+    gate.polls.change(Mode::CaptureOne);
     assert!(
-        baseline.elapsed() < LEASE - Duration::from_secs(2),
-        "pre-lapse capture happened too close to the lapse: {:?}",
-        baseline.elapsed()
+        last.elapsed() < Duration::from_secs(8),
+        "late capture {:?}",
+        last.elapsed()
     );
-
-    // Wait past the 10 s lease so the permission is held, then let the model answer.
-    wait_past_lease(baseline);
-    assert!(lead.home.clock_events("end").is_empty());
-    lead.says(reply("Only after a fresh word."));
-    wait_model_applied(&lead);
-
-    // Deliver the late pre-lapse word while keeping subsequent polls blocked.
-    gate.deliver_captured_and_keep_silent();
-    thread::sleep(QUIET_LOOK);
-
-    // Still before `4s + 10s = 14s`, and the late word must have renewed NOTHING (and ended nothing).
-    assert_eq!(
-        lead.steps().len(),
-        1,
-        "a late pre-lapse word wrongly renewed the permission: {:?}",
-        lead.steps()
-    );
-    lead.has_said(&[], "Incomplete");
-    assert!(lead.home.clock_events("end").is_empty());
-
-    // Now allow a fresh post-lapse word: the permission lives again and the turn finishes whole.
+    let text = "Only after a fresh word.";
+    answer_past_lease(&lead, last, reply(text));
+    gate.polls.change(Mode::Deliver);
+    still_held(&lead);
     gate.open();
-    let end = lead.ends(1);
-    shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
-    lead.has_said(&["Only after a fresh word."], "Complete");
-    shows!(lead.home.wake(&lead.team), {"takes": 1});
-    assert_eq!(lead.home.clock_events("start").len(), 1);
-    assert_eq!(lead.home.clock_events("end").len(), 1);
-    lead.rests(1);
-    lead.clock_stops();
+    finished(&mut lead, text);
 }
 
 #[cfg(target_os = "macos")]
-#[path = "../src/inference.rs"]
-mod inference;
+use crate::inference;
 
 // The installed macOS host omits the native quote port. Serve the same model
 // inside this test process so the Gate verifies its signed limits on each send.
@@ -629,7 +417,7 @@ fn drive(
     mut at: impl FnMut(Point<'_>, &Permission, &Gate, &NativeLead) + 'static,
 ) -> Value {
     let gate = Gate::new(&lead.home.seats);
-    let profile = lead.profile_at(&gate.door(), orders);
+    let profile = lead.profile_at(&gate.between.door, orders);
     let (session, before) = delivered(&profile, |delivery| {
         // A slow intent write can lose its one-second take window. The clock
         // records that as an end without ever starting or delivering a turn.
@@ -665,7 +453,7 @@ fn drive(
 }
 
 fn hold(gate: &Gate, permission: &Permission) {
-    gate.silence_and_wait_blocked();
+    gate.silence();
     wait_for("the lease to lapse", || permission.is_held().then_some(()));
 }
 
@@ -745,7 +533,7 @@ fn a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn
         "a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn",
         |home| {
             let lead = served_lead(Line::OneAct, &[LEAD_READS]);
-            lead.is_asked("When is high water?");
+            lead.is_asked(TIDE);
             lead.says(reply("At nine."));
             let attempts = Rc::new(Cell::new(0));
             let count = attempts.clone();
@@ -768,16 +556,9 @@ fn a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn
                     _ => {}
                 },
             );
-            shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
             assert_eq!(attempts.get(), 2);
-            lead.has_said(&["At nine."], "Complete");
-            let steps = lead.steps_in(home);
-            assert_eq!(steps.len(), 2, "{steps:?}");
-            assert_eq!(
-                (steps[0].0.as_str(), steps[1].0.as_str()),
-                ("model", "close")
-            );
-            assert!(steps[0].1["Applied"].is_object() && steps[1].1["Complete"].is_object());
+            completed(&lead, end, "At nine.");
+            model_and_close(&lead.steps_in(home));
         },
     );
 }
@@ -827,7 +608,7 @@ fn ask_holds_when_door_drops_during_opening_read_before_lease_lapses() {
         "ask_holds_when_door_drops_during_opening_read_before_lease_lapses",
         |home| {
             let lead = served_lead(Line::OneAct, &[LEAD_READS]);
-            lead.is_asked("When is high water?");
+            lead.is_asked(TIDE);
             lead.says(reply("At nine."));
             let retried = Rc::new(Cell::new(false));
             let seen = retried.clone();
@@ -840,20 +621,19 @@ fn ask_holds_when_door_drops_during_opening_read_before_lease_lapses() {
                 move |point, permission, gate, lead| {
                     if let Point::Opening = point {
                         if let Some(mark) = first {
-                            assert!(!gate.state.lock().unwrap().drop_opening_read);
+                            assert!(gate.lost());
                             assert_eq!(permission.since(mark), Since::Live);
                             assert!(lead.steps_in(&folder).is_empty());
                             seen.set(true);
                         } else {
                             first = permission.wait_live_mark();
-                            gate.state.lock().unwrap().drop_opening_read = true;
+                            gate.lose(Lose::Now);
                         }
                     }
                 },
             );
             assert!(retried.get(), "the lost opening read was not retried");
-            shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
-            lead.has_said(&["At nine."], "Complete");
+            completed(&lead, end, "At nine.");
             let ops: Vec<_> = lead.steps_in(home).into_iter().map(|(op, _)| op).collect();
             assert_eq!(ops, ["model", "close"]);
         },
@@ -867,7 +647,7 @@ fn a_door_read_that_meets_a_hold_holds_and_does_not_fail() {
         "a_door_read_that_meets_a_hold_holds_and_does_not_fail",
         |home| {
             let lead = served_lead(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
-            lead.is_asked("When is high water?");
+            lead.is_asked(TIDE);
             lead.answers("await reply('At nine.');");
             let held = Rc::new(Cell::new(false));
             let seen = held.clone();
@@ -878,12 +658,12 @@ fn a_door_read_that_meets_a_hold_holds_and_does_not_fail() {
                 json!({}),
                 move |point, permission, gate, lead| match point {
                     Point::Program => {
-                        gate.silence_and_wait_blocked();
-                        gate.state.lock().unwrap().lose_turn_read = Some(permission.clone());
+                        gate.silence();
+                        gate.lose(Lose::AfterLease(permission.clone()));
                     }
                     Point::Held => {
                         assert!(permission.is_held());
-                        assert!(gate.state.lock().unwrap().lose_turn_read.is_none());
+                        assert!(gate.lost());
                         assert_eq!(lead.steps_in(&folder).len(), 1);
                         lead.has_said(&[], "Incomplete");
                         seen.set(true);
@@ -893,8 +673,7 @@ fn a_door_read_that_meets_a_hold_holds_and_does_not_fail() {
                 },
             );
             assert!(held.get(), "the lost door read did not hold");
-            shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
-            lead.has_said(&["At nine."], "Complete");
+            completed(&lead, end, "At nine.");
             let ops: Vec<String> = lead.steps_in(home).into_iter().map(|(op, _)| op).collect();
             assert_eq!(ops, ["model", "program", "close"]);
             shows!(lead.home.wake(&lead.team), {"takes": 1});

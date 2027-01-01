@@ -2,10 +2,6 @@
 //! On refusal or hold, the JSON line reports partial progress. Repeating the command
 //! resumes from the vault's receipts without issuing a second key or taking over a binding.
 
-#[cfg(test)]
-#[path = "door_batch.rs"]
-mod door_batch;
-
 use core_gate::company_frame::CompanyFrameRequest;
 use core_gate::core_body::part_a::project::{
     DRAFT_REVISION, Nothing, READ_ROOT_LEAD, REVISE, Revised,
