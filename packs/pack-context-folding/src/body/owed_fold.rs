@@ -24,13 +24,13 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE, fits_its_form, turn_key};
 use core_pack_api::rows::memory::{
-    EntityId, NewEntity, RecordBody, Source, TABLE_ENTITY, WriterClass,
+    EntityId, NewEntity, Source, TABLE_ENTITY, WriterClass,
 };
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{ActInput, Answer, InnerCall, NextMove, WorkTry};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The agent's ask to fold at the next breakpoint, a row of `fold.run_state`: the FLIGHT state of the
 /// run's fold, and no word of content (keys, ids, a flag). It is written from nothing, so a redaction of a turn seals
@@ -151,13 +151,12 @@ fn order_over(
     }
     let vector = inspect_vector(call, run, &turns)?;
     // Mixed Talk + `loop.step` prefix: stop the leading Talk group at the position before the first `loop.step`.
-    if from < last && turns[from as usize].table == TABLE_MESSAGE {
-        if let Some(rel) = turns[(from as usize + 1)..=(last as usize)]
+    if from < last && turns[from as usize].table == TABLE_MESSAGE
+        && let Some(rel) = turns[(from as usize + 1)..=(last as usize)]
             .iter()
             .position(|key| key.table == crate::loop_step::STEP)
-        {
-            last = from + rel as u64;
-        }
+    {
+        last = from + rel as u64;
     }
     // Never start or end mid-Talk-turn; if the hot-policy cut fell mid-Talk-turn, back up to the last complete turn.
     if turns[from as usize].table == TABLE_MESSAGE && call.view.get(&turns[from as usize]).is_some()
@@ -420,11 +419,9 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     })
 }
 
-/// The asks of `order` go (the old ledger took an ask when its fold started) and an ask that waited while it was in
-/// flight is owed next, from `from` (past the epoch just landed, or where the ended fold began). An ask whose next
-/// span cannot be read waits for the next `fold.compact`. At a landing (`landed`, the span's sources) the waiting
-/// ask is held to the epoch that just landed: its list names the same turns at that span, or it is not owed and
-/// waits (old `compaction/driver/mod.rs` 609 to 615: nothing begins while the log disagrees with the watermark).
+/// A waiting ask may follow a landing only if its log still agrees with the
+/// landed span. Without one, a partial landing requeues the remainder under a
+/// fresh key because the old key still names the work in flight.
 fn answered_and_next(
     call: &Call<'_>,
     order: &WriteOrder,
@@ -432,62 +429,30 @@ fn answered_and_next(
     landed: Option<&[RowKey]>,
     mut answer: Answer,
 ) -> Result<Answer, Refusal> {
-    let asks = asks_of(call, order.run);
+    let mut asks = asks_of(call, order.run);
     for (key, _) in asks.iter().filter(|(key, _)| order.asks.contains(key)) {
-        answer.batch = std::mem::take(&mut answer.batch).and(delete_ask(call, key)?);
+        answer.batch = answer.batch.and(delete_ask(call, key)?);
     }
-    let Some((key, ask)) = asks
-        .iter()
-        .find(|(key, ask)| !ask.in_flight && !order.asks.contains(key))
-        .cloned()
-    else {
-        // At a landing cut before the end of its ask's span, the rest is owed next under the same ask, at a new row
-        // (old `compaction_host/pending.rs` left it for the next pass): the work in flight is open, so its own key
-        // would make nothing. A landing at the span's end leaves nothing to fold, and the ask goes.
-        let Some((owed, ask)) = asks
-            .into_iter()
+    let waiting = asks.iter().position(|(key, ask)| !ask.in_flight && !order.asks.contains(key));
+    let (key, mut ask, place, carry) = if let Some(index) = waiting {
+        let (key, ask) = asks.swap_remove(index);
+        if landed.is_some_and(|span| {
+            super::ledger_rows::span_sources(&ask.asked_on, order.from, order.through)
+                .ok().as_deref() != Some(span)
+        }) {
+            return Ok(answer);
+        }
+        let place = call.view.get(&key).map_or(call.cx.place, |row| row.place);
+        (key, ask, place, None)
+    } else {
+        let Some((owed, ask)) = asks.into_iter()
             .find(|(key, _)| landed.is_some() && order.asks.first() == Some(key))
         else {
             return Ok(answer);
         };
         let key = new_key(kinds::RUN_STATE, order.run, call.cx.act);
-        let Ok(Some(next)) = order_over(
-            call,
-            order.run,
-            ask.asked_on.clone(),
-            from,
-            key.clone(),
-            ask.asker.or(order.reader),
-        ) else {
-            return Ok(answer);
-        };
-        let note = note_of(call, &owed, &ask.asked_on);
-        answer.batch = std::mem::take(&mut answer.batch).and(put_ask(
-            call,
-            key.clone(),
-            call.cx.place,
-            &CompactAsk {
-                in_flight: true,
-                ..ask.clone()
-            },
-        )?);
-        // The note goes on with its ask, written from the same rows; a source sealed since keeps it from going on.
-        if let Some(Ok(note)) = note
-            .map(|(note, sources)| put_note(call, &key, call.cx.place, order.run, note, sources))
-        {
-            answer.batch = std::mem::take(&mut answer.batch).and(note);
-        }
-        return Ok(owing(answer, &next));
+        (key, ask, call.cx.place, Some(owed))
     };
-    if landed.is_some_and(|span| {
-        super::ledger_rows::span_sources(&ask.asked_on, order.from, order.through)
-            .ok()
-            .as_deref()
-            != Some(span)
-    }) {
-        return Ok(answer);
-    }
-    let place = call.view.get(&key).map_or(call.cx.place, |row| row.place);
     let Ok(Some(next)) = order_over(
         call,
         order.run,
@@ -498,24 +463,22 @@ fn answered_and_next(
     ) else {
         return Ok(answer);
     };
-    answer.batch = std::mem::take(&mut answer.batch).and(put_ask(
-        call,
-        key,
-        place,
-        &CompactAsk {
-            in_flight: true,
-            ..ask
-        },
-    )?);
+    let note = carry.and_then(|owed| note_of(call, &owed, &ask.asked_on));
+    ask.in_flight = true;
+    answer.batch = answer.batch.and(put_ask(call, key.clone(), place, &ask)?);
+    // A source sealed since the original request prevents its note from following the ask.
+    if let Some((note, sources)) = note
+        && let Ok(put) = put_note(call, &key, place, order.run, note, sources)
+    {
+        answer.batch = answer.batch.and(put);
+    }
     Ok(owing(answer, &next))
 }
 
 /// The default role the writer's call is bound by when `fold.writer` is `"auto"`, empty, or unset.
 const WRITER_ROLE: &str = "compaction";
 
-/// Resolves the writer role from `fold.writer` (`keys::WRITER`).
-/// Whether the writer's role is served on this machine only, as the hub's `model.offers` answers in this act (G109, good
-/// defaults B11): every offer that can serve the writer's call runs here. A refused or unreadable answer proves nothing.
+/// A private span needs every eligible offer to run here. A refused or unreadable answer proves nothing.
 pub(super) fn writer_served_at_home(call: &Call<'_>) -> bool {
     let asked = forms_model_call::OffersAsked {
         bind: Bind::Role(writer_role(call)),
@@ -538,17 +501,12 @@ pub(super) fn writer_served_at_home(call: &Call<'_>) -> bool {
 }
 
 fn writer_role(call: &Call<'_>) -> String {
-    match call.cx.settings.get(&keys::WRITER) {
-        Some(Value::Text(role)) => {
-            let trimmed = role.trim();
-            if trimmed.is_empty() || trimmed == "auto" {
-                WRITER_ROLE.to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        }
-        _ => WRITER_ROLE.to_owned(),
-    }
+    call.cx.settings.get(&keys::WRITER)
+        .and_then(Value::as_text)
+        .map(str::trim)
+        .filter(|role| !role.is_empty() && *role != "auto")
+        .unwrap_or(WRITER_ROLE)
+        .to_owned()
 }
 
 /// Builds [`CheckPolicy`] from `fold.tries` and `fold.check` (`keys::CHECK`), keeping
@@ -596,8 +554,12 @@ fn tokens(text: &str) -> u64 {
 /// work, the request and its number among the try's calls): a try after a guarded one asks nothing new.
 pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let tried = WorkTry::read(input)?;
-    let order: WriteOrder =
-        postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?;
+    let mut land = LandOrder {
+        order: postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?,
+        failed: None,
+        number: 0,
+    };
+    let order = &land.order;
     let span = order
         .turns
         .get(order.from as usize..=order.through as usize)
@@ -607,7 +569,7 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let give_up = |word| {
         answered_and_next(
             call,
-            &order,
+            order,
             order.from,
             None,
             Answer::default().then(NextMove::GiveUp { word }),
@@ -644,18 +606,12 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         let folded = usize::try_from(through - order.from)
             .map_or(span.len(), |last| last.saturating_add(1))
             .min(span.len());
-        return board_fold(call, &order, &span[..folded], board_from.unwrap_or(0));
+        return board_fold(call, order, &span[..folded], board_from.unwrap_or(0));
     }
-    // A retry names the check the attempt before failed (old `engine_executor/compaction_host.rs`) and the
-    // ATTEMPT's number, never the try's.
-    let mut failed = None;
-    // `fold.tries` 0 makes no attempt: the walk asks nothing and the fold ends `fold.kept_raw`.
+    // Each attempt has a stable request across work retries, including the
+    // previous failure and attempt number. Held calls then resume only once.
     for number in 1..=tries_of(call) {
-        let land = LandOrder {
-            order: order.clone(),
-            failed: failed.take(),
-            number,
-        };
+        land.number = number;
         match call.core.call_verb(
             &verbs::LAND,
             &ActInput {
@@ -680,7 +636,7 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
                         left: BOARD_STEP.to_vec(),
                     }));
                 }
-                Landing::Again(check) => failed = Some(check),
+                Landing::Again(check) => land.failed = Some(check),
                 // The act ended the fold with its word; the try answers its asks and owes the next with that word.
                 Landing::GaveUp(word) => return give_up(word),
             },
@@ -704,16 +660,8 @@ fn tries_of(call: &Call<'_>) -> u32 {
 }
 
 /// `fold.land`, the act of the pack's own work `fold.write`. Its power is in no role, and the body answers
-/// `fold.no_such_entry` to every caller but one: the pack's own act (`is_own_act_of`) whose CALLING BODY is this
-/// pack's (`calling_pack`: a verb of another pack called inside an act of this pack, the board's or the hub's, is
-/// refused), inside a try of `fold.write` (`run_of_act`, where the core names one). Every source is read again at its version: a turn gone or changed
-/// ends the fold with nothing landed and the log whole. Then the writer's nested call (`model.generate.unkept`,
-/// bound by the role `compaction`), the ported checks of its reply, and the epoch with the stub of its span in ONE
-/// batch, this act's, that expects every turn at the version read. A writer's call held for an ask: this act waits
-/// on it, runs again after the Owner's yes and receives the unkept answer (an act above a held call waits at any
-/// depth, and the Gate hands an unkept answer once to the act that waits on it). A reply that fails its checks is
-/// answered `Again` up to `fold.tries`, then the fold ends `fold.kept_raw` and the raw window stays. A fold that ends
-/// unlanded answers `GaveUp(word)`, and the work's try answers its asks and owes the one that waited.
+/// The writer runs inside this act so the Gate can resume a held call and
+/// deliver its unkept answer once. Epoch and stub land in one version-checked batch.
 pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refusal> {
     // The core tells `run_of_act` None to an act that was held or waited and runs later (shared core page 24, item
     // 4): the land act after the Owner's yes. A run named is the work's; NEED[FOLD-LAND-RUN-AFTER-HOLD].
@@ -731,7 +679,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         ));
     }
     let LandOrder {
-        order,
+        mut order,
         failed,
         number,
     } = args;
@@ -803,17 +751,14 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
             });
             texts.push(format!("{header}\n{}", projection.console));
         } else if turn.table == TABLE_MESSAGE {
-            let Ok(msg) = row.read_in_form::<MessageBody>() else {
-                return give_up(words::INPUT_UNREADABLE);
-            };
-            if !fits_its_form(turn, &row.body) {
-                return give_up(words::INPUT_UNREADABLE);
-            }
-            let tkey = turn_key(msg.conversation, msg.turn);
-            if call.view.get(&tkey).is_none() {
-                return give_up(words::SOURCE_GONE);
-            }
             let Some(SlotKind::TalkMessage(slot)) = vector.slot(rel) else {
+                // An unavailable header and an invalid message have different refusal words.
+                if let Ok(msg) = row.read_in_form::<MessageBody>()
+                    && fits_its_form(turn, &row.body)
+                    && call.view.get(&turn_key(msg.conversation, msg.turn)).is_none()
+                {
+                    return give_up(words::SOURCE_GONE);
+                }
                 return give_up(words::INPUT_UNREADABLE);
             };
             let Some((g_start, _g_end)) = slot.complete_group else {
@@ -832,15 +777,8 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
                 slot.text.clone()
             };
             texts.push(content);
-        } else if turn.table == core_pack_api::rows::memory::TABLE_RECORD {
-            match row
-                .read_in_form::<RecordBody>()
-                .map(|body| body.text)
-                .or_else(|_| row.read::<RecordBody>().map(|body| body.text).ok_or(()))
-            {
-                Ok(text) => texts.push(text),
-                Err(()) => return give_up(words::INPUT_UNREADABLE),
-            }
+        } else if let Some(SlotKind::Record { text, .. }) = vector.slot(rel) {
+            texts.push(text.clone());
         } else {
             return give_up(words::INPUT_UNREADABLE);
         }
@@ -860,11 +798,6 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     let band = packets
         .iter()
         .fold(band, |band, packet| band.max(packet.band));
-    // NEEDS[R8-LEAVE-JUDGE]: FAIL CLOSED as claim-extraction does (need G109), opened at home only (good defaults B11,
-    // 28 Dec 2026): a span public to every route goes to any writer; a private or unstamped span only where every
-    // offer the writer's role can be served by runs on this machine (`model.offers` read in this act); a restricted
-    // span, and any span off this machine, is kept raw, its work ended `fold.route_not_proved`. The one leave judge
-    // replaces this line.
     let home = band > level::PUBLIC && writer_served_at_home(call);
     if !forms_model_call::may_hand_to_model(band, home) {
         return give_up(words::ROUTE_NOT_PROVED);
@@ -883,59 +816,37 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         Some(Value::Int(percent)) => *percent,
         _ => crate::declaration::SUMMARY_SHARE_PERCENT,
     };
-    // The summary's budget the request carries: the share of the WHOLE span read (old `compaction_host/pending.rs`
-    // held the pins to the driver's one budget). The cut: the span ends before the step whose pin does not fit it,
-    // never at zero steps and never mid-Talk-turn; the order that lands is the cut one.
-    let read_tokens: u64 = (order.from..)
+    // Every step contributes to the budget, including those past a pin cut.
+    let step_tokens: Vec<_> = (order.from..)
         .zip(&texts)
         .map(|(step, text)| summary_checks::step_input_tokens(step, text, tokens))
-        .sum();
+        .collect();
+    let read_tokens = step_tokens.iter().sum();
     let budget = super::window::percent_of(read_tokens, share);
-    let mut kept = summary_checks::steps_that_pin(
-        &texts.iter().map(String::as_str).collect::<Vec<_>>(),
-        budget,
-        tokens,
-    );
-    if kept < span.len() {
-        let cut_rel = (kept - 1) as u64;
-        if let Some(SlotKind::TalkMessage(slot)) = vector.slot(cut_rel)
-            && let Some((g_start, g_end)) = slot.complete_group
-            && g_end > cut_rel
-        {
-            if g_start > 0 {
-                kept = g_start as usize;
-            } else {
-                kept = (g_end + 1) as usize;
-            }
-        }
+    let texts: Vec<_> = texts.iter().map(String::as_str).collect();
+    let mut kept = summary_checks::steps_that_pin(&texts, budget, tokens);
+    // Back up to the preceding turn, unless that would leave an empty span.
+    if kept < span.len()
+        && let Some(last) = kept.checked_sub(1)
+        && let Some(SlotKind::TalkMessage(slot)) = vector.slot(last as u64)
+        && let Some((start, end)) = slot.complete_group
+        && end > last as u64
+    {
+        kept = if start == 0 { end as usize + 1 } else { start as usize };
     }
     let kept_supplemental: Vec<_> = supplemental
         .iter()
         .filter(|(_, (_, first))| *first < kept)
         .map(|(key, (version, _))| (key.clone(), *version))
         .collect();
-    // Every turn read shapes the request (the budget is the whole span's share), the turns past the cut too.
     let read = span;
-    let (span, texts) = (&span[..kept], &texts[..kept]);
-    let order = WriteOrder {
-        through: order.from + kept as u64 - 1,
-        versions: order.versions[..kept].to_vec(),
-        ..order.clone()
-    };
-    let steps: Vec<(u64, &str)> = (order.from..)
-        .zip(texts.iter().map(String::as_str))
-        .collect();
-    let span_tokens: u64 = steps
-        .iter()
-        .map(|(step, text)| summary_checks::step_input_tokens(*step, text, tokens))
-        .sum();
+    let span = &span[..kept];
+    order.through = order.from + kept as u64 - 1;
+    order.versions.truncate(kept);
+    let steps: Vec<_> = (order.from..).zip(texts[..kept].iter().copied()).collect();
+    let span_tokens = step_tokens[..kept].iter().sum();
     let tries = tries_of(call);
-    // A retry's request names the check the try before failed and its number: an inner call is named by its caller
-    // and the request, so a retry with the same request would find the earlier call again instead of asking anew.
-    // The agent's note of its asks to fold, which old `driver/request.rs` sent, stays home (rule A, above).
-    // The pins: each failed turn's first console line, kept word for word (old `compaction_host/pending.rs`); the
-    // request carries them and the check fails a summary that drops one (old `compaction/gate.rs`).
-    let pins = summary_checks::window_pins(texts.iter().map(String::as_str));
+    let pins = summary_checks::window_pins(texts[..kept].iter().copied());
     // A first step whose pins alone pass the budget is folded alone, its summary's budget raised by its pins' lines.
     let pinned = tokens(&pins.join("\n"));
     let budget = if pinned > budget {
@@ -954,28 +865,17 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     if failed.is_some() {
         request["try"] = serde_json::Value::from(number);
     }
-    let request = request.to_string();
-    // The instructions as they are in force now; where they are not to be had nothing is asked, and the window stays raw.
     let instruction = call.core.text_in_force(WRITER_FILE, WRITER_TEXT)?;
-    let text = |text: &str| Part::Text {
-        text: text.to_owned(),
-        signature: None,
+    let message = |role, text| Message {
+        role,
+        parts: vec![Part::Text { text, signature: None }],
     };
+    let bind = Bind::Role(writer_role(call));
     let asked = CallAsked {
-        bind: if band > level::PUBLIC {
-            Bind::Role(writer_role(call)).on_device()
-        } else {
-            Bind::Role(writer_role(call))
-        },
+        bind: if band > level::PUBLIC { bind.on_device() } else { bind },
         messages: vec![
-            Message {
-                role: Role::System,
-                parts: vec![text(&instruction.text)],
-            },
-            Message {
-                role: Role::User,
-                parts: vec![text(&request)],
-            },
+            message(Role::System, instruction.text),
+            message(Role::User, request.to_string()),
         ],
         tools: Vec::new(),
         params: Default::default(),
@@ -985,13 +885,9 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         nobody_waits: true,
         voice: None,
     };
-    // The chief's rule of 03:45: this call may be held, and it names in `ActInput::binds` every row its request is
-    // made from, read in this act: every turn of the span read (the turns past the cut too: the budget the request
-    // carries is the share of all of them), every header, step source and packet read, the ask's own row (its note's
-    // row shapes no request), the vault's fork of the instructions where it keeps one, and the hub's fill turn at this place, the row its walk's attempts bind their fill to
-    // (the hub marks `model.fill` nameable by its callers: one yes covers the walk and the fill). The Gate reads each
-    // named row through this body's view (landing 70): a row changed or erased between the ask and the yes ends the
-    // held call, and no request leaves. The stubs this act reads to number the epoch shape no request and are not named.
+    // The Gate must invalidate approval on changes to every request input, including
+    // turns past the cut, the active instruction, and the hub's fill turn. The ask's
+    // unbanded note stays home and does not contribute to the request.
     let binds = read
         .iter()
         .chain(supplemental.keys())
@@ -1132,11 +1028,12 @@ fn land(
         .filter(|key| key.table != crate::loop_step::STEP)
         .cloned()
         .collect();
-    for (supp_key, _) in kept_supplemental {
-        if !lineage_sources.contains(supp_key) {
-            lineage_sources.push(supp_key.clone());
-        }
-    }
+    let primary: BTreeSet<_> = lineage_sources.iter().collect();
+    let additional: Vec<_> = kept_supplemental.iter()
+        .filter(|(key, _)| !primary.contains(key))
+        .map(|(key, _)| key.clone())
+        .collect();
+    lineage_sources.extend(additional);
     let new = NewEntity {
         origin,
         place: call.cx.place,

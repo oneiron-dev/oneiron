@@ -29,7 +29,7 @@ use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{RowKey, View};
 use forms_agent_loop::{StepPart, StepRow};
 use forms_talk::{End, MessageKept, TurnKept};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// The two halves of a step, as the key of its row names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,10 +37,6 @@ pub(crate) enum StepHalf {
     Opened,
     Closed,
 }
-
-// ---------------------------------------------------------------------------------------------
-// Key parsing and validation
-// ---------------------------------------------------------------------------------------------
 
 /// True for Memory content tables that `put_table_row`/`put_entity` accept in `written_from`.
 pub(crate) fn is_memory_content_table(table: &Name) -> bool {
@@ -108,10 +104,6 @@ pub(crate) fn validate_turns_keys(run: Id, turns: &[RowKey]) -> Result<(), Refus
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------------------------
-// Verified closed step and Talk message reads
-// ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VerifiedClosedStep {
@@ -220,7 +212,6 @@ pub(crate) struct TalkMessageSlot {
     pub order: u32,
     pub text: String,
     pub turn_text: String,
-    pub msg_band: u8,
     /// Inclusive start and end positions in `turns` when this message belongs to a verified
     /// complete Talk turn group; `None` if incomplete/split/out-of-order.
     pub complete_group: Option<(u64, u64)>,
@@ -256,10 +247,7 @@ pub(crate) struct VectorView {
 
 impl VectorView {
     pub fn is_shown(&self, pos: u64) -> bool {
-        usize::try_from(pos)
-            .ok()
-            .and_then(|i| self.slots.get(i))
-            .is_some_and(|slot| !matches!(slot, SlotKind::Unseen))
+        self.slot(pos).is_some_and(|slot| !matches!(slot, SlotKind::Unseen))
     }
 
     pub fn slot(&self, pos: u64) -> Option<&SlotKind> {
@@ -424,24 +412,82 @@ fn talk_turn_kept_complete(turn: &TurnBody, keys: &[RowKey], kept_bytes: &[&[u8]
     if form::decode::<TurnKept>(&turn.kept).is_err() {
         return None;
     }
-    let mut ends = Vec::with_capacity(kept_bytes.len());
-    let mut prev_id: Option<Id> = None;
-    for (idx, (key, raw_kept)) in keys.iter().zip(kept_bytes).enumerate() {
-        let msg_kept: MessageKept = form::decode(raw_kept).ok()?;
-        let own_id = message_own_id(key)?;
-        if idx == 0 {
-            if msg_kept.parent.is_some() {
-                return None;
-            }
-        } else if msg_kept.parent != prev_id {
+    let mut parent = None;
+    for (index, (key, bytes)) in keys.iter().zip(kept_bytes).enumerate() {
+        let message: MessageKept = form::decode(bytes).ok()?;
+        let last = index + 1 == keys.len();
+        if message.parent != parent || (message.end == Some(End::Complete)) != last {
             return None;
         }
-        prev_id = Some(own_id);
-        ends.push(msg_kept.end);
+        parent = Some(message_own_id(key)?);
     }
-    let (last, earlier) = ends.split_last()?;
-    (*last == Some(End::Complete) && earlier.iter().all(|end| *end != Some(End::Complete)))
-        .then_some(true)
+    Some(true)
+}
+
+struct TalkGroup {
+    key: RowKey,
+    version: Id,
+    header: TurnBody,
+    header_band: u8,
+    band: u8,
+    start: usize,
+    kept: Vec<Vec<u8>>,
+    contiguous: bool,
+}
+
+impl TalkGroup {
+    fn read(view: &dyn View, message: &MessageBody, start: usize) -> Option<Self> {
+        let key = turn_key(message.conversation, message.turn);
+        let row = view.get(&key)?;
+        if !fits_its_form(&key, &row.body) {
+            return None;
+        }
+        let header: TurnBody = row.read_in_form().ok()?;
+        if header.conversation != message.conversation {
+            return None;
+        }
+        let header_band = stamped_level(&TABLE_TURN, &row.body).unwrap_or(level::SEALED);
+        Some(Self {
+            key,
+            version: row.version(),
+            header,
+            header_band,
+            band: header_band,
+            start,
+            kept: Vec::new(),
+            contiguous: true,
+        })
+    }
+
+    // TALK-N8 can hide the entire turn from a range read. In that case only
+    // the retained Talk chain can prove completeness. A nonempty scan must agree exactly.
+    fn complete_band(&self, view: &dyn View, turn: TurnId, keys: &[RowKey]) -> Option<u8> {
+        let kept: Vec<_> = self.kept.iter().map(Vec::as_slice).collect();
+        let proved = talk_turn_kept_complete(&self.header, keys, &kept)?;
+        let conversation = self.header.conversation;
+        let prefix = [conversation.0.to_stored(), turn.0.to_stored()].concat();
+        let mut band = self.band;
+        let mut visible = 0;
+        let mut seen = vec![false; keys.len()];
+        for (raw, row) in view.scan(&TABLE_MESSAGE, &prefix) {
+            let key = RowKey::new(TABLE_MESSAGE, raw);
+            if !fits_its_form(&key, &row.body) {
+                return None;
+            }
+            let message: MessageBody = row.read_in_form().ok()?;
+            if message.conversation != conversation || message.turn != turn {
+                continue;
+            }
+            let index = usize::try_from(message.order).ok()?;
+            if keys.get(index) != Some(&key) || seen[index] {
+                return None;
+            }
+            seen[index] = true;
+            visible += 1;
+            band = band.max(stamped_level(&TABLE_MESSAGE, &row.body).unwrap_or(level::SEALED));
+        }
+        (visible == keys.len() || visible == 0 && proved).then_some(band)
+    }
 }
 
 /// Inspects every key in `turns` through `call.view` once, classifying Talk message groups,
@@ -453,12 +499,7 @@ pub(crate) fn inspect_vector(
 ) -> Result<VectorView, Refusal> {
     validate_turns_keys(run, turns)?;
     let mut slots = Vec::with_capacity(turns.len());
-    // Track contiguous Talk turn runs by `(conversation, turn)` to detect split turns and verify completeness.
-    let mut talk_runs: BTreeMap<(ConversationId, TurnId), Vec<(usize, usize)>> = BTreeMap::new();
-    let mut turn_bodies: BTreeMap<(ConversationId, TurnId), (RowKey, Id, TurnBody, u8)> =
-        BTreeMap::new();
-    let mut msg_kept_by_idx: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
-
+    let mut groups: BTreeMap<(ConversationId, TurnId), TalkGroup> = BTreeMap::new();
     for (idx, key) in turns.iter().enumerate() {
         if key.table == loop_step::STEP {
             slots.push(match read_closed_step(call, run, key) {
@@ -481,76 +522,46 @@ pub(crate) fn inspect_vector(
                 continue;
             }
             let msg_band = stamped_level(&TABLE_MESSAGE, &row.body).unwrap_or(level::SEALED);
-            let pair = (msg.conversation, msg.turn);
-            let turn_entry = if let Some(cached) = turn_bodies.get(&pair) {
-                Some(cached.clone())
-            } else {
-                let tkey = turn_key(msg.conversation, msg.turn);
-                call.view.get(&tkey).and_then(|trow| {
-                    if !fits_its_form(&tkey, &trow.body) {
-                        return None;
-                    }
-                    let tbody: TurnBody = trow.read_in_form().ok()?;
-                    if tbody.conversation != msg.conversation {
-                        return None;
-                    }
-                    let tband = stamped_level(&TABLE_TURN, &trow.body).unwrap_or(level::SEALED);
-                    let val = (tkey, trow.version(), tbody, tband);
-                    turn_bodies.insert(pair, val.clone());
-                    Some(val)
-                })
+            let group = match groups.entry((msg.conversation, msg.turn)) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let Some(group) = TalkGroup::read(call.view, &msg, idx) else {
+                        slots.push(SlotKind::Unseen);
+                        continue;
+                    };
+                    entry.insert(group)
+                }
             };
-            let Some((tkey, tver, tbody, tband)) = turn_entry else {
-                slots.push(SlotKind::Unseen);
-                continue;
-            };
-            let runs = talk_runs.entry(pair).or_default();
-            if let Some(last) = runs.last_mut()
-                && last.1 + 1 == idx
-            {
-                last.1 = idx;
-            } else {
-                runs.push((idx, idx));
-            }
-            msg_kept_by_idx.insert(idx, msg.kept);
+            let offset = group.kept.len();
+            group.contiguous &= idx == group.start + offset && u32::try_from(offset).ok() == Some(msg.order);
+            group.kept.push(msg.kept);
+            group.band = group.band.max(msg_band);
             slots.push(SlotKind::TalkMessage(TalkMessageSlot {
                 key: key.clone(),
                 version: row.version(),
                 conversation: msg.conversation,
                 turn: msg.turn,
-                turn_key: tkey,
-                turn_version: tver,
-                author: tbody.author,
+                turn_key: group.key.clone(),
+                turn_version: group.version,
+                author: group.header.author,
                 order: msg.order,
                 text: msg.text,
-                turn_text: tbody.text,
-                msg_band,
+                turn_text: group.header.text.clone(),
                 complete_group: None,
-                group_band: msg_band.max(tband),
+                group_band: msg_band.max(group.header_band),
             }));
             continue;
         }
-        if key.table == TABLE_RECORD {
-            if let Some(body) = row
-                .read_in_form::<RecordBody>()
-                .ok()
-                .or_else(|| row.read::<RecordBody>())
-            {
-                slots.push(SlotKind::Record {
-                    key: key.clone(),
-                    version: row.version(),
-                    kind: row.kind,
-                    text: body.text,
-                    band: body.level,
-                });
-            } else {
-                slots.push(SlotKind::OtherMemory {
-                    key: key.clone(),
-                    version: row.version(),
-                    kind: row.kind,
-                    band: level::UNSTAMPED,
-                });
-            }
+        if key.table == TABLE_RECORD
+            && let Some(body) = row.read_in_form::<RecordBody>().ok().or_else(|| row.read::<RecordBody>())
+        {
+            slots.push(SlotKind::Record {
+                key: key.clone(),
+                version: row.version(),
+                kind: row.kind,
+                text: body.text,
+                band: body.level,
+            });
             continue;
         }
         let band = single_memory_row_band(key, &row).unwrap_or(level::UNSTAMPED);
@@ -562,89 +573,24 @@ pub(crate) fn inspect_vector(
         });
     }
 
-    // Verify complete Talk turn groups: single contiguous run per `(conversation, turn)`,
-    // contiguous `0..len` message ordinals, unbroken `parent` chain and final `End::Complete`
-    // (works even when TALK-N8 hides sub-place rows from `View::scan`), plus `View::scan`
-    // cross-check whenever `scan` serves rows for this turn (and required for synthetic rows).
-    for ((conv, turn), runs) in talk_runs {
-        if runs.len() != 1 {
+    for ((_, turn), group) in groups {
+        if !group.contiguous {
             continue;
         }
-        let (start, end) = runs[0];
-        let (_, _, tbody, tband) = &turn_bodies[&(conv, turn)];
-        let mut group_keys = Vec::with_capacity(end - start + 1);
-        let mut group_kept: Vec<&[u8]> = Vec::with_capacity(end - start + 1);
-        let mut group_band = *tband;
-        let mut orders_ok = true;
-        for (offset, idx) in (start..=end).enumerate() {
-            let SlotKind::TalkMessage(msg) = &slots[idx] else {
-                unreachable!("a Talk run contains only message slots");
-            };
-            if u32::try_from(offset).ok() != Some(msg.order) {
-                orders_ok = false;
-                break;
-            }
-            group_keys.push(msg.key.clone());
-            group_kept.push(&msg_kept_by_idx[&idx]);
-            group_band = group_band.max(msg.msg_band);
-        }
-        if !orders_ok {
-            continue;
-        }
-        let Some(proved_by_kept) = talk_turn_kept_complete(tbody, &group_keys, &group_kept) else {
+        let start = group.start;
+        let end = start + group.kept.len() - 1;
+        let Some(band) = group.complete_band(call.view, turn, &turns[start..=end]) else {
             continue;
         };
-        let prefix = [conv.0.to_stored(), turn.0.to_stored()].concat();
-        let mut visible: Vec<(u32, RowKey, u8)> = Vec::new();
-        let mut decode_failed = false;
-        for (raw_key, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
-            let mkey = RowKey::new(TABLE_MESSAGE, raw_key);
-            if !fits_its_form(&mkey, &mrow.body) {
-                decode_failed = true;
-                break;
-            }
-            let Ok(mbody) = mrow.read_in_form::<MessageBody>() else {
-                decode_failed = true;
-                break;
-            };
-            if mbody.conversation != conv || mbody.turn != turn {
-                continue;
-            }
-            let mband = stamped_level(&TABLE_MESSAGE, &mrow.body).unwrap_or(level::SEALED);
-            visible.push((mbody.order, mkey, mband));
-        }
-        if decode_failed {
-            continue;
-        }
-        if !visible.is_empty() {
-            visible.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            let contiguous_orders = visible
-                .iter()
-                .enumerate()
-                .all(|(i, (ord, ..))| u32::try_from(i).ok() == Some(*ord));
-            let expected_keys: Vec<&RowKey> = visible.iter().map(|(_, k, _)| k).collect();
-            let actual_keys: Vec<&RowKey> = turns[start..=end].iter().collect();
-            if !contiguous_orders || expected_keys != actual_keys {
-                continue;
-            }
-            group_band = visible.iter().map(|(_, _, b)| *b).fold(group_band, u8::max);
-        } else if !proved_by_kept {
-            continue;
-        }
         for slot in &mut slots[start..=end] {
             if let SlotKind::TalkMessage(msg) = slot {
                 msg.complete_group = Some((start as u64, end as u64));
-                msg.group_band = group_band;
+                msg.group_band = band;
             }
         }
     }
-
     Ok(VectorView { slots })
 }
-
-// ---------------------------------------------------------------------------------------------
-// Lineage source resolution and sensitivity band calculation
-// ---------------------------------------------------------------------------------------------
 
 /// Resolves positional span keys into Memory content keys suitable for `written_from` in
 /// `put_table_row` / `put_entity`:
