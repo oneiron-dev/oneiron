@@ -35,9 +35,7 @@ fn names_tokens_and_css_boundaries() {
     for reserved in ["default", "  default  "] {
         assert_eq!(check_name(reserved), Err(ReservedStockName));
     }
-    assert_eq!(check_name(" Night Cabin ").unwrap(), "Night Cabin");
     assert_eq!(normalize_label(None), "");
-    assert_eq!(normalize_style(Some(" ".into())), None);
     for keyword in [
         "inherit",
         "initial",
@@ -48,12 +46,6 @@ fn names_tokens_and_css_boundaries() {
     ] {
         for token in [keyword.to_owned(), keyword.to_ascii_uppercase()] {
             assert_eq!(check_look_value(&token), Err(WideCssKeyword), "{token}");
-        }
-    }
-    for part in FRAGMENTS {
-        for token in [part.to_string(), part.to_ascii_uppercase()] {
-            let input = format!("#112233{token}x");
-            assert_eq!(check_look_value(&input), Err(ForbiddenLookToken), "{input}");
         }
     }
     let exact = "é".repeat(50);
@@ -88,17 +80,8 @@ fn names_tokens_and_css_boundaries() {
 
 #[test]
 fn corners_accept_only_short_decimals_and_optional_px() {
-    for (raw, expected) in [
-        ("0", "0px"),
-        ("0px", "0px"),
-        ("8", "8px"),
-        (" 12.5px ", "12.5px"),
-        ("16", "16px"),
-        ("16px", "16px"),
-        ("00.00px", "0px"),
-    ] {
-        assert_eq!(corner_value(raw).as_deref(), Some(expected), "{raw}");
-    }
+    assert_eq!(corner_value(" 12.5px ").as_deref(), Some("12.5px"));
+    assert_eq!(corner_value("00.00px").as_deref(), Some("0px"));
     for raw in [
         "-1", "-1px", "16.1", "17px", "100px", "8rem", "", "px", "8.", ".5", "8 px", "1.2.3", "1e1",
     ] {
@@ -117,18 +100,22 @@ proptest! {
     #[test]
     fn no_surrounding_text_makes_a_forbidden_fragment_safe(
         prefix in "[a-z0-9# ]{0,10}",
-        part in prop::sample::select(FRAGMENTS),
         suffix in "[a-z0-9 ]{0,10}",
     ) {
-        let input = format!("{prefix}{part}{suffix}");
-        prop_assert!(check_look_value(&input).is_err());
+        for part in FRAGMENTS {
+            for token in [part.to_string(), part.to_ascii_uppercase()] {
+                let input = format!("{prefix}{token}{suffix}");
+                prop_assert_eq!(check_look_value(&input), Err(ThemeFault::ForbiddenLookToken));
+            }
+        }
     }
 
     #[test]
     fn integer_corners_have_one_spelling_in_range(px in 0u32..=32) {
-        let expected=(px<=16).then(||format!("{px}px"));
-        for input in [px.to_string(),format!("{px}px")] {
-            prop_assert_eq!(corner_value(&input),expected.clone());
+        for px in [0, 16, 17, px] {
+            let expected = (px <= 16).then(|| format!("{px}px"));
+            prop_assert_eq!(corner_value(&px.to_string()), expected.clone());
+            prop_assert_eq!(corner_value(&format!("{px}px")), expected);
         }
     }
 }

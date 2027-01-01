@@ -86,7 +86,7 @@ fn personal_look_overrides_the_place_and_stock_resets_it() {
         &mut v,
         "Moss",
         &[("canvas", "#132018"), ("accent", "#6ec48c")],
-        None,
+        Some(" "),
     );
     let themes = list(&mut v);
     let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
