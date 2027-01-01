@@ -20,6 +20,13 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
+fn row_count(values: &[f32], cols: usize) -> Result<usize, String> {
+    if cols == 0 || values.len() % cols != 0 {
+        return Err("matvec shape mismatch".to_string());
+    }
+    Ok(values.len() / cols)
+}
+
 /// Row-major F32 matrix-vector product `out[r] = dot(weight[r], input)`.
 ///
 /// Accumulates four output rows simultaneously to expose ILP and reuse
@@ -28,10 +35,7 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 #[inline(never)]
 pub fn matvec(weight: &[f32], input: &[f32], out: &mut [f32]) -> Result<(), String> {
     let cols = input.len();
-    if cols == 0 || weight.len() % cols != 0 {
-        return Err("matvec shape mismatch".to_string());
-    }
-    let rows = weight.len() / cols;
+    let rows = row_count(weight, cols)?;
     if out.len() != rows {
         return Err("matvec shape mismatch".to_string());
     }
@@ -69,11 +73,7 @@ pub fn rms_norm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) -> Result<
     if x.is_empty() || out.len() != x.len() || weight.len() != x.len() {
         return Err("RMSNorm shape mismatch".to_string());
     }
-    let mut sum = 0.0f32;
-    for &value in x {
-        sum += value * value;
-    }
-    let mean = sum / x.len() as f32;
+    let mean = dot(x, x) / x.len() as f32;
     let inv = 1.0 / (mean + eps).sqrt();
     for i in 0..x.len() {
         out[i] = x[i] * inv * weight[i];
@@ -151,8 +151,7 @@ pub fn attention_step(
             scores[t] = dot(q_slice, k_slice) * attn_scale;
         }
         softmax(&mut scores[..=pos]);
-        let attn_start = head * head_dim;
-        let out_slice = &mut attn[attn_start..attn_start + head_dim];
+        let out_slice = &mut attn[q_start..q_start + head_dim];
         out_slice.fill(0.0);
         for t in 0..=pos {
             let prob = scores[t];
