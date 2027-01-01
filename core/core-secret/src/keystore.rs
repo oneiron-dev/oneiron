@@ -13,13 +13,8 @@
 //! writer while it has the keystore open ([`Keystore::open`]); a reader takes no lock ([`Keystore::read`]).
 //! A real machine keeps the machine key in the operating system's keystore (NOTES.md).
 //!
-//! Second pass: the witness of a commit ([`witness`], store-15), the file key found by a name kept
-//! beside the store's files and the seals of an image and an archive ([`file_keys`], g6-2,
-//! replica-copies-7), and the one public draw of random bytes ([`Keystore::random`], g6-1).
-//!
-//! The encryption switch, piece 6: the private half of every key record this machine holds, one
-//! key per part ([`part_keys`]). They follow the rest of the contents and only when there is one,
-//! so a keystore file made before them is read and written byte for byte as before.
+//! Part keys ([`part_keys`]) follow the rest of the file only when present, so older
+//! keystores can be read and rewritten byte for byte.
 
 pub mod file_keys;
 pub mod local_unlock;
@@ -191,7 +186,30 @@ struct KeystoreLock {
 }
 
 impl KeystoreLock {
-    fn take(folder: &Path) -> Result<KeystoreLock, Refusal> {
+    // Both writers must verify permissions before creating the lock or machine key.
+    fn take(folder: &Path, action: &str) -> Result<Self, Refusal> {
+        #[cfg(not(unix))]
+        let _ = action;
+        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
+            let mode = fs::metadata(folder)
+                .map_err(|e| io_refusal("read its folder's permissions", e))?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                return Err(Refusal::new(
+                    words::KEYSTORE_IO,
+                    format!(
+                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not {action}",
+                        mode & 0o777
+                    ),
+                ));
+            }
+        }
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -211,7 +229,6 @@ impl KeystoreLock {
 
 impl Drop for KeystoreLock {
     fn drop(&mut self) {
-        // Unlock before the file closes so a copy of the handle in a started process holds nothing.
         let _ = self.file.unlock();
     }
 }
@@ -389,28 +406,7 @@ impl Keystore {
     /// writer at a time. [`Keystore::read`] takes no lock. The value of each pending deposit it
     /// reads is remembered again in this process ([`Keystore::remember_pending_values`]).
     pub fn open(folder: &Path) -> Result<Keystore, Refusal> {
-        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // The folder is its holder's alone before the lock and the key are opened: the mode is set, then read back.
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
-                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
-            let mode = fs::metadata(folder)
-                .map_err(|e| io_refusal("read its folder's permissions", e))?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                return Err(Refusal::new(
-                    words::KEYSTORE_IO,
-                    format!(
-                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not opened",
-                        mode & 0o777
-                    ),
-                ));
-            }
-        }
-        let lock = KeystoreLock::take(folder)?;
+        let lock = KeystoreLock::take(folder, "opened")?;
         // A look that fails says nothing about the file: only "no such file" makes a new keystore, which is written over the name.
         let sealed_exists = folder
             .join(SEALED_FILE)
@@ -457,27 +453,7 @@ impl Keystore {
                 "this keystore is already bound to a folder on disk",
             ));
         }
-        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
-                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
-            let mode = fs::metadata(folder)
-                .map_err(|e| io_refusal("read its folder's permissions", e))?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                return Err(Refusal::new(
-                    words::KEYSTORE_IO,
-                    format!(
-                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not saved",
-                        mode & 0o777
-                    ),
-                ));
-            }
-        }
-        let lock = KeystoreLock::take(folder)?;
+        let lock = KeystoreLock::take(folder, "saved")?;
         let sealed_exists = folder
             .join(SEALED_FILE)
             .try_exists()

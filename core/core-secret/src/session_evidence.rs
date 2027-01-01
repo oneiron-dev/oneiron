@@ -16,6 +16,7 @@ use core_base::register::Refusal;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::ops::Range;
 use zeroize::Zeroizing;
 
 /// Keyed identifier for a matched session span within a place.
@@ -124,27 +125,30 @@ pub fn span_id(
     decoded_bytes: &[u8],
     outer_decoded_bytes: Option<&[u8]>,
 ) -> Result<Id, Refusal> {
-    let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
-    let raw_len = (raw_bytes.len() as u64).to_be_bytes();
-    let dec_len = (decoded_bytes.len() as u64).to_be_bytes();
-    let outer = outer_decoded_bytes.unwrap_or(&[]);
-    let outer_flag = [u8::from(outer_decoded_bytes.is_some())];
-    let outer_len = (outer.len() as u64).to_be_bytes();
+    let outer = outer_decoded_bytes.unwrap_or_default();
+    save_keyed_id(
+        keystore,
+        PURPOSE_SESSION_SPAN_ID,
+        &[
+            &postcard::to_allocvec(&place).expect("place encodes"),
+            &(raw_bytes.len() as u64).to_be_bytes(),
+            raw_bytes,
+            &(decoded_bytes.len() as u64).to_be_bytes(),
+            decoded_bytes,
+            &[u8::from(outer_decoded_bytes.is_some())],
+            &(outer.len() as u64).to_be_bytes(),
+            outer,
+        ],
+    )
+}
+
+fn save_keyed_id(
+    keystore: &mut Keystore,
+    purpose: Purpose,
+    parts: &[&[u8]],
+) -> Result<Id, Refusal> {
     let id = keystore
-        .keyed_id_from(
-            PURPOSE_SESSION_SPAN_ID,
-            &[
-                &place_bytes,
-                &raw_len,
-                raw_bytes,
-                &dec_len,
-                decoded_bytes,
-                &outer_flag,
-                &outer_len,
-                outer,
-            ],
-            &mut crate::envelope::hedge::os_source(),
-        )
+        .keyed_id_from(purpose, parts, &mut crate::envelope::hedge::os_source())
         .ok_or_else(no_random_bytes)?;
     keystore.save_changes()?;
     Ok(id)
@@ -166,15 +170,6 @@ pub fn seal_span(
             "an empty session span cannot be sealed",
         ));
     }
-    let wrap = keystore
-        .make_wrapping_key_from(&mut crate::envelope::hedge::os_source())
-        .map_err(|why| match why {
-            crate::keystore::NoWrappingKey::DrawGaveNoBytes => no_random_bytes(),
-            crate::keystore::NoWrappingKey::HandleOccupied => Refusal::new(
-                words::WRAPPING_HANDLE_OCCUPIED,
-                "the draw repeated an occupied wrapping key handle",
-            ),
-        })?;
     let plain = Zeroizing::new(
         postcard::to_allocvec(&SpanPlaintext {
             raw: raw_bytes.to_vec(),
@@ -183,21 +178,12 @@ pub fn seal_span(
         })
         .expect("span plaintext encodes"),
     );
-    let binding = span_seal_binding(&id, &place, &ingester, &wrap);
-    let Some(sealed) = keystore.seal_under_from(
-        &wrap,
+    let (wrap, sealed) = seal_session(
+        keystore,
         PURPOSE_SESSION_SPAN_SEAL,
-        &binding,
+        |wrap| span_seal_binding(&id, &place, &ingester, wrap),
         &plain,
-        &mut crate::envelope::hedge::os_source(),
-    ) else {
-        keystore.retire(&wrap);
-        return Err(no_random_bytes());
-    };
-    if let Err(refused) = keystore.save_changes() {
-        keystore.retire(&wrap);
-        return Err(refused);
-    }
+    )?;
     Ok(SealedSessionSpan {
         id,
         place,
@@ -258,6 +244,17 @@ pub fn seal_upload_piece(
     binding: &[u8],
     piece: &[u8],
 ) -> Result<(WrapKeyHandle, Envelope), Refusal> {
+    seal_session(keystore, PURPOSE_SESSION_UPLOAD_SEAL, |_| binding, piece)
+}
+
+// Both spans and staged uploads must be recoverable before their sealed
+// bytes leave this process. Roll back the fresh key on either failure.
+fn seal_session<B: AsRef<[u8]>>(
+    keystore: &mut Keystore,
+    purpose: Purpose,
+    binding: impl FnOnce(&WrapKeyHandle) -> B,
+    plaintext: &[u8],
+) -> Result<(WrapKeyHandle, Envelope), Refusal> {
     let wrap = keystore
         .make_wrapping_key_from(&mut crate::envelope::hedge::os_source())
         .map_err(|why| match why {
@@ -269,9 +266,9 @@ pub fn seal_upload_piece(
         })?;
     let Some(sealed) = keystore.seal_under_from(
         &wrap,
-        PURPOSE_SESSION_UPLOAD_SEAL,
-        binding,
-        piece,
+        purpose,
+        binding(&wrap).as_ref(),
+        plaintext,
         &mut crate::envelope::hedge::os_source(),
     ) else {
         keystore.retire(&wrap);
@@ -302,75 +299,28 @@ pub fn open_upload_piece(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn keyed_version_id(
-    keystore: &mut Keystore,
-    purpose: Purpose,
+// Keep the same sequence of length-framed parts for lookup and creation.
+// The purpose distinguishes a pending upload from a landed snapshot.
+fn with_version_parts<T>(
     place: Place,
     ingester: Id,
     harness: &str,
     native: &str,
     snapshot: &str,
     total: u64,
-) -> Result<Id, Refusal> {
-    let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
-    let ingester_bytes = ingester.to_stored();
-    let harness_len = (harness.len() as u64).to_be_bytes();
-    let native_len = (native.len() as u64).to_be_bytes();
-    let snapshot_len = (snapshot.len() as u64).to_be_bytes();
-    let total_bytes = total.to_be_bytes();
-    let id = keystore
-        .keyed_id_from(
-            purpose,
-            &[
-                &place_bytes,
-                &ingester_bytes,
-                &harness_len,
-                harness.as_bytes(),
-                &native_len,
-                native.as_bytes(),
-                &snapshot_len,
-                snapshot.as_bytes(),
-                &total_bytes,
-            ],
-            &mut crate::envelope::hedge::os_source(),
-        )
-        .ok_or_else(no_random_bytes)?;
-    keystore.save_changes()?;
-    Ok(id)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn try_keyed_version_id(
-    keystore: &Keystore,
-    purpose: Purpose,
-    place: Place,
-    ingester: Id,
-    harness: &str,
-    native: &str,
-    snapshot: &str,
-    total: u64,
-) -> Option<Id> {
-    let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
-    let ingester_bytes = ingester.to_stored();
-    let harness_len = (harness.len() as u64).to_be_bytes();
-    let native_len = (native.len() as u64).to_be_bytes();
-    let snapshot_len = (snapshot.len() as u64).to_be_bytes();
-    let total_bytes = total.to_be_bytes();
-    keystore.try_keyed_id(
-        purpose,
-        &[
-            &place_bytes,
-            &ingester_bytes,
-            &harness_len,
-            harness.as_bytes(),
-            &native_len,
-            native.as_bytes(),
-            &snapshot_len,
-            snapshot.as_bytes(),
-            &total_bytes,
-        ],
-    )
+    compute: impl FnOnce(&[&[u8]]) -> T,
+) -> T {
+    compute(&[
+        &postcard::to_allocvec(&place).expect("place encodes"),
+        &ingester.to_stored(),
+        &(harness.len() as u64).to_be_bytes(),
+        harness.as_bytes(),
+        &(native.len() as u64).to_be_bytes(),
+        native.as_bytes(),
+        &(snapshot.len() as u64).to_be_bytes(),
+        snapshot.as_bytes(),
+        &total.to_be_bytes(),
+    ])
 }
 
 /// Computes the keystore-keyed prefix id for an in-flight piecewise upload.
@@ -383,16 +333,9 @@ pub fn upload_prefix_id(
     snapshot: &str,
     total: u64,
 ) -> Result<Id, Refusal> {
-    keyed_version_id(
-        keystore,
-        PURPOSE_SESSION_UPLOAD_PREFIX,
-        place,
-        ingester,
-        harness,
-        native,
-        snapshot,
-        total,
-    )
+    with_version_parts(place, ingester, harness, native, snapshot, total, |parts| {
+        save_keyed_id(keystore, PURPOSE_SESSION_UPLOAD_PREFIX, parts)
+    })
 }
 
 /// Read-only lookup variant of [`upload_prefix_id`]; returns `None` when no index key exists yet.
@@ -405,16 +348,9 @@ pub fn try_upload_prefix_id(
     snapshot: &str,
     total: u64,
 ) -> Option<Id> {
-    try_keyed_version_id(
-        keystore,
-        PURPOSE_SESSION_UPLOAD_PREFIX,
-        place,
-        ingester,
-        harness,
-        native,
-        snapshot,
-        total,
-    )
+    with_version_parts(place, ingester, harness, native, snapshot, total, |parts| {
+        keystore.try_keyed_id(PURPOSE_SESSION_UPLOAD_PREFIX, parts)
+    })
 }
 
 /// Computes the keystore-keyed version tag stored in the Gate's landed-version record.
@@ -427,16 +363,9 @@ pub fn kept_snapshot_tag(
     snapshot: &str,
     total: u64,
 ) -> Result<Id, Refusal> {
-    keyed_version_id(
-        keystore,
-        PURPOSE_SESSION_KEPT_SNAPSHOT,
-        place,
-        ingester,
-        harness,
-        native,
-        snapshot,
-        total,
-    )
+    with_version_parts(place, ingester, harness, native, snapshot, total, |parts| {
+        save_keyed_id(keystore, PURPOSE_SESSION_KEPT_SNAPSHOT, parts)
+    })
 }
 
 /// Read-only lookup variant of [`kept_snapshot_tag`]; returns `None` when no index key exists yet.
@@ -449,16 +378,9 @@ pub fn try_kept_snapshot_tag(
     snapshot: &str,
     total: u64,
 ) -> Option<Id> {
-    try_keyed_version_id(
-        keystore,
-        PURPOSE_SESSION_KEPT_SNAPSHOT,
-        place,
-        ingester,
-        harness,
-        native,
-        snapshot,
-        total,
-    )
+    with_version_parts(place, ingester, harness, native, snapshot, total, |parts| {
+        keystore.try_keyed_id(PURPOSE_SESSION_KEPT_SNAPSHOT, parts)
+    })
 }
 
 /// Retires wrapping keys for completed upload chunks or rolled-back span seals.
@@ -537,7 +459,7 @@ pub fn locate_spans(raw: &[u8]) -> Vec<LocatedSpan> {
     let mut candidates = Vec::new();
     let json_literals = collect_json_literals(raw);
     scan_raw_bytes(raw, &mut candidates);
-    scan_json_literals(raw, &json_literals, 0, &mut candidates);
+    scan_json_literals(&json_literals, 0, &mut candidates);
 
     // Fixpoint guard: if masking all located candidates still leaves a scan match (for instance
     // an overlapping pattern revealed after partial masking), run another pass on the masked stream.
@@ -550,7 +472,7 @@ pub fn locate_spans(raw: &[u8]) -> Vec<LocatedSpan> {
         let mut extra = Vec::new();
         scan_raw_bytes(&masked, &mut extra);
         let extra_lits = collect_json_literals(&masked);
-        scan_json_literals(&masked, &extra_lits, 0, &mut extra);
+        scan_json_literals(&extra_lits, 0, &mut extra);
         if extra.is_empty() {
             break;
         }
@@ -567,7 +489,6 @@ pub fn locate_spans(raw: &[u8]) -> Vec<LocatedSpan> {
                     end: s.end,
                     decoded: Some(s.decoded_bytes),
                     outer_decoded: s.outer_decoded_bytes,
-                    from_json: true,
                     depth,
                 }
             })
@@ -608,63 +529,71 @@ fn no_random_bytes() -> Refusal {
     )
 }
 
-#[derive(Clone, Debug)]
 struct Candidate {
     start: usize,
     end: usize,
     decoded: Option<Vec<u8>>,
     outer_decoded: Option<Vec<u8>>,
-    from_json: bool,
     depth: usize,
 }
 
-#[derive(Clone, Debug)]
+// Only escapes and multibyte characters need a map. Between them each
+// decoded byte corresponds to a single ASCII byte in the original stream.
 struct CharUnit {
-    dec_start: usize,
-    dec_end: usize,
-    raw_start: usize,
-    raw_end: usize,
+    raw: Range<usize>,
+    decoded: Range<usize>,
 }
 
-#[derive(Clone, Debug)]
 struct JsonLiteral {
-    content_start: usize,
-    content_end: usize,
+    content: Range<usize>,
     decoded: String,
     units: Vec<CharUnit>,
-    followed_by_colon: bool,
     key_index: Option<usize>,
 }
 
 impl JsonLiteral {
-    fn map_decoded_range(&self, dec_start: usize, dec_end: usize) -> Option<(usize, usize)> {
-        if dec_start >= dec_end || self.units.is_empty() {
-            return None;
-        }
-        let first = self
-            .units
-            .iter()
-            .find(|u| u.dec_end > dec_start && u.dec_start <= dec_start)?;
-        let last = self
-            .units
-            .iter()
-            .rev()
-            .find(|u| u.dec_start < dec_end && u.dec_end >= dec_end)
-            .or_else(|| self.units.iter().rev().find(|u| u.dec_start < dec_end))?;
-        (first.raw_start < last.raw_end).then_some((first.raw_start, last.raw_end))
+    fn map_decoded_range(&self, start: usize, end: usize) -> Option<Range<usize>> {
+        let end = end.min(self.decoded.len());
+        (start < end).then(|| self.map_range(start..end, |unit| (&unit.decoded, &unit.raw)))
     }
 
-    fn decode_raw_slice(&self, raw_start: usize, raw_end: usize) -> Option<Vec<u8>> {
-        if raw_start < self.content_start || raw_end > self.content_end || raw_start >= raw_end {
+    fn decode_raw_slice(&self, start: usize, end: usize) -> Option<Vec<u8>> {
+        if start < self.content.start || end > self.content.end || start >= end {
             return None;
         }
-        let first = self.units.iter().find(|u| u.raw_end > raw_start)?;
-        let last = self.units.iter().rev().find(|u| u.raw_start < raw_end)?;
-        if first.dec_start <= last.dec_end && last.dec_end <= self.decoded.len() {
-            Some(self.decoded.as_bytes()[first.dec_start..last.dec_end].to_vec())
-        } else {
-            None
-        }
+        let decoded = self.map_range(start..end, |unit| (&unit.raw, &unit.decoded));
+        Some(self.decoded.as_bytes()[decoded].to_vec())
+    }
+
+    // A match touching any part of an escape or scalar covers all its bytes.
+    fn map_range(
+        &self,
+        range: Range<usize>,
+        direction: impl Fn(&CharUnit) -> (&Range<usize>, &Range<usize>),
+    ) -> Range<usize> {
+        let map_byte = |pos| {
+            let next = self
+                .units
+                .partition_point(|unit| direction(unit).0.end <= pos);
+            let (source, target) = direction(&self.units[next]);
+            if source.contains(&pos) {
+                target.clone()
+            } else {
+                let byte = target.start - (source.start - pos);
+                byte..byte + 1
+            }
+        };
+        map_byte(range.start).start..map_byte(range.end - 1).end
+    }
+}
+
+fn raw_candidate(found: crate::scan::Found, base: usize) -> Candidate {
+    Candidate {
+        start: base + found.start,
+        end: base + found.end,
+        decoded: None,
+        outer_decoded: None,
+        depth: 0,
     }
 }
 
@@ -689,64 +618,28 @@ fn scan_raw_bytes(raw: &[u8], out: &mut Vec<Candidate>) {
         }
     }
     if had_invalid_utf8 {
-        for found in crate::scan::find_bytes(raw) {
-            if found.start < found.end {
-                out.push(Candidate {
-                    start: found.start,
-                    end: found.end,
-                    decoded: None,
-                    outer_decoded: None,
-                    from_json: false,
-                    depth: 0,
-                });
-            }
-        }
+        out.extend(
+            crate::scan::find_bytes(raw)
+                .into_iter()
+                .map(|found| raw_candidate(found, 0)),
+        );
     }
 }
 
 fn scan_utf8_windowed(text: &str, base: usize, out: &mut Vec<Candidate>) {
-    if text.len() <= SCAN_WINDOW_BYTES {
-        for found in crate::scan::find(text) {
-            if found.start < found.end {
-                out.push(Candidate {
-                    start: base + found.start,
-                    end: base + found.end,
-                    decoded: None,
-                    outer_decoded: None,
-                    from_json: false,
-                    depth: 0,
-                });
-            }
-        }
-        return;
-    }
     let step = SCAN_WINDOW_BYTES - SCAN_WINDOW_OVERLAP_BYTES;
     let mut start = 0;
     while start < text.len() {
-        let mut end = text.len().min(start + SCAN_WINDOW_BYTES);
-        while end < text.len() && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        for found in crate::scan::find(&text[start..end]) {
-            if found.start < found.end {
-                out.push(Candidate {
-                    start: base + start + found.start,
-                    end: base + start + found.end,
-                    decoded: None,
-                    outer_decoded: None,
-                    from_json: false,
-                    depth: 0,
-                });
-            }
-        }
+        let end = text.floor_char_boundary(start + SCAN_WINDOW_BYTES);
+        out.extend(
+            crate::scan::find(&text[start..end])
+                .into_iter()
+                .map(|found| raw_candidate(found, base + start)),
+        );
         if end == text.len() {
             break;
         }
-        let mut next = start + step;
-        while next < text.len() && !text.is_char_boundary(next) {
-            next += 1;
-        }
-        start = next;
+        start = text.ceil_char_boundary(start + step);
     }
 }
 
@@ -757,14 +650,14 @@ fn collect_json_literals(raw: &[u8]) -> Vec<JsonLiteral> {
     while i < raw.len() {
         match raw[i] {
             b'"' => {
-                if let Some((mut lit, after_quote)) = parse_json_literal(raw, i) {
+                if let Some(mut lit) = parse_json_literal(raw, i) {
+                    let after_quote = lit.content.end + 1;
                     lit.key_index = pending_key.take();
                     let mut j = after_quote;
                     while j < raw.len() && matches!(raw[j], b' ' | b'\t' | b'\r' | b'\n') {
                         j += 1;
                     }
                     if j < raw.len() && raw[j] == b':' {
-                        lit.followed_by_colon = true;
                         pending_key = Some(literals.len());
                     }
                     literals.push(lit);
@@ -786,214 +679,128 @@ fn collect_json_literals(raw: &[u8]) -> Vec<JsonLiteral> {
     literals
 }
 
-fn parse_json_literal(raw: &[u8], open_quote: usize) -> Option<(JsonLiteral, usize)> {
-    let content_start = open_quote + 1;
-    let mut i = content_start;
+fn parse_json_literal(raw: &[u8], open_quote: usize) -> Option<JsonLiteral> {
+    let mut i = open_quote + 1;
     let mut decoded = String::new();
     let mut units = Vec::new();
-    while i < raw.len() {
-        let b = raw[i];
-        if b == b'"' {
-            return Some((
-                JsonLiteral {
-                    content_start,
-                    content_end: i,
-                    decoded,
-                    units,
-                    followed_by_colon: false,
-                    key_index: None,
-                },
-                i + 1,
-            ));
+    while *raw.get(i)? != b'"' {
+        let (ch, width) = json_char(&raw[i..])?;
+        let start = decoded.len();
+        decoded.push(ch);
+        if width > 1 {
+            units.push(CharUnit {
+                raw: i..i + width,
+                decoded: start..decoded.len(),
+            });
         }
-        if b < 0x20 {
-            return None;
-        }
-        if b == b'\\' {
-            if i + 1 >= raw.len() {
-                return None;
-            }
-            let raw_start = i;
-            let dec_start = decoded.len();
-            match raw[i + 1] {
-                b'"' => {
-                    decoded.push('"');
-                    i += 2;
-                }
-                b'\\' => {
-                    decoded.push('\\');
-                    i += 2;
-                }
-                b'/' => {
-                    decoded.push('/');
-                    i += 2;
-                }
-                b'b' => {
-                    decoded.push('\u{0008}');
-                    i += 2;
-                }
-                b'f' => {
-                    decoded.push('\u{000C}');
-                    i += 2;
-                }
-                b'n' => {
-                    decoded.push('\n');
-                    i += 2;
-                }
-                b'r' => {
-                    decoded.push('\r');
-                    i += 2;
-                }
-                b't' => {
-                    decoded.push('\t');
-                    i += 2;
-                }
+        i += width;
+    }
+    // Anchor the final run of ASCII even when the string had no escapes.
+    units.push(CharUnit {
+        raw: i..i,
+        decoded: decoded.len()..decoded.len(),
+    });
+    Some(JsonLiteral {
+        content: open_quote + 1..i,
+        decoded,
+        units,
+        key_index: None,
+    })
+}
+
+fn json_char(input: &[u8]) -> Option<(char, usize)> {
+    match input[0] {
+        0..=0x1f => None,
+        b'\\' => {
+            let ch = match *input.get(1)? {
+                b @ (b'"' | b'\\' | b'/') => char::from(b),
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
                 b'u' => {
-                    let u1 = parse_hex4(raw.get(i + 2..i + 6)?)?;
-                    if (0xD800..=0xDBFF).contains(&u1) {
-                        if raw.get(i + 6..i + 8) == Some(b"\\u")
-                            && let Some(u2) = raw.get(i + 8..i + 12).and_then(parse_hex4)
-                            && (0xDC00..=0xDFFF).contains(&u2)
-                        {
-                            let cp =
-                                0x10000 + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
-                            let ch = char::from_u32(cp)?;
-                            decoded.push(ch);
-                            i += 12;
-                        } else {
-                            return None;
-                        }
-                    } else {
-                        let ch = char::from_u32(u1 as u32)?;
-                        decoded.push(ch);
-                        i += 6;
+                    let first = parse_hex4(input.get(2..6)?)?;
+                    if let Some(ch) = char::from_u32(u32::from(first)) {
+                        return Some((ch, 6));
                     }
+                    if input.get(6..8)? != b"\\u" {
+                        return None;
+                    }
+                    let second = parse_hex4(input.get(8..12)?)?;
+                    let ch = char::decode_utf16([first, second]).next()?.ok()?;
+                    return Some((ch, 12));
                 }
                 _ => return None,
-            }
-            units.push(CharUnit {
-                dec_start,
-                dec_end: decoded.len(),
-                raw_start,
-                raw_end: i,
-            });
-            continue;
+            };
+            Some((ch, 2))
         }
-        let rest = &raw[i..];
-        let ch = match std::str::from_utf8(rest) {
-            Ok(s) => s.chars().next()?,
-            Err(err) if err.valid_up_to() > 0 => std::str::from_utf8(&rest[..err.valid_up_to()])
-                .ok()?
-                .chars()
-                .next()?,
-            Err(_) => return None,
-        };
-        let char_len = ch.len_utf8();
-        let dec_start = decoded.len();
-        decoded.push(ch);
-        units.push(CharUnit {
-            dec_start,
-            dec_end: decoded.len(),
-            raw_start: i,
-            raw_end: i + char_len,
-        });
-        i += char_len;
+        b if b.is_ascii() => Some((char::from(b), 1)),
+        _ => {
+            // Bytes following this scalar may belong to a non-UTF-8 stream.
+            let prefix = &input[..input.len().min(4)];
+            let ch = prefix.utf8_chunks().next()?.valid().chars().next()?;
+            Some((ch, ch.len_utf8()))
+        }
     }
-    None
 }
 
 fn parse_hex4(bytes: &[u8]) -> Option<u16> {
-    if bytes.len() != 4 {
-        return None;
-    }
-    let mut val = 0u16;
-    for &b in bytes {
-        let digit = match b {
-            b'0'..=b'9' => (b - b'0') as u16,
-            b'a'..=b'f' => (b - b'a' + 10) as u16,
-            b'A'..=b'F' => (b - b'A' + 10) as u16,
-            _ => return None,
-        };
-        val = (val << 4) | digit;
-    }
-    Some(val)
+    hex::decode_any_case(std::str::from_utf8(bytes).ok()?).map(u16::from_be_bytes)
 }
 
-fn scan_json_literals(
-    _raw: &[u8],
-    literals: &[JsonLiteral],
-    depth: usize,
-    out: &mut Vec<Candidate>,
-) {
+fn scan_json_literals(literals: &[JsonLiteral], depth: usize, out: &mut Vec<Candidate>) {
     for lit in literals {
         if lit.decoded.is_empty() {
             continue;
         }
-        for found in crate::scan::find(&lit.decoded) {
-            if let Some((raw_start, raw_end)) = lit.map_decoded_range(found.start, found.end) {
+        let mut record = |start, end| {
+            if let Some(raw) = lit.map_decoded_range(start, end) {
                 out.push(Candidate {
-                    start: raw_start,
-                    end: raw_end,
-                    decoded: Some(lit.decoded.as_bytes()[found.start..found.end].to_vec()),
+                    start: raw.start,
+                    end: raw.end,
+                    decoded: Some(lit.decoded.as_bytes()[start..end].to_vec()),
                     outer_decoded: None,
-                    from_json: true,
                     depth: depth + 1,
                 });
             }
+        };
+        for found in crate::scan::find(&lit.decoded) {
+            record(found.start, found.end);
         }
-        if let Some(key_idx) = lit.key_index {
-            let key = &literals[key_idx].decoded;
-            if !key.is_empty() && !key.contains(['\n', '\r', '=', ':', '"']) {
-                let prefix = format!("{key}=\"");
-                let synth = format!("{prefix}{}\"", lit.decoded);
-                let val_start = prefix.len();
-                let val_end = val_start + lit.decoded.len();
-                for found in crate::scan::find(&synth) {
-                    if found.start >= val_start && found.end <= val_end {
-                        let ds = found.start - val_start;
-                        let de = found.end - val_start;
-                        if let Some((raw_start, raw_end)) = lit.map_decoded_range(ds, de) {
-                            out.push(Candidate {
-                                start: raw_start,
-                                end: raw_end,
-                                decoded: Some(lit.decoded.as_bytes()[ds..de].to_vec()),
-                                outer_decoded: None,
-                                from_json: true,
-                                depth: depth + 1,
-                            });
-                        }
-                    }
+        // Some patterns only match in an assignment. Keep the value's
+        // bytes and discard any match extending into the synthetic key.
+        if let Some(key) = lit.key_index.map(|idx| &literals[idx].decoded)
+            && !key.is_empty()
+            && !key.contains(['\n', '\r', '=', ':', '"'])
+        {
+            let prefix = format!("{key}=\"");
+            let assignment = format!("{prefix}{}\"", lit.decoded);
+            let start = prefix.len();
+            let end = start + lit.decoded.len();
+            for found in crate::scan::find(&assignment) {
+                if found.start >= start && found.end <= end {
+                    record(found.start - start, found.end - start);
                 }
             }
         }
-        if depth < MAX_JSON_NESTING && lit.decoded.contains('"') {
-            let nested_lits = collect_json_literals(lit.decoded.as_bytes());
-            if !nested_lits.is_empty() {
-                let mut nested_candidates = Vec::new();
-                scan_json_literals(
-                    lit.decoded.as_bytes(),
-                    &nested_lits,
-                    depth + 1,
-                    &mut nested_candidates,
-                );
-                for inner in nested_candidates {
-                    if let Some((raw_start, raw_end)) =
-                        lit.map_decoded_range(inner.start, inner.end)
-                    {
-                        let outer_slice = lit.decoded.as_bytes()[inner.start..inner.end].to_vec();
-                        let outer_decoded = (depth == 0
-                            && inner.decoded.as_deref() != Some(outer_slice.as_slice()))
-                        .then_some(outer_slice);
-                        out.push(Candidate {
-                            start: raw_start,
-                            end: raw_end,
-                            decoded: inner.decoded,
-                            outer_decoded,
-                            from_json: true,
-                            depth: inner.depth,
-                        });
-                    }
-                }
+        if depth >= MAX_JSON_NESTING || !lit.decoded.contains('"') {
+            continue;
+        }
+        let nested = collect_json_literals(lit.decoded.as_bytes());
+        let mut inner = Vec::new();
+        scan_json_literals(&nested, depth + 1, &mut inner);
+        for candidate in inner {
+            if let Some(raw) = lit.map_decoded_range(candidate.start, candidate.end) {
+                let outer = &lit.decoded.as_bytes()[candidate.start..candidate.end];
+                let outer_decoded = (depth == 0 && candidate.decoded.as_deref() != Some(outer))
+                    .then(|| outer.to_vec());
+                out.push(Candidate {
+                    start: raw.start,
+                    end: raw.end,
+                    outer_decoded,
+                    ..candidate
+                });
             }
         }
     }
@@ -1010,7 +817,6 @@ fn merge_candidates(
             .cmp(&b.start)
             .then_with(|| b.end.cmp(&a.end))
             .then_with(|| b.depth.cmp(&a.depth))
-            .then_with(|| b.from_json.cmp(&a.from_json))
     });
     let mut merged: Vec<Candidate> = Vec::new();
     for cand in candidates {
@@ -1021,7 +827,6 @@ fn merge_candidates(
                 last.end = cand.end;
                 last.decoded = None;
                 last.outer_decoded = None;
-                last.from_json |= cand.from_json;
             } else if cand.start == last.start && cand.end == last.end {
                 if last.decoded.is_none() {
                     last.decoded = cand.decoded;
@@ -1029,7 +834,6 @@ fn merge_candidates(
                 if last.outer_decoded.is_none() {
                     last.outer_decoded = cand.outer_decoded;
                 }
-                last.from_json |= cand.from_json;
             }
             continue;
         }
@@ -1204,7 +1008,6 @@ mod tests {
             end,
             decoded: None,
             outer_decoded: None,
-            from_json: false,
             depth: 0,
         };
         let spans = merge_candidates(b"0123456789", &[], vec![candidate(1, 5), candidate(3, 9)]);
