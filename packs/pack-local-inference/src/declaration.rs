@@ -108,7 +108,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         at_machine(keys::IDLE_STOP, Value::Bool(defaults.idle_stop)),
         at_machine(keys::WARM, warm),
         KeyDecl::new(keys::UPDATE, Value::Name(Name::new("follow_season")), Value::Name(Name::new("follow_season")), CompareRule::NotComparable),
-        // A missing setting permits personal use. The strictest value still asks for consent.
+        // With no setting, personal use is allowed. The strictest value still requires approval.
         KeyDecl::new(
             keys::LICENCES_NONCOMMERCIAL,
             Value::Bool(defaults.licences_noncommercial),
