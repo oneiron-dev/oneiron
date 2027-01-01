@@ -659,6 +659,58 @@ mod proposal_tests {
     }
 
     #[test]
+    fn unsure_contributors_follow_class_sureness_and_preserve_the_erase_window() {
+        let classes = act_classes();
+        let agent = caller(PersonKind::Agent, false);
+        let power = yes();
+        let never = ModeInForce { start: Start::NoDefault, ..mode_in(Mode::NeverAsk) };
+        let guards = Guards::default();
+        let guest = ContributorSubject {
+            person: person("guest"),
+            kind: ContributorKind::TurnAuthor,
+            mode: Mode::AskWhenUnsure,
+            rate_exceeded: false,
+            spend_exceeded: false,
+        };
+        let sure = Some(Sureness::Sure);
+        for (class, model, asks) in [
+            (classes::WIDEN_OTHERS_GRANT, sure, true),
+            (classes::REVERSIBLE_WORK, sure, true),
+            (classes::OUTBOUND_SEND, sure, false),
+            (classes::ERASE, None, true),
+        ] {
+            let erase = class == classes::ERASE;
+            let undo = if erase { Undo::OneWay } else { Undo::Undoable };
+            let act = Act { class, undo, ..work() };
+            let mut request = input(&act, &agent, &power, &never, &classes);
+            request.model = model;
+            if erase {
+                request.live_owners = 2;
+                request.veto_window_ms = 5_000;
+                let base = decide_with_guards(&request, &guards);
+                assert!(matches!(base, Decision::Ask(p) if p.mode == Mode::NeverAsk && p.proof.answer.is_none()));
+            }
+            let (decision, evidence) = decide_with_contributors(
+                &request, &guards, ContributorBasis::Contributors, false, std::slice::from_ref(&guest),
+            );
+            assert_eq!(evidence.triggered_by_ask, asks, "{}", act.class);
+            if !asks {
+                assert!(matches!(decision, Decision::Go(_)));
+                continue;
+            }
+            assert_eq!(evidence.triggering_contributors, [guest.person]);
+            let Decision::Ask(plan) = decision else { panic!("{} must ask", act.class) };
+            assert_eq!(plan.mode, Mode::AskWhenUnsure);
+            if erase {
+                assert_eq!(plan.to, AskTo::Ladder);
+                assert!(plan.proof.answer.is_some());
+                assert_eq!(plan.proof.window_ms, Some(5_000));
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+        }
+    }
+
+    #[test]
     fn p10_contributors_human_owner_direct_act_not_held_while_agent_still_asks() {
         use ContributorBasis::{ActingOnly, Contributors};
         use PersonKind::{Agent, Human};
