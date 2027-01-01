@@ -41,6 +41,9 @@ impl Desk {
         let session = self
             .home
             .session(&self.seat, &self.room, name, "mend the gate");
+        #[cfg(target_os = "macos")]
+        crate::mac_session::start(&session, under);
+        #[cfg(not(target_os = "macos"))]
         match under {
             Some(harness) => session.start_under(harness),
             None => session.start(),
@@ -98,6 +101,8 @@ fn lasting() -> Child {
 fn a_harness_that_ends_with_its_start_leaves_its_turn_open_through_the_grace() {
     let desk = Desk::new();
     desk.start("work", Some(&harness("")));
+    #[cfg(target_os = "macos")]
+    crate::mac_session::gone(&desk.seat, "work", false);
     let mark = fs::read_to_string(desk.mark("work")).unwrap();
     assert!(!mark.contains("harness-source "), "{mark}");
     // The quick start of the same key in the same room, 3 s later as on 29 Dec: the turn stays open.
@@ -114,9 +119,16 @@ fn a_named_harness_keeps_its_turn_open_while_it_lives_and_not_a_moment_longer() 
     let desk = Desk::new();
     let mut box_script = lasting();
     let named = format!("ONEIRON_HARNESS_PID={}", box_script.id());
+    #[cfg(target_os = "macos")]
+    let named = format!("ONEIRON_HARNESS_MACHINE=remote {named}");
     desk.start("work", Some(&harness(&named)));
+    #[cfg(target_os = "macos")]
+    crate::mac_session::kept(&desk.seat, "work");
     let mark = fs::read_to_string(desk.mark("work")).unwrap();
+    #[cfg(not(target_os = "macos"))]
     let line = format!("harness {}/", box_script.id());
+    #[cfg(target_os = "macos")]
+    let line = "harness far remote".to_owned();
     assert!(
         mark.contains(&line) && mark.contains("harness-source explicit"),
         "{mark}"
@@ -129,6 +141,8 @@ fn a_named_harness_keeps_its_turn_open_while_it_lives_and_not_a_moment_longer() 
     // Gone: the next start closes it, in the grace or not.
     box_script.kill().unwrap();
     box_script.wait().unwrap();
+    #[cfg(target_os = "macos")]
+    crate::mac_session::expired(&desk.seat, "work");
     desk.start("talk-once-more", None);
     assert!(desk.ended_without_an_end("work"), "{}", desk.turn("work"));
 }
@@ -137,6 +151,8 @@ fn a_named_harness_keeps_its_turn_open_while_it_lives_and_not_a_moment_longer() 
 fn a_room_start_never_closes_a_work_turn_and_the_next_work_start_does() {
     let desk = Desk::new();
     desk.start("work", Some(&harness("ONEIRON_MARK_SCOPE=work")));
+    #[cfg(target_os = "macos")]
+    crate::mac_session::gone(&desk.seat, "work", false);
     let mark = fs::read_to_string(desk.mark("work")).unwrap();
     assert!(mark.lines().any(|l| l == "scope work"), "{mark}");
     // Its harness is gone and the grace is over: a start of the default scope leaves it all the same.
@@ -154,6 +170,8 @@ fn a_room_start_never_closes_a_work_turn_and_the_next_work_start_does() {
     );
     talk.kill().unwrap();
     talk.wait().unwrap();
+    #[cfg(target_os = "macos")]
+    crate::mac_session::gone(&desk.seat, "talk-held", true);
     desk.start("work-last", Some(&harness("ONEIRON_MARK_SCOPE=work")));
     assert!(desk.is_open("talk-held"));
 }

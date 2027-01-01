@@ -690,6 +690,8 @@ sys.exit(ran.returncode)
             "prompt": prompt,
         });
         let mut cmd = Command::new(ONEIRON);
+        #[cfg(target_os = "macos")]
+        crate::mac_session::identify(&mut cmd, self.home_dir.path());
         cmd.args(["--as"])
             .arg(&self.seat.folder)
             .args([
@@ -3150,6 +3152,16 @@ fn every_kind_of_mark_has_a_way_out() {
             .join(OPEN_TURNS)
             .join(hex::encode(b"sweep-seed-machine")),
     );
+    #[cfg(not(target_os = "macos"))]
+    let (present, at_live) = (live_runs.as_str(), || aged);
+    // A remote keeper cannot be live seven days after its last beat.
+    #[cfg(target_os = "macos")]
+    let remote = format!(
+        "{machine_line}\nharness far sshd\n{}",
+        crate::mac_session::KEEPER
+    );
+    #[cfg(target_os = "macos")]
+    let (present, at_live) = (remote.as_str(), now_nanos);
     let dead_runs = format!("{machine_line}\nharness 999999999/1");
     let far_runs = format!("{machine_line}\nharness far 10.0.0.7 5");
 
@@ -3381,11 +3393,11 @@ fn every_kind_of_mark_has_a_way_out() {
             s_live,
             &json!({
                 "session": s_live,
-                "at": aged,
+                "at": at_live(),
                 "log": missing,
                 "named": true,
                 "place": far.place.to_string(),
-                "runs": live_runs,
+                "runs": present,
                 "owed": true,
             }),
         );
@@ -3394,7 +3406,10 @@ fn every_kind_of_mark_has_a_way_out() {
             far.vault_mark(s_live).is_some(),
             "state 10c: live absent stays while harness lives"
         );
-        edit_vault_mark(&far, s_live, |m| m["runs"] = json!(dead_runs));
+        edit_vault_mark(&far, s_live, |m| {
+            m["runs"] = json!(dead_runs);
+            m["at"] = json!(aged);
+        });
         let _ = far.start_without_kit("sweep-10c-gone-probe", "gone absent let go");
         assert!(
             far.vault_mark(s_live).is_none(),
@@ -3544,21 +3559,25 @@ fn every_kind_of_mark_has_a_way_out() {
             s_live,
             &json!({
                 "session": s_live,
-                "at": aged,
+                "at": at_live(),
                 "log": live_log,
                 "named": true,
                 "place": far.place.to_string(),
-                "runs": live_runs,
+                "runs": present,
                 "owed": true,
             }),
         );
         let ran = far.start_without_kit("sweep-15b-seed", "land live local");
         assert!(ran.err.is_empty(), "{ran:?}");
-        assert!(
-            far.vault_mark(s_live).is_some(),
+        assert_eq!(
+            far.vault_mark(s_live).unwrap()["owed"],
+            false,
             "state 15b: settled local mark with live harness stays"
         );
-        edit_vault_mark(&far, s_live, |m| m["runs"] = json!(dead_runs));
+        edit_vault_mark(&far, s_live, |m| {
+            m["runs"] = json!(dead_runs);
+            m["at"] = json!(aged);
+        });
         let _ = far.start_without_kit("sweep-15b-gone", "clean dead local");
         assert!(
             far.vault_mark(s_live).is_none(),

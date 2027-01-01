@@ -69,8 +69,17 @@ fn the_door_start_ended_by_the_servers_end_carries_the_host_mark_and_its_words()
 #[test]
 fn a_start_that_closes_a_gone_sessions_turn_carries_the_host_mark_and_its_words() {
     let desk = Desk::new();
-    desk.session("gone").start_and_die();
-    desk.session("next").start();
+    #[cfg(not(target_os = "macos"))]
+    {
+        desk.session("gone").start_and_die();
+        desk.session("next").start();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_session::start(&desk.session("gone"), Some("ONEIRON_HARNESS_PID=$$ \"$@\""));
+        crate::mac_session::gone(&desk.seat, "gone", true);
+        crate::mac_session::start(&desk.session("next"), None);
+    }
     let closed = desk.turn(0);
     shows!(closed, {"end": "Complete", "row": {"mark": "HostEnded"}});
     for said in [

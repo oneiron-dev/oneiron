@@ -398,5 +398,7 @@ fn with_nothing_carried_and_no_focus_a_start_prints_as_before_byte_for_byte() {
              seat start: unknown / unknown\nasked: heron rope"
         );
         assert_eq!(desk.opening(), opened);
+        #[cfg(target_os = "macos")]
+        crate::mac_session::kept(&desk.seat, session);
     }
 }

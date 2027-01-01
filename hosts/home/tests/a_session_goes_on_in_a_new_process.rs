@@ -146,6 +146,8 @@ impl Desk {
             hook.get_envs()
                 .filter_map(|(name, value)| Some((name, value?))),
         );
+        #[cfg(target_os = "macos")]
+        crate::mac_session::identify(&mut process, self.home.machine.folder());
         process.env("PLACE", at.place.to_string());
         process.env(ROOM_VAR, text(&at.id));
         process
@@ -283,7 +285,15 @@ fn a_resumed_process_with_no_start_hook_is_continued_by_the_doors_own_start_when
         };
         let first = runs(desk.process(&desk.main, "s", &[]), "mend the gate");
         let turn = desk.open("s");
+        #[cfg(target_os = "macos")]
+        {
+            crate::mac_session::expired(&desk.seat, "s");
+        }
         let second = runs(desk.resumed("s"), "go on");
+        #[cfg(target_os = "macos")]
+        {
+            crate::mac_session::expired(&desk.seat, "s");
+        }
         let third = runs(desk.resumed("s"), "and paint it");
         desk.ends_as_one(&turn, vec![first, second, third]);
     }
@@ -337,10 +347,14 @@ fn a_server_told_a_session_it_may_not_go_on_with_gives_its_own_start_and_says_wh
     let mut lines = BufReader::new(lives.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.unwrap().contains("jsonrpc")));
     let turn = desk.open("lives");
+    #[cfg(target_os = "macos")]
+    crate::mac_session::kept(&desk.seat, "lives");
     told(&desk, "lives", None, "is gone");
     // It ends, and the same words are taken.
     drop(calls);
     lives.wait().unwrap();
+    #[cfg(target_os = "macos")]
+    crate::mac_session::expired(&desk.seat, "lives");
     let (_, start) = desk.runs(&mut desk.resumed("lives"), "go on");
     assert_eq!((start, desk.open("lives")), (None, turn));
 
@@ -351,6 +365,8 @@ fn a_server_told_a_session_it_may_not_go_on_with_gives_its_own_start_and_says_wh
     desk.seat = peer;
     fs::create_dir_all(desk.mark("lives").parent().unwrap()).unwrap();
     fs::copy(mark, desk.mark("lives")).unwrap();
+    #[cfg(target_os = "macos")]
+    crate::mac_session::expired(&desk.seat, "lives");
     told(&desk, "lives", None, "not this person's");
 }
 
@@ -555,6 +571,8 @@ fn a_start_names_the_session_of_another_open_turn_and_its_died_end_closes_that_t
     for told in [&beside, &desk.main] {
         let note = desk.works(&beside, "lost", &[], "mend the lock");
         let left = desk.open("lost");
+        #[cfg(target_os = "macos")]
+        crate::mac_session::kept(&desk.seat, "lost");
         let shown = desk.start(&desk.main, "new", &[], &json!({"prompt": "what is open?"}));
         assert_eq!(
             elsewhere(&shown),
@@ -588,6 +606,8 @@ fn a_forks_open_turn_is_closed_by_none_of_these_starts_and_ends() {
     let beside = desk.beside();
     desk.start(&beside, "fork", &[], &json!({"prompt": "trim the lamp"}));
     let fork = desk.open("fork");
+    #[cfg(target_os = "macos")]
+    crate::mac_session::kept(&desk.seat, "fork");
     let opened = desk.turn(&beside, &fork).words;
     let stands = |after: &str| {
         let turn = desk.turn(&beside, &fork);
@@ -611,6 +631,8 @@ fn a_forks_open_turn_is_closed_by_none_of_these_starts_and_ends() {
     // A session that died in the fork's own room.
     desk.works(&beside, "lost", &[], "mend the lock");
     let lost = desk.open("lost");
+    #[cfg(target_os = "macos")]
+    crate::mac_session::kept(&desk.seat, "lost");
     let shown = desk.start(&desk.main, "new", &[], &json!({"prompt": "what is open?"}));
     stands("the start that names both");
     let named = [("fork", "trim the lamp"), ("lost", "mend the lock")];
