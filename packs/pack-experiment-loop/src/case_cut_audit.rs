@@ -241,31 +241,22 @@ mod tests {
     #[test]
     fn bounded_audit_retains_prefix_and_exact_total_without_materializing_all() {
         let shared = "alpha beta gamma delta epsilon zeta eta theta";
-        let sample = |base: u32, count: u32, stride: u32| {
-            (0..count)
-                .map(|n| {
-                    let text = if n % stride == 0 {
-                        format!("unique text {base} number {n}")
-                    } else {
-                        shared.to_owned()
-                    };
-                    (base + n, vec![text])
-                })
-                .collect::<Vec<_>>()
-        };
-        let (members, compared) = (sample(0, 20, 3), sample(100, 25, 4));
-        let (pairs, flags) =
-            near_copies(&members, &compared, SHINGLE_SIZE, THRESHOLD_PER_MILLE, fnv).unwrap();
-        assert_eq!((pairs, flags.len()), (20 * 25, 13 * 18));
-        for limit in [0, 7, flags.len(), flags.len() + 50] {
-            let (n, kept, total) =
-                near_copies_bounded(&members, &compared, SHINGLE_SIZE, THRESHOLD_PER_MILLE, limit, fnv)
-                    .unwrap();
-            assert_eq!((n, total), (pairs, flags.len() as u64));
-            assert_eq!(kept, flags[..flags.len().min(limit)]);
-            assert!(kept.capacity() <= limit);
-        }
         let many: Vec<_> = (0..100u32).map(|n| (n, vec![shared.to_owned()])).collect();
+        let mut mixed = many[..4].to_vec();
+        mixed[1].1 = vec!["a completely different case with enough words".into()];
+        let (pairs, kept, total) = near_copies_bounded(
+            &mixed,
+            &many[..3],
+            SHINGLE_SIZE,
+            THRESHOLD_PER_MILLE,
+            4,
+            fnv,
+        )
+        .unwrap();
+        assert_eq!((pairs, total), (12, 9));
+        let prefix: Vec<_> = kept.iter().map(|f| (f.member_case, f.other_case)).collect();
+        assert_eq!(prefix, [(0, 0), (0, 1), (0, 2), (2, 0)]);
+
         for threshold in [THRESHOLD_PER_MILLE, 0] {
             for limit in [0, 16] {
                 let (pairs, kept, total) =
@@ -316,6 +307,13 @@ mod tests {
             }
             let new: Vec<(usize, usize)> = flags.iter().map(|f| (f.member_case, f.other_case)).collect();
             prop_assert_eq!(new, old);
+            for limit in [0, flags.len() / 2, flags.len(), flags.len() + 1] {
+                let (pairs, kept, total) =
+                    near_copies_bounded(&members, &compared, 5, 800, limit, fnv).unwrap();
+                prop_assert_eq!((pairs, total), (comparisons, flags.len() as u64));
+                prop_assert_eq!(kept.as_slice(), &flags[..limit.min(flags.len())]);
+                prop_assert!(kept.capacity() <= limit);
+            }
         }
     }
 }
