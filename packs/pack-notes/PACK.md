@@ -20,3 +20,12 @@ sealed or an archived note is not edited. Find with `notes.find`, whose every hi
 words you asked for, and with `notes.list`, which leaves out the notes the Engine keeps of its own starts unless you
 ask for their tag (`start-map` or `start-mark-ended`). Read one note with `notes.brief.view`, which shows each citation
 as it stands now for you. A note's text is one document of the core.
+
+Work on one passage together with `notes.edit_request` and `notes.suggest`. A request asks one live agent about the
+passage, either for the change itself (`Direct`: both sides hold `notes.edit`) or for a suggestion (`Suggest`); the
+agent answers with `notes.edit_request.apply`, `notes.suggest` or, in words alone, `notes.edit_request.answer`. Who
+edits the note makes a suggested change with `notes.suggestion.accept` or lets it go with `notes.suggestion.reject`;
+its writer takes it back with `notes.suggestion.withdraw`. A passage is named by its characters: it is found again
+after any edit beside it, and once its own words changed the change is refused (`notes.suggestion_stale`) and nothing
+is written. An archive, a seal and an approval close every open request. `notes.head.read` tells a page where a note,
+its requests and its suggestions stand, with no word of them.

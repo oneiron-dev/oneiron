@@ -272,3 +272,24 @@ entry `"notes.note": notes`).
 One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
 
 - **secret leaves**: A writer-only locked note is given by a read by name only to its writer. Guard: `tests/notes/main.rs::gate::a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_section_answers_the_newest_lines_whole_and_after_its_seal_notes_review_next_gives_the_keep_line_and_the_unmarked_line_and_not_the_scratch_line`. Break: in `src/body/note.rs`, `note_read_by`, `if note.row.stamp.who != reader && self.try_writer_only(&note)? {` becomes `if false && note.row.stamp.who != reader && self.try_writer_only(&note)? {`.
+
+## Requests and suggestions on a passage (version 0.21.0)
+
+- The words of a request (`notes.edit_request`) and of a suggestion (`notes.suggestion`) stand in one row each, under the
+  note's id. The index rows, the delivery, the token and the witness hold ids, states and moments. All seven kinds are
+  written from the note, are in its `erased_with`, and go in the erase's commit.
+- `notes.edit_delivery` is keyed `<agent><delivery>` and lands in the request's own commit. A pack that wakes agents hears
+  the kind; this pack wakes nobody.
+- `notes.witness` is written with the birth of a note. A note written before this version has none until it is written
+  again as a pad is, so a pack that asks for it must take "no witness" as "not known", never as "erased".
+- `notes.collab_token` is written by every change of a request or a suggestion. An archive, a seal and an approval move its
+  `archived_gen`, and an open request asked under an earlier one is closed: also one that who archived the note is not given.
+- The words a request or a suggestion was made about (`before`) are a copy. The row is written from the note and from every
+  edit the passage came from, so who is not given one of those edits is not given the row, and an erase of one of them
+  takes the row: its id then answers as no note's. The words a note was born with have no edit of their own and go with
+  the note.
+- A request can be handed to an agent who holds the powers and is not given one edit of the text: the pack cannot ask what
+  another person is shown of a document. The delivery holds ids alone, and the agent's read of it answers as for no note.
+- A place outlives every edit beside it by the identity of its characters. Typing the same words again makes new
+  characters, so a suggestion on the old ones is stale. A caret (`len` 0) holds only while its two neighbours stand side by
+  side.

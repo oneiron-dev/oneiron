@@ -7,7 +7,7 @@ use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Place;
 use pack_notes::declaration;
 
-const PIN: &str = "0.20.0 f503935b950417bf57fcab6a75c20928d264616aa143ee02f93b934ff129204d";
+const PIN: &str = "0.21.0 d7b3bc064daa496da2cb2e973fef634d3ac4ef48497e0516b03b15fcdab33e45";
 
 fn seen(notes: &mut Notes, who: Who, words: &str) -> Vec<Id> {
     let mut ids = notes.listed(who);

@@ -17,6 +17,7 @@ mod declaration;
 pub mod forms;
 
 pub mod brief_citation;
+pub mod collab_anchor;
 pub mod diary_read_reason;
 pub mod dreamer_note_text;
 pub mod find_excerpt;
@@ -86,6 +87,35 @@ pub mod kinds {
     /// A note archived by its kind's time: `<the note's id>/aged`: when, and when its deletion was proposed to the
     /// Owner. Ids and moments only. It goes with its note.
     pub const AGED: Name = Name::new("notes.aged");
+    /// A request to an agent about a passage of a note: `<the note's id>/request/<the request's id>`. The one row
+    /// that holds its words. It goes with its note.
+    pub const EDIT_REQUEST: Name = Name::new("notes.edit_request");
+    /// The note of a request, by the request's id. It names the note and nothing else, and goes with it.
+    pub const EDIT_REQUEST_INDEX: Name = Name::new("notes.edit_request_index");
+    /// A suggested change of a note: `<the note's id>/suggestion/<the suggestion's id>`. The one row that holds its
+    /// words. It goes with its note.
+    pub const SUGGESTION: Name = Name::new("notes.suggestion");
+    /// The note of a suggestion, by the suggestion's id. It names the note and nothing else, and goes with it.
+    pub const SUGGESTION_INDEX: Name = Name::new("notes.suggestion_index");
+    /// A request on its way to its agent: `<the agent's id><the delivery's id>`, ids alone. Written in the request's
+    /// own commit, it is the wake another pack hears. It goes with the note.
+    pub const EDIT_DELIVERY: Name = Name::new("notes.edit_delivery");
+    /// What moved last among a note's requests and suggestions: `<the note's id>/collab_token`. Every change of one
+    /// writes it, so two changes that did not see each other never both land. It goes with its note.
+    pub const COLLAB_TOKEN: Name = Name::new("notes.collab_token");
+    /// A row that stands while its note does: `<the note's id>/witness`. A pack that hears this kind can ask whether
+    /// it was erased, which no pack can ask of a row of Memory's own. It goes with its note.
+    pub const WITNESS: Name = Name::new("notes.witness");
+    /// The plain rows written from a note that go with it and are no link to it.
+    pub const COLLAB: [Name; 7] = [
+        EDIT_REQUEST,
+        EDIT_REQUEST_INDEX,
+        SUGGESTION,
+        SUGGESTION_INDEX,
+        EDIT_DELIVERY,
+        COLLAB_TOKEN,
+        WITNESS,
+    ];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -138,6 +168,26 @@ pub mod verbs {
     pub const ARTIFACT_CARRY: Name = Name::new("notes.artifact.carry");
     pub const ARTIFACT_FILE: Name = Name::new("notes.artifact.file");
     pub const ARTIFACT_PIN: Name = Name::new("notes.artifact.pin");
+    /// Asks a live agent to change, or to suggest a change of, a passage of a note.
+    pub const EDIT_REQUEST: Name = Name::new("notes.edit_request");
+    pub const EDIT_REQUEST_READ: Name = Name::new("notes.edit_request.read");
+    pub const EDIT_REQUEST_LIST: Name = Name::new("notes.edit_request.list");
+    /// The asked agent's words where it changes nothing.
+    pub const EDIT_REQUEST_ANSWER: Name = Name::new("notes.edit_request.answer");
+    /// The asked agent makes the change a `Direct` request asks for, under the power `notes.edit`.
+    pub const EDIT_REQUEST_APPLY: Name = Name::new("notes.edit_request.apply");
+    pub const SUGGEST: Name = Name::new("notes.suggest");
+    pub const SUGGESTION_LIST: Name = Name::new("notes.suggestion.list");
+    /// Makes the suggested change, under the power `notes.edit`.
+    pub const SUGGESTION_ACCEPT: Name = Name::new("notes.suggestion.accept");
+    /// Lets a suggestion go, under the power `notes.edit`.
+    pub const SUGGESTION_REJECT: Name = Name::new("notes.suggestion.reject");
+    /// The suggester takes it back, under the power `notes.suggest`.
+    pub const SUGGESTION_WITHDRAW: Name = Name::new("notes.suggestion.withdraw");
+    /// Where a note stands now, with no word of it: for a page that watches it.
+    pub const HEAD_READ: Name = Name::new("notes.head.read");
+    /// The facts a message shows of a note it carries, with no word of its text.
+    pub const ATTACHMENT_VIEW: Name = Name::new("notes.attachment.view");
 }
 
 /// Its jobs; each is also a write verb of its name.
@@ -256,7 +306,19 @@ pub mod words {
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
-    pub const ALL: [Name; 14] = [
+    /// The words the suggestion or the request is about changed since: nothing was written.
+    pub const SUGGESTION_STALE: Name = Name::new("notes.suggestion_stale");
+    /// The suggestion was accepted, rejected or replaced before.
+    pub const SUGGESTION_SETTLED: Name = Name::new("notes.suggestion_settled");
+    /// The request was answered, applied or closed before.
+    pub const REQUEST_SETTLED: Name = Name::new("notes.request_settled");
+    /// The same `once_for` named another request before.
+    pub const CONFLICT: Name = Name::new("notes.conflict");
+    /// The caller, or the agent asked, may not do this on this note.
+    pub const NOT_ALLOWED: Name = Name::new("notes.not_allowed");
+    /// The version or the passage named is none of the note's text as it stands.
+    pub const ANCHOR_INVALID: Name = Name::new("notes.anchor_invalid");
+    pub const ALL: [Name; 20] = [
         KIND_UNKNOWN,
         TOO_SHORT,
         SEALED,
@@ -271,5 +333,11 @@ pub mod words {
         RELAY_DENIED,
         RELAY_BAD_SOURCE,
         RELAY_SOURCE_CONFLICT,
+        SUGGESTION_STALE,
+        SUGGESTION_SETTLED,
+        REQUEST_SETTLED,
+        CONFLICT,
+        NOT_ALLOWED,
+        ANCHOR_INVALID,
     ];
 }
