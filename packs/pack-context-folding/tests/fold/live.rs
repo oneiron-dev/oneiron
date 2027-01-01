@@ -1,8 +1,8 @@
 //! Live fold verbs through the Gate. The step fixture uses the published closed half and
 //! the same ReadersOfSources rule as the loop; only the sandbox itself is absent.
 
-use crate::set_up::{home, log, run, turn_at, vault};
-use crate::writer::{Replies, vault_with_a_writer_that_asks};
+use crate::set_up::{compact, home, log, open, run, turn_at, vault, window};
+use crate::writer::{CLOUD, LOCAL, writers};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, powers};
@@ -20,20 +20,6 @@ use pack_context_folding::{body, declaration, keys, kinds, loop_step::STEP, verb
 use proofs_host::models::encode;
 use proofs_host::running_pack::{Runs, START};
 use proofs_host::{Build, Reach, Steered, Steps, Vault, calling_pack, frame, refused};
-
-fn window(v: &mut Vault, turns: &[RowKey], step: u64) -> WindowWithPlan {
-    v.owner(
-        verbs::WINDOW,
-        &WindowArgs {
-            run: run(),
-            turns: turns.to_vec(),
-            step,
-            used_tokens: 10,
-            window_tokens: 1000,
-        },
-        home(),
-    )
-}
 
 fn closed_steps(v: &mut Vault, source: RowKey, consoles: &[&str]) -> Vec<RowKey> {
     const PUT: Name = Name::new("loop.try");
@@ -166,34 +152,15 @@ fn fold_output_decays_after_turns_and_output_read_enforces_access() {
 
 #[test]
 fn fold_land_compacts_loop_step_at_home_and_refuses_off_machine() {
-    use pack_model_routing::{
-        forms::{Locality, Provider, RowsChanged},
-        verbs as model,
-    };
     let console =
         "surveyed the orchard, checked the trees for insects and recorded this season's harvest"
             .repeat(3);
-    for (local, band, expected) in [
-        (true, level::PUBLIC, None),
-        (false, level::PUBLIC, Some(words::ROUTE_NOT_PROVED)),
-        (true, level::SEALED, Some(words::SPAN_SEALED)),
+    for (route, band, expected) in [
+        (LOCAL, level::PUBLIC, None),
+        (CLOUD, level::PUBLIC, Some(words::ROUTE_NOT_PROVED)),
+        (LOCAL, level::SEALED, Some(words::SPAN_SEALED)),
     ] {
-        let (mut v, heard) = vault_with_a_writer_that_asks(Replies::Summary);
-        v.never_ask_for_reversible_work();
-        if local {
-            let mut provider = v
-                .rows_and_reopen()
-                .into_iter()
-                .find_map(|(_, row)| {
-                    (row.kind == pack_model_routing::kinds::PROVIDER)
-                        .then(|| row.read_in_form::<Provider>().unwrap())
-                })
-                .unwrap();
-            provider.host = None;
-            provider.locality = Locality::OnDevice;
-            let _: RowsChanged = v.owner(model::PROVIDER_PUT, &provider, home());
-            let _: RowsChanged = v.owner(model::HERE_REPORT, &(), home());
-        }
+        let (mut v, writer) = writers(route);
         let source = turn_at(&mut v, "orchard input", home(), band);
         let turns = closed_steps(
             &mut v,
@@ -211,25 +178,18 @@ fn fold_land_compacts_loop_step_at_home_and_refuses_off_machine() {
                 home(),
             );
             let plan = window(&mut v, &turns, 4).plan;
-            let kind = if local {
+            let kind = if route == LOCAL {
                 PrefixCutKind::GeneratedSummary
             } else {
                 PrefixCutKind::ReferenceOnly
             };
             assert_eq!(plan.eligible_prefix_ends.last().unwrap().cut_kind, kind);
         }
-        let _: CompactAsked = v.owner(
-            verbs::COMPACT,
-            &CompactArgs {
-                run: run(),
-                turns: turns.clone(),
-                note: None,
-            },
-            home(),
-        );
+        compact(&mut v, run(), &turns, None);
         v.ticks(6);
         let after = window(&mut v, &turns, 4);
-        let heard = heard.lock().unwrap();
+        let calls = writer.lock().unwrap();
+        let heard = &calls.requests;
         if let Some(word) = expected {
             assert!(heard.is_empty() && after.window.epoch.is_none());
             let tables = v.tables_holding(word.as_str().as_bytes());
@@ -261,17 +221,7 @@ fn fold_land_compacts_loop_step_at_home_and_refuses_off_machine() {
 // exercise the core's non-repeatable work path rather than inferring it from a quiet tick.
 fn watched(d: Declaration, steps: Steps) -> Vault {
     let fold = Steered::pinned(d.pin(), body(), steps);
-    let board = pack_context_board::declaration();
-    let notes = proofs_test_client::declaration();
-    let mut v = Vault::open(
-        Build::default()
-            .with_pack(board.clone(), pack_context_board::body())
-            .with_pack(notes.clone(), proofs_test_client::body())
-            .with_pack(d.clone(), fold),
-    );
-    for pack in [board, notes, d] {
-        v.install(&pack);
-    }
+    let mut v = open(Build::default(), d, fold);
     v.never_ask_for_reversible_work();
     v
 }
@@ -286,7 +236,7 @@ fn direct_agent_mark_without_act_power_holds_in_check_in() {
     let agent = v.let_in_agent("resident", Some(home()));
     v.set_role_power(&verbs::MARK, roles::MEMBER, Reach::Vault, false);
 
-    let args = mark(&turns, 0, 0, None, "first step", 2);
+    let args = mark(&turns, 0, None, "first step");
     let answer = v.call_as(&agent.key, verbs::MARK, &args, home());
     v.deny_held_power(answer, &verbs::MARK);
 }
@@ -308,18 +258,13 @@ fn resident_agent_run_writes_own_run_and_refuses_other_run() {
     let first = v.agent("first");
     let second = v.agent("second");
     let writes = [verbs::MARK, verbs::UNFOLD, verbs::COMPACT];
+    let mut powers = vec![START, powers::READ, powers::WORK];
+    powers.extend(writes.clone());
     for agent in [first, second] {
         v.give(
             Holder::person(agent.person),
             None,
-            &[
-                START,
-                powers::READ,
-                powers::WORK,
-                verbs::MARK,
-                verbs::UNFOLD,
-                verbs::COMPACT,
-            ],
+            &powers,
             Reach::At(home()),
         );
     }
@@ -472,4 +417,43 @@ fn fold_packet_surfaces_in_window_and_cancelled_work_is_not_requeued() {
         Ok(answer)
     });
     let _: CompactAsked = v.owner(verbs::COMPACT, &ask, home());
+}
+
+#[test]
+fn the_window_rejects_open_foreign_and_misordered_steps_even_if_the_row_is_absent() {
+    use core_pack_api::rows::conversation::TABLE_MESSAGE;
+    use proofs_host::models::id;
+    let mut v = vault();
+    let step = |run: Id, half: &[u8]| {
+        RowKey::new(
+            STEP,
+            [
+                run.to_stored().as_slice(),
+                b"/step/",
+                &0u64.to_be_bytes(),
+                half,
+            ]
+            .concat(),
+        )
+    };
+    let closed = step(run(), b"/1");
+    let message = RowKey::new(TABLE_MESSAGE, vec![1; 99]);
+    for turns in [vec![closed.clone()], vec![message.clone(), closed.clone()]] {
+        assert!(window(&mut v, &turns, 2).window.raw.is_empty());
+    }
+    for turns in [
+        vec![closed.clone(), step(run(), b"/0")],
+        vec![step(id("elsewhere"), b"/1")],
+        vec![closed, message],
+    ] {
+        let args = WindowArgs {
+            run: run(),
+            turns,
+            step: 2,
+            used_tokens: 10,
+            window_tokens: 1000,
+        };
+        let denied = refused(v.owner_answer(verbs::WINDOW, &args, home()));
+        assert_eq!(denied.word, words::INPUT_UNREADABLE);
+    }
 }
