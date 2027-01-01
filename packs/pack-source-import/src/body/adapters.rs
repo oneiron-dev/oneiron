@@ -62,6 +62,35 @@ pub(crate) struct Given {
     pub wikilinks: Vec<Link>,
 }
 
+impl Given {
+    pub(super) fn document(
+        own_id: String,
+        ordinal: u32,
+        title: String,
+        text: String,
+        original: Vec<u8>,
+    ) -> Self {
+        Self {
+            own_id,
+            ordinal,
+            title,
+            text,
+            original,
+            of_turns: false,
+            lean_module: false,
+            listed: None,
+            models: Vec::new(),
+            note_type: None,
+            wikilinks: Vec::new(),
+        }
+    }
+
+    fn plain_text(own_id: String, ordinal: u32, title: String, text: String) -> Self {
+        let original = text.as_bytes().to_vec();
+        Self::document(own_id, ordinal, title, text, original)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Gathered {
     pub items: Vec<Given>,
@@ -105,6 +134,33 @@ pub(crate) struct StoredTurn<'a> {
     pub speaker: Cow<'a, str>,
     pub at_ms: Option<i64>,
     pub text: Cow<'a, str>,
+}
+
+pub(super) fn stored_turns(original: &[u8]) -> Result<Vec<StoredTurn<'_>>, Refusal> {
+    postcard::from_bytes(original)
+        .or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))
+}
+
+pub(super) fn restore_turns<'a>(
+    stored: impl IntoIterator<Item = StoredTurn<'a>>,
+    page: &str,
+    models: Vec<(String, String)>,
+) -> Vec<Turn> {
+    let mut models: BTreeMap<_, _> = models.into_iter().collect();
+    stored
+        .into_iter()
+        .enumerate()
+        .map(|(n, turn)| {
+            let segment = super::turn_segment(page, n as u32);
+            Turn {
+                speaker: turn.speaker.into_owned(),
+                at_ms: turn.at_ms,
+                text: turn.text.into_owned(),
+                model: models.remove(&segment),
+                segment,
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn given_turns(own_id: String, ordinal: u32, title: String, turns: &[Turn]) -> Given {
@@ -273,19 +329,13 @@ fn check_item_count(count: usize) -> Result<(), Refusal> {
 
 fn single_document(id: &str, text: String, original: &[u8], bounds: &Bounds) -> Gathered {
     Gathered {
-        items: vec![Given {
-            own_id: id.to_owned(),
-            ordinal: 0,
-            title: cut(id, bounds.title_bytes),
+        items: vec![Given::document(
+            id.to_owned(),
+            0,
+            cut(id, bounds.title_bytes),
             text,
-            original: original.to_vec(),
-            of_turns: false,
-            lean_module: false,
-            listed: None,
-            models: Vec::new(),
-            note_type: None,
-            wikilinks: Vec::new(),
-        }],
+            original.to_vec(),
+        )],
         complete: true,
         ..Gathered::default()
     }
@@ -408,18 +458,10 @@ fn lean_corpus_archive(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusa
                 .read_from
                 .insert(own_id.clone(), [raw.into_owned()].into());
         }
+        let title = cut(&own_id, bounds.title_bytes);
         gathered.items.push(Given {
-            title: cut(&own_id, bounds.title_bytes),
-            own_id,
-            ordinal,
-            original: text.clone().into_bytes(),
-            text,
-            of_turns: false,
             lean_module: true,
-            listed: None,
-            models: Vec::new(),
-            note_type: None,
-            wikilinks: Vec::new(),
+            ..Given::plain_text(own_id, ordinal, title, text)
         });
     }
     if gathered.items.is_empty() {
@@ -524,17 +566,9 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                     note_links(body)
                 };
                 gathered.items.push(Given {
-                    own_id,
-                    ordinal: this,
-                    title,
-                    original: text.clone().into_bytes(),
-                    text,
-                    of_turns: false,
-                    lean_module: false,
-                    listed: None,
-                    models: Vec::new(),
                     note_type,
                     wikilinks,
+                    ..Given::plain_text(own_id, this, title, text)
                 });
             }
         }
@@ -857,19 +891,9 @@ fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Ref
                 &parsed.turns.iter().map(turn).collect::<Vec<_>>(),
             )
         }
-        TranscriptParse::NoteFallback { text } => Given {
-            own_id: own_id.to_owned(),
-            ordinal: 0,
-            title,
-            original: text.clone().into_bytes(),
-            text,
-            of_turns: false,
-            lean_module: false,
-            listed: None,
-            models: Vec::new(),
-            note_type: None,
-            wikilinks: Vec::new(),
-        },
+        TranscriptParse::NoteFallback { text } => {
+            Given::plain_text(own_id.to_owned(), 0, title, text)
+        }
     };
     Ok(Gathered {
         items: vec![given],
@@ -946,19 +970,12 @@ fn batch_documents(
             .push(given_turns(thread, ordinal as u32, title, &turns));
     }
     if let Some(note) = batch.note_fallback.filter(|_| gathered.items.is_empty()) {
-        gathered.items.push(Given {
-            own_id: note.source_record_id,
-            ordinal: 0,
-            title: cut(&note.title, bounds.title_bytes),
-            original: note.text.clone().into_bytes(),
-            text: note.text,
-            of_turns: false,
-            lean_module: false,
-            listed: None,
-            models: Vec::new(),
-            note_type: None,
-            wikilinks: Vec::new(),
-        });
+        gathered.items.push(Given::plain_text(
+            note.source_record_id,
+            0,
+            cut(&note.title, bounds.title_bytes),
+            note.text,
+        ));
     }
     gathered
 }
@@ -987,19 +1004,12 @@ fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                 .left_out
                 .push((page.page_id, ordinal, LeftOutWhy::PastBound));
         } else {
-            gathered.items.push(Given {
-                own_id: page.page_id,
+            gathered.items.push(Given::plain_text(
+                page.page_id,
                 ordinal,
-                title: cut(&page.path, bounds.title_bytes),
-                original: page.text.clone().into_bytes(),
-                text: page.text,
-                of_turns: false,
-                lean_module: false,
-                listed: None,
-                models: Vec::new(),
-                note_type: None,
-                wikilinks: Vec::new(),
-            });
+                cut(&page.path, bounds.title_bytes),
+                page.text,
+            ));
         }
     }
     Ok(gathered)

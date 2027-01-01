@@ -1,11 +1,10 @@
 //! The reads: sources, batches, items, a document with the stable ids of its segments, the turns of a history, and
 //! the check of an archive. Every read is cut to the call's place; the view decides what the reader is given.
 
-use super::adapters::StoredTurn;
 use super::run::{
     FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_LEAN_MODULE, FORM_TURNS,
 };
-use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse, turn_segment};
+use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse};
 use crate::forms::{
     ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Pair,
     PairsSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed,
@@ -75,28 +74,17 @@ pub(super) fn stored_of(act: &Act, id: Id) -> Result<(Row, EntityBody, Vec<u8>),
 /// The turns of a document landed from turns, each with its segment id and the model its side list states.
 fn turns(act: &Act, id: Id) -> Result<(Row, Vec<Turn>), Refusal> {
     let (row, body, bytes) = stored_of(act, id)?;
-    let stored: Vec<StoredTurn> = postcard::from_bytes(&bytes)
-        .or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))?;
+    let stored = adapters::stored_turns(&bytes)?;
     let page = body
         .fields
         .get(FIELD_ITEM)
         .cloned()
         .unwrap_or_else(|| hex::encode(&id.to_stored()));
-    let models: BTreeMap<String, String> = act
+    let models = act
         .landed(id)
-        .map(|landed| landed.models.into_iter().collect())
+        .map(|landed| landed.models)
         .unwrap_or_default();
-    let turns = stored.into_iter().enumerate().map(|(n, turn)| {
-        let segment = turn_segment(&page, n as u32);
-        Turn {
-            speaker: turn.speaker.into_owned(),
-            at_ms: turn.at_ms,
-            text: turn.text.into_owned(),
-            model: models.get(&segment).cloned(),
-            segment,
-        }
-    });
-    Ok((row, turns.collect()))
+    Ok((row, adapters::restore_turns(stored, &page, models)))
 }
 
 /// A slash command the owner typed with its arguments (`/model <name>`, `/compact <words>`), which a history's

@@ -6,13 +6,14 @@
 use super::adapters::PATH_BYTES_CEILING;
 use super::{Act, encode, refuse};
 use crate::forms::{Format, Run, SessionAsked, SessionImported};
+use crate::history::HistoryFile;
+use crate::ingest_error::IngestResult;
 use crate::session::{
-    self, CollectedSpan, IngressSpanInfo, detect_format_harness, extract_session_metadata,
-    history_file_of, message_evidence_hash, message_key_hashes,
-    parse_session_messages_with_reparsed, replace_markers_and_collect_fields_with_reparsed,
-    resolve_identity, write_canonical_json,
+    self, IngressSpanInfo, detect_format_harness, extract_session_metadata, history_file_of,
+    message_evidence_hash, message_key_hashes, parse_session_messages_with_reparsed,
+    replace_markers_and_collect_fields_with_reparsed, resolve_identity, write_canonical_json,
 };
-use crate::{kinds, purposes, receipts, words};
+use crate::{kinds, purposes, receipts, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
@@ -20,11 +21,11 @@ use core_pack_api::rows::conversation::{ConversationId, SessionId, TurnId, sessi
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::{Batch, BlobHash, RowKey};
-use core_pack_api::{ActInput, Answer, ContentHash, HeldAct, InnerCall, read_input};
+use core_pack_api::{ActInput, Answer, ContentHash, HeldAct, InnerCall};
 use forms_task_types::kinds as task_types;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// Magic prefix of the Gate-delivered `import.session` envelope (matches `core-gate`).
 const ENVELOPE_MAGIC: &[u8; 8] = b"ONEIRON\x01";
@@ -41,10 +42,9 @@ const KEEPER_ABSENT_WORDS: [&str; 4] = [
     "pack.route_halted",
 ];
 
-// ---- Mirror wire forms of `talk.session.ingest` (zero dependency on `pack-talk`) --------------
-
+// Talk's postcard form carries JSON fields as length-prefixed bytes.
 mod flexible {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+    use serde::{Serialize, Serializer};
 
     pub fn serialize<S: Serializer, T: Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
         if s.is_human_readable() {
@@ -55,19 +55,9 @@ mod flexible {
                 .serialize(s)
         }
     }
-
-    pub fn deserialize<'de, D: Deserializer<'de>, T: DeserializeOwned>(
-        d: D,
-    ) -> Result<T, D::Error> {
-        if d.is_human_readable() {
-            T::deserialize(d)
-        } else {
-            serde_json::from_slice(&Vec::<u8>::deserialize(d)?).map_err(serde::de::Error::custom)
-        }
-    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TalkParent {
     session: String,
@@ -75,13 +65,13 @@ struct TalkParent {
     spawn_id: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize)]
 struct TalkRoomLink {
     room: Id,
     turn: Id,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TalkSealedSpan {
     reference: Id,
@@ -90,9 +80,9 @@ struct TalkSealedSpan {
     fields: Vec<(String, u64, u64)>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TalkIngestSession {
+struct TalkIngestSession<'a> {
     source: String,
     native_session: String,
     root: Option<String>,
@@ -101,7 +91,7 @@ struct TalkIngestSession {
     links: Vec<TalkRoomLink>,
     #[serde(with = "flexible")]
     messages: Vec<Value>,
-    raw: Vec<u8>,
+    raw: &'a [u8],
     #[serde(with = "flexible")]
     metadata: Value,
     spans: Vec<TalkSealedSpan>,
@@ -123,9 +113,9 @@ pub(crate) struct TalkIngested {
     associations: Vec<TalkAssociation>,
 }
 
-// ---- Gate ingress envelope mirror (matches `core-gate/src/call/session_evidence.rs`) ----------
+// Mirror of core-gate/src/call/session_evidence.rs. Field order is part of the wire.
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct GateIngressSpan {
     reference: Id,
     offset: u64,
@@ -135,14 +125,27 @@ struct GateIngressSpan {
     marker: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl From<GateIngressSpan> for IngressSpanInfo {
+    fn from(span: GateIngressSpan) -> Self {
+        Self {
+            reference: span.reference,
+            offset: span.offset,
+            raw_length: span.raw_length,
+            decoded_length: span.decoded_length,
+            outer_decoded_length: span.outer_decoded_length,
+            marker: span.marker,
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct GateSessionEnvelope {
     args: SessionAsked,
     parse_bytes: Vec<u8>,
     spans: Vec<GateIngressSpan>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct GateRunEnvelope {
     args: Run,
     upload: Id,
@@ -158,8 +161,6 @@ pub(crate) struct RunUploadEvidence {
     pub raw_len: u64,
     pub spans: Vec<IngressSpanInfo>,
 }
-
-// ---- Content-free persistent session ledger row -----------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct LedgerMessage {
@@ -228,19 +229,29 @@ fn hash_json(val: &Value) -> ContentHash {
 }
 
 fn ledger_messages_of(messages: &[Value], spans: &[TalkSealedSpan]) -> Vec<LedgerMessage> {
+    // Group by the exact JSON pointer token. Looking for each message prefix
+    // in every field is quadratic on long sessions with many sealed spans.
+    let mut fields = BTreeMap::new();
+    for span in spans {
+        for (ptr, offset, length) in &span.fields {
+            if let Some((index, path)) = ptr
+                .strip_prefix("/messages/")
+                .and_then(|p| p.split_once('/'))
+            {
+                fields.entry(index).or_insert_with(Vec::new).push((
+                    span.reference,
+                    path.to_owned(),
+                    *offset,
+                    *length,
+                ));
+            }
+        }
+    }
     messages
         .iter()
         .enumerate()
         .map(|(idx, msg)| {
-            let prefix = format!("/messages/{idx}/");
-            let mut msg_spans: Vec<(Id, String, u64, u64)> = Vec::new();
-            for s in spans {
-                for (ptr, off, len) in &s.fields {
-                    if let Some(sub) = ptr.strip_prefix(&prefix) {
-                        msg_spans.push((s.reference, sub.to_owned(), *off, *len));
-                    }
-                }
-            }
+            let mut msg_spans = fields.remove(idx.to_string().as_str()).unwrap_or_default();
             msg_spans.sort_unstable();
             let (primary_key, alias_keys) = message_key_hashes(msg);
             let evidence = message_evidence_hash(msg, &msg_spans);
@@ -285,9 +296,8 @@ fn caller_in_room(act: &Act<'_>, room: Id) -> Result<bool, Refusal> {
 fn validate_links_and_work(
     act: &Act<'_>,
     args: &SessionAsked,
-) -> Result<(Vec<TalkRoomLink>, Option<Value>), Refusal> {
-    let mut room_links = Vec::new();
-    match (&args.room, &args.turn) {
+) -> Result<(Option<(Id, Id)>, Option<Value>), Refusal> {
+    let link = match (&args.room, &args.turn) {
         (Some(room_s), Some(turn_s)) => {
             let room = parse_id(room_s, "room")?;
             let turn = parse_id(turn_s, "turn")?;
@@ -309,16 +319,16 @@ fn validate_links_and_work(
                     "the caller is not a member of the supplied room",
                 );
             }
-            room_links.push(TalkRoomLink { room, turn });
+            Some((room, turn))
         }
-        (None, None) => {}
+        (None, None) => None,
         _ => {
             return refuse(
                 words::INPUT_UNREADABLE,
                 "`room` and `turn` must be supplied together or both omitted",
             );
         }
-    }
+    };
 
     let mut work = Map::new();
     if let Some(actor_s) = &args.actor {
@@ -423,51 +433,31 @@ fn validate_links_and_work(
     }
 
     let work_val = (!work.is_empty()).then_some(Value::Object(work));
-    Ok((room_links, work_val))
+    Ok((link, work_val))
 }
 
 fn decode_session_input(
     act: &Act<'_>,
     input: &[u8],
 ) -> Result<(SessionAsked, Option<Vec<u8>>, Vec<IngressSpanInfo>), Refusal> {
-    let decl = act
-        .decl
-        .verbs
-        .iter()
-        .find(|v| v.name == crate::verbs::SESSION)
-        .ok_or_else(|| super::no_such_entry(&crate::verbs::SESSION))?;
-    let frame = read_input(decl, &act.cx.place, input)?;
-    if let Some(rest) = frame.args.strip_prefix(ENVELOPE_MAGIC) {
+    let frame = super::frame_args(act.decl, &verbs::SESSION, act.cx, input)?;
+    if let Some(rest) = frame.strip_prefix(ENVELOPE_MAGIC) {
         let env: GateSessionEnvelope = postcard::from_bytes(rest).or_else(|_| {
             refuse(
                 words::INPUT_UNREADABLE,
                 "the Gate session envelope does not decode",
             )
         })?;
-        let spans = env
-            .spans
-            .into_iter()
-            .map(|s| IngressSpanInfo {
-                reference: s.reference,
-                offset: s.offset,
-                raw_length: s.raw_length,
-                decoded_length: s.decoded_length,
-                outer_decoded_length: s.outer_decoded_length,
-                marker: s.marker,
-            })
-            .collect();
+        let spans = env.spans.into_iter().map(IngressSpanInfo::from).collect();
         return Ok((env.args, Some(env.parse_bytes), spans));
     }
-    let args: SessionAsked = postcard::from_bytes(&frame.args).or_else(|_| {
-        refuse(
-            words::INPUT_UNREADABLE,
-            "the arguments of import.session do not read as its input form",
-        )
-    })?;
-    Ok((args, None, Vec::new()))
+    Ok((
+        super::decode_args(&verbs::SESSION, &frame)?,
+        None,
+        Vec::new(),
+    ))
 }
 
-/// Entry point for the `import.session` verb.
 pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let (args, parse_bytes, ingress_spans) = decode_session_input(act, input)?;
     if args.snapshot.is_some() || args.offset.is_some() || args.total.is_some() {
@@ -503,7 +493,7 @@ pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refu
         );
     }
 
-    let (room_links, work_meta) = validate_links_and_work(act, &args)?;
+    let (link, work) = validate_links_and_work(act, &args)?;
     let file = history_file_of(&args.native, args.parent.as_deref());
     let parse_slice: &[u8] = parse_bytes.as_deref().unwrap_or(&args.bytes);
     let parse_text = std::str::from_utf8(parse_slice).or_else(|_| {
@@ -513,122 +503,29 @@ pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refu
         )
     })?;
 
-    let (mut messages, reparsed_prefixes) =
-        parse_session_messages_with_reparsed(&args.harness, &file, parse_text, act.cx.at.0)
-            .map_err(|err| {
-                Refusal::new(
-                    words::EXPORT_UNREADABLE,
-                    format!("session log did not decode as {}: {err}", args.harness),
-                )
-            })?;
-    let resolved = resolve_identity(&args.harness, &file, parse_text, &messages);
-    let mut metadata = extract_session_metadata(&args.harness, parse_text, &messages);
-    if let Some(work_val) = work_meta
-        && let Some(obj) = metadata.as_object_mut()
-    {
-        obj.insert("work".into(), work_val);
-    }
-
-    let collected: Vec<CollectedSpan> = replace_markers_and_collect_fields_with_reparsed(
-        &mut messages,
-        &mut metadata,
-        &ingress_spans,
-        &reparsed_prefixes,
-    );
-    let talk_spans: Vec<TalkSealedSpan> = collected
-        .into_iter()
-        .map(|s| TalkSealedSpan {
-            reference: s.reference,
-            offset: s.offset,
-            length: s.length,
-            fields: s.fields,
-        })
-        .collect();
-
-    let ledger_key = session_ledger_key(act.place, &resolved.source, &resolved.native_session);
-    let existing: Option<SessionLedgerRow> = act.own(&ledger_key);
-    let raw_hash = ContentHash::of(&args.bytes);
-    let spans_hash = hash_spans(&talk_spans);
-    let metadata_hash = hash_json(&metadata);
-    let ledger_msgs = ledger_messages_of(&messages, &talk_spans);
-    let requested_pairs: Vec<(Id, Id)> = room_links.iter().map(|l| (l.room, l.turn)).collect();
-
-    if let Some(prev) = &existing {
-        let sk = session_key(ConversationId(prev.conversation), SessionId(prev.session));
-        // Erase fence: once the session row has been erased, never re-land it.
-        if act.view.get(&sk).is_none() {
-            return Ok(Answer {
-                output: encode(&SessionImported::landed(prev.session, 0)),
-                batch: Batch::new(),
-                ..Answer::default()
-            }
-            .ending_in(receipts::KNOWN));
-        }
-        let links_covered = requested_pairs.iter().all(|pair| prev.links.contains(pair));
-        if prev.raw_hash == raw_hash
-            && prev.spans_hash == spans_hash
-            && prev.metadata_hash == metadata_hash
-            && prev.messages == ledger_msgs
-            && links_covered
-        {
-            return Ok(Answer {
-                output: encode(&SessionImported::landed(prev.session, 0)),
-                batch: Batch::new(),
-                ..Answer::default()
-            }
-            .ending_in(receipts::KNOWN));
-        }
-    }
-
-    let mut all_links_set: BTreeSet<(Id, Id)> = existing
-        .as_ref()
-        .map(|prev| prev.links.iter().copied().collect())
-        .unwrap_or_default();
-    all_links_set.extend(requested_pairs);
-    let all_links: Vec<(Id, Id)> = all_links_set.into_iter().collect();
-    let talk_links: Vec<TalkRoomLink> = all_links
-        .iter()
-        .map(|&(room, turn)| TalkRoomLink { room, turn })
-        .collect();
-
-    let ingest = TalkIngestSession {
-        source: resolved.source,
-        native_session: resolved.native_session,
-        root: resolved.root,
-        parent: resolved.parent_session.map(|session| TalkParent {
-            session,
-            message_id: resolved.parent_message_id,
-            spawn_id: resolved.parent_spawn_id,
-        }),
-        thread: None,
-        links: talk_links,
-        messages,
-        raw: args.bytes,
-        metadata,
-        spans: talk_spans,
+    let log = SessionLog {
+        file,
+        harness: &args.harness,
+        text: parse_text,
+        raw: &args.bytes,
+        spans: &ingress_spans,
     };
-
-    let ingested = match call_talk_ingest(act, &ingest)? {
-        KeeperCall::Done(ingested) => ingested,
-        KeeperCall::Held(held) => return Ok(Answer::waiting_on(held)),
-        KeeperCall::Absent => {
+    let ingest = log.prepare(act.cx.at.0, work).map_err(|err| {
+        Refusal::new(
+            words::EXPORT_UNREADABLE,
+            format!("session log did not decode as {}: {err}", args.harness),
+        )
+    })?;
+    let (ingested, batch) = match ingest.land(act, link)? {
+        KeeperOutcome::Landed(ingested, batch) => (ingested, batch),
+        KeeperOutcome::Held(held) => return Ok(Answer::waiting_on(held)),
+        KeeperOutcome::KeeperAbsent => {
             return refuse(
                 words::KEEPER_UNAVAILABLE,
                 "talk.session.ingest is not installed or available; a document alone is never reported as a successful session import",
             );
         }
     };
-
-    let updated = SessionLedgerRow {
-        session: ingested.session,
-        conversation: ingested.conversation,
-        raw_hash,
-        spans_hash,
-        metadata_hash,
-        links: all_links,
-        messages: ledger_msgs,
-    };
-    let batch = Batch::new().put(act.row(ledger_key, kinds::SESSION_LEDGER, &updated)?);
     let word = if ingested.added > 0 {
         receipts::LANDED
     } else {
@@ -642,8 +539,7 @@ pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refu
     .ending_in(word))
 }
 
-/// Outcome of trying to route a shipped agent history upload through Talk's keeper during `import.run`.
-pub(crate) enum RunKeeperOutcome {
+pub(crate) enum KeeperOutcome {
     /// Keeper is installed and ingested the rich session; returns the batch updating the session ledger.
     Landed(TalkIngested, Batch),
     /// Keeper is not installed (isolated pack): fall back to legacy document-only behavior.
@@ -658,32 +554,15 @@ pub(crate) fn decode_run_input(
     act: &Act<'_>,
     input: &[u8],
 ) -> Result<(Run, Option<RunUploadEvidence>), Refusal> {
-    let decl = act
-        .decl
-        .verbs
-        .iter()
-        .find(|v| v.name == crate::verbs::RUN)
-        .ok_or_else(|| super::no_such_entry(&crate::verbs::RUN))?;
-    let frame = read_input(decl, &act.cx.place, input)?;
-    if let Some(rest) = frame.args.strip_prefix(RUN_ENVELOPE_MAGIC) {
+    let frame = super::frame_args(act.decl, &verbs::RUN, act.cx, input)?;
+    if let Some(rest) = frame.strip_prefix(RUN_ENVELOPE_MAGIC) {
         let env: GateRunEnvelope = postcard::from_bytes(rest).or_else(|_| {
             refuse(
                 words::INPUT_UNREADABLE,
                 "the Gate run envelope does not decode",
             )
         })?;
-        let spans = env
-            .spans
-            .into_iter()
-            .map(|s| IngressSpanInfo {
-                reference: s.reference,
-                offset: s.offset,
-                raw_length: s.raw_length,
-                decoded_length: s.decoded_length,
-                outer_decoded_length: s.outer_decoded_length,
-                marker: s.marker,
-            })
-            .collect();
+        let spans = env.spans.into_iter().map(IngressSpanInfo::from).collect();
         return Ok((
             env.args,
             Some(RunUploadEvidence {
@@ -694,13 +573,7 @@ pub(crate) fn decode_run_input(
             }),
         ));
     }
-    let args: Run = postcard::from_bytes(&frame.args).or_else(|_| {
-        refuse(
-            words::INPUT_UNREADABLE,
-            "the arguments of import.run do not read as its input form",
-        )
-    })?;
-    Ok((args, None))
+    Ok((super::decode_args(&verbs::RUN, &frame)?, None))
 }
 
 fn build_parse_bytes_from_masked(
@@ -746,7 +619,7 @@ pub(crate) fn ingest_from_run(
     bytes: &[u8],
     file_stem: Option<&str>,
     evidence: Option<&RunUploadEvidence>,
-) -> Result<RunKeeperOutcome, Refusal> {
+) -> Result<KeeperOutcome, Refusal> {
     let parse_bytes = if let Some(ev) = evidence
         && !ev.spans.is_empty()
     {
@@ -763,27 +636,53 @@ pub(crate) fn ingest_from_run(
     let ingress_spans: &[IngressSpanInfo] = evidence.map_or(&[], |ev| ev.spans.as_slice());
     let parse_slice: &[u8] = parse_bytes.as_deref().unwrap_or(bytes);
     let Ok(parse_text) = std::str::from_utf8(parse_slice) else {
-        return Ok(RunKeeperOutcome::KeeperAbsent);
+        return Ok(KeeperOutcome::KeeperAbsent);
     };
     let Some(harness) = detect_format_harness(format, parse_text) else {
-        return Ok(RunKeeperOutcome::KeeperAbsent);
+        return Ok(KeeperOutcome::KeeperAbsent);
     };
     let stem = file_stem.expect("stem validated by gather");
-    let file = history_file_of(stem, None);
-    let Ok((mut messages, reparsed_prefixes)) =
-        parse_session_messages_with_reparsed(harness, &file, parse_text, act.cx.at.0)
-    else {
-        return Ok(RunKeeperOutcome::KeeperAbsent);
+    let log = SessionLog {
+        file: history_file_of(stem, None),
+        harness,
+        text: parse_text,
+        raw: bytes,
+        spans: ingress_spans,
     };
-    let resolved = resolve_identity(harness, &file, parse_text, &messages);
-    let mut metadata = extract_session_metadata(harness, parse_text, &messages);
-    let collected: Vec<CollectedSpan> = replace_markers_and_collect_fields_with_reparsed(
-        &mut messages,
-        &mut metadata,
-        ingress_spans,
-        &reparsed_prefixes,
-    );
-    let talk_spans: Vec<TalkSealedSpan> = collected
+    // A shipped history may still be readable by the document-only adapter.
+    let Ok(ingest) = log.prepare(act.cx.at.0, None) else {
+        return Ok(KeeperOutcome::KeeperAbsent);
+    };
+    ingest.land(act, None)
+}
+
+/// Only the marker-substituted text goes to the decoder. Talk receives the
+/// masked original bytes and offsets into that original.
+struct SessionLog<'a> {
+    file: HistoryFile,
+    harness: &'a str,
+    text: &'a str,
+    raw: &'a [u8],
+    spans: &'a [IngressSpanInfo],
+}
+
+impl<'a> SessionLog<'a> {
+    fn prepare(self, at: u64, work: Option<Value>) -> IngestResult<TalkIngestSession<'a>> {
+        let (mut messages, reparsed) =
+            parse_session_messages_with_reparsed(self.harness, &self.file, self.text, at)?;
+        let resolved = resolve_identity(self.harness, &self.file, self.text, &messages);
+        let mut metadata = extract_session_metadata(self.harness, self.text, &messages);
+        if let Some(work) = work
+            && let Some(obj) = metadata.as_object_mut()
+        {
+            obj.insert("work".into(), work);
+        }
+        let spans = replace_markers_and_collect_fields_with_reparsed(
+            &mut messages,
+            &mut metadata,
+            self.spans,
+            &reparsed,
+        )
         .into_iter()
         .map(|s| TalkSealedSpan {
             reference: s.reference,
@@ -792,108 +691,98 @@ pub(crate) fn ingest_from_run(
             fields: s.fields,
         })
         .collect();
-    let ledger_key = session_ledger_key(act.place, &resolved.source, &resolved.native_session);
-    let existing: Option<SessionLedgerRow> = act.own(&ledger_key);
-    let raw_hash = ContentHash::of(bytes);
-    let spans_hash = hash_spans(&talk_spans);
-    let metadata_hash = hash_json(&metadata);
-    let ledger_msgs = ledger_messages_of(&messages, &talk_spans);
+        Ok(TalkIngestSession {
+            source: resolved.source,
+            native_session: resolved.native_session,
+            root: resolved.root,
+            parent: resolved.parent_session.map(|session| TalkParent {
+                session,
+                message_id: resolved.parent_message_id,
+                spawn_id: resolved.parent_spawn_id,
+            }),
+            thread: None,
+            links: Vec::new(),
+            messages,
+            raw: self.raw,
+            metadata,
+            spans,
+        })
+    }
+}
 
-    if let Some(prev) = &existing {
-        let sk = session_key(ConversationId(prev.conversation), SessionId(prev.session));
-        if act.view.get(&sk).is_none()
-            || (prev.raw_hash == raw_hash
-                && prev.spans_hash == spans_hash
-                && prev.metadata_hash == metadata_hash
-                && prev.messages == ledger_msgs)
-        {
-            return Ok(RunKeeperOutcome::Landed(
-                TalkIngested {
+impl TalkIngestSession<'_> {
+    fn land(mut self, act: &Act<'_>, link: Option<(Id, Id)>) -> Result<KeeperOutcome, Refusal> {
+        let key = session_ledger_key(act.place, &self.source, &self.native_session);
+        let raw_hash = ContentHash::of(self.raw);
+        let spans_hash = hash_spans(&self.spans);
+        let metadata_hash = hash_json(&self.metadata);
+        let messages = ledger_messages_of(&self.messages, &self.spans);
+        let mut links = Vec::new();
+        if let Some(prev) = act.own::<SessionLedgerRow>(&key) {
+            let session = session_key(ConversationId(prev.conversation), SessionId(prev.session));
+            // Erasure wins even when the incoming bytes differ.
+            if act.view.get(&session).is_none()
+                || (prev.raw_hash == raw_hash
+                    && prev.spans_hash == spans_hash
+                    && prev.metadata_hash == metadata_hash
+                    && prev.messages == messages
+                    && link.is_none_or(|pair| prev.links.contains(&pair)))
+            {
+                let known = TalkIngested {
                     session: prev.session,
                     added: 0,
                     conversation: prev.conversation,
                     associations: Vec::new(),
-                },
-                Batch::new(),
-            ));
+                };
+                return Ok(KeeperOutcome::Landed(known, Batch::new()));
+            }
+            links = prev.links;
         }
-    }
-
-    let existing_links = existing
-        .as_ref()
-        .map(|prev| prev.links.clone())
-        .unwrap_or_default();
-    let talk_links = existing_links
-        .iter()
-        .map(|&(room, turn)| TalkRoomLink { room, turn })
-        .collect();
-
-    let ingest = TalkIngestSession {
-        source: resolved.source,
-        native_session: resolved.native_session,
-        root: resolved.root,
-        parent: resolved.parent_session.map(|session| TalkParent {
-            session,
-            message_id: resolved.parent_message_id,
-            spawn_id: resolved.parent_spawn_id,
-        }),
-        thread: None,
-        links: talk_links,
-        messages,
-        raw: bytes.to_vec(),
-        metadata,
-        spans: talk_spans,
-    };
-
-    match call_talk_ingest(act, &ingest)? {
-        KeeperCall::Absent => Ok(RunKeeperOutcome::KeeperAbsent),
-        KeeperCall::Held(held) => Ok(RunKeeperOutcome::Held(held)),
-        KeeperCall::Done(ingested) => {
-            let updated = SessionLedgerRow {
-                session: ingested.session,
-                conversation: ingested.conversation,
-                raw_hash,
-                spans_hash,
-                metadata_hash,
-                links: existing_links,
-                messages: ledger_msgs,
-            };
-            let batch = Batch::new().put(act.row(ledger_key, kinds::SESSION_LEDGER, &updated)?);
-            Ok(RunKeeperOutcome::Landed(ingested, batch))
+        if let Some(link) = link {
+            links.push(link);
+            links.sort_unstable();
+            links.dedup();
         }
-    }
-}
-
-enum KeeperCall {
-    Done(TalkIngested),
-    Held(HeldAct),
-    Absent,
-}
-
-fn call_talk_ingest(act: &Act<'_>, ingest: &TalkIngestSession) -> Result<KeeperCall, Refusal> {
-    let input = ActInput {
-        place: Some(act.place),
-        args: encode(ingest),
-        ..Default::default()
-    };
-    match act.core.call_verb(&TALK_SESSION_INGEST, &input.encode()) {
-        InnerCall::Done(bytes) => {
-            let ingested: TalkIngested = postcard::from_bytes(&bytes).or_else(|_| {
+        self.links = links
+            .iter()
+            .map(|&(room, turn)| TalkRoomLink { room, turn })
+            .collect();
+        let input = ActInput {
+            place: Some(act.place),
+            args: encode(&self),
+            ..Default::default()
+        };
+        let ingested: TalkIngested = match act.core.call_verb(&TALK_SESSION_INGEST, &input.encode())
+        {
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).or_else(|_| {
                 refuse(
                     words::EXPORT_UNREADABLE,
                     "talk.session.ingest answered an unreadable form",
                 )
-            })?;
-            Ok(KeeperCall::Done(ingested))
-        }
-        InnerCall::Held(held) => Ok(KeeperCall::Held(held)),
-        InnerCall::Refused(r) if KEEPER_ABSENT_WORDS.contains(&r.word.as_str()) => {
-            Ok(KeeperCall::Absent)
-        }
-        InnerCall::Refused(r) => Err(r),
-        InnerCall::DoneNotAtHand(_) => refuse(
-            words::KEEPER_UNAVAILABLE,
-            "talk.session.ingest did not return its answer",
-        ),
+            })?,
+            InnerCall::Held(held) => return Ok(KeeperOutcome::Held(held)),
+            InnerCall::Refused(r) if KEEPER_ABSENT_WORDS.contains(&r.word.as_str()) => {
+                return Ok(KeeperOutcome::KeeperAbsent);
+            }
+            InnerCall::Refused(r) => return Err(r),
+            InnerCall::DoneNotAtHand(_) => {
+                return refuse(
+                    words::KEEPER_UNAVAILABLE,
+                    "talk.session.ingest did not return its answer",
+                );
+            }
+        };
+
+        let updated = SessionLedgerRow {
+            session: ingested.session,
+            conversation: ingested.conversation,
+            raw_hash,
+            spans_hash,
+            metadata_hash,
+            links,
+            messages,
+        };
+        let batch = Batch::new().put(act.row(key, kinds::SESSION_LEDGER, &updated)?);
+        Ok(KeeperOutcome::Landed(ingested, batch))
     }
 }

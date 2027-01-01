@@ -22,7 +22,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, read_input,
+    Pin, PowerRequirement, read_input,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -103,12 +103,12 @@ pub(crate) struct ItemRow {
 
 impl ItemRow {
     /// Every earlier state of the item this row remembers, oldest first.
-    pub fn chain(&self) -> Vec<Earlier> {
-        self.older
-            .iter()
-            .cloned()
-            .chain(self.before.clone())
-            .collect()
+    fn history(&self) -> impl DoubleEndedIterator<Item = &Earlier> {
+        self.older.iter().chain(&self.before)
+    }
+
+    fn chain(&self) -> Vec<Earlier> {
+        self.history().cloned().collect()
     }
 
     /// This row as the version a later batch's undo brings back.
@@ -316,8 +316,6 @@ impl Act<'_> {
         }
     }
 
-    /// True when the row belongs to this act's actor or this act's Owner branch is open
-    /// (`CoreCalls::owner_access`).
     pub fn is_theirs(&self, by: Id) -> bool {
         by == self.cx.actor.id || self.core.grant_basis().is_granted()
     }
@@ -420,7 +418,6 @@ impl Act<'_> {
         }
     }
 
-    /// `import.tools.land`: whether a tool call found in a history lands as a row. On until it is turned off.
     pub fn tools_land(&self) -> bool {
         self.cx
             .settings
@@ -618,19 +615,73 @@ impl ImportBody {
         cx: &ActContext,
         input: &[u8],
     ) -> Result<T, Refusal> {
-        let decl = self
-            .declaration
-            .verbs
-            .iter()
-            .find(|v| &v.name == verb)
-            .ok_or_else(|| no_such_entry(verb))?;
-        let frame = read_input(decl, &cx.place, input)?;
-        postcard::from_bytes(&frame.args).or_else(|_| {
-            refuse(
-                words::INPUT_UNREADABLE,
-                format!("the arguments of {verb} do not read as its input form"),
+        let args = frame_args(&self.declaration, verb, cx, input)?;
+        decode_args(verb, &args)
+    }
+}
+
+fn frame_args(
+    declaration: &Declaration,
+    name: &Name,
+    cx: &ActContext,
+    input: &[u8],
+) -> Result<Vec<u8>, Refusal> {
+    let verb = declaration
+        .verbs
+        .iter()
+        .find(|v| &v.name == name)
+        .ok_or_else(|| no_such_entry(name))?;
+    Ok(read_input(verb, &cx.place, input)?.args)
+}
+
+fn decode_args<T: DeserializeOwned>(verb: &Name, args: &[u8]) -> Result<T, Refusal> {
+    postcard::from_bytes(args).or_else(|_| {
+        refuse(
+            words::INPUT_UNREADABLE,
+            format!("the arguments of {verb} do not read as its input form"),
+        )
+    })
+}
+
+/// Every row used to select power must be visible here and bound at the
+/// version that supplied its importer. A malformed row is never absent.
+struct PowerRows<'a> {
+    view: &'a dyn View,
+    place: Place,
+    bound: Vec<(RowKey, Id)>,
+}
+
+impl PowerRows<'_> {
+    fn read<T: DeserializeOwned + Serialize>(
+        &mut self,
+        key: RowKey,
+        kind: &str,
+    ) -> Result<Option<T>, Refusal> {
+        let Some(row) = self
+            .view
+            .get(&key)
+            .filter(|r| r.place.is_inside(&self.place))
+        else {
+            return Ok(None);
+        };
+        let value = row
+            .read_in_form()
+            .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("unreadable {kind}")))?;
+        self.bound.push((key, row.version()));
+        Ok(Some(value))
+    }
+
+    fn source(&mut self, id: Id) -> Result<SourceRow, Refusal> {
+        self.read(source_key(id), "source")?.ok_or_else(|| {
+            Refusal::new(
+                words::NO_SUCH_SOURCE,
+                "no source with that id at this place",
             )
         })
+    }
+
+    fn upload(&mut self, id: Id) -> Result<Option<UploadRow>, Refusal> {
+        self.read(RowKey::by_id(kinds::UPLOAD, id), "upload")
     }
 }
 
@@ -653,126 +704,60 @@ impl CompiledBody for ImportBody {
         input: &[u8],
         _pick: &dyn core_pack_api::PowerSelect,
     ) -> Result<core_pack_api::PowerRequirement, Refusal> {
-        use core_pack_api::PowerRequirement;
-        if name == &verbs::UPLOAD_DISCARD {
-            let args: crate::forms::UploadNamed = self.args_of(name, cx, input)?;
-            let key = RowKey::by_id(kinds::UPLOAD, args.upload);
-            let Some(row) = view.get(&key).filter(|r| r.place.is_inside(&cx.place)) else {
-                return refuse(
-                    words::NO_SUCH_UPLOAD,
-                    "no upload with that id at this place",
-                );
-            };
-            let stated: UploadRow = row
-                .read_in_form()
-                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable upload"))?;
-            let bound = vec![(key, row.version())];
-            return Ok(if stated.by == cx.actor.id {
-                PowerRequirement::ordinary_bound(bound)
-            } else {
-                PowerRequirement::act_power_bound(bound)
-            });
-        }
-        if name == &verbs::SOURCE_DETACH {
-            let args: crate::forms::SourceNamed = self.args_of(name, cx, input)?;
-            let key = source_key(args.source);
-            let Some(row) = view.get(&key).filter(|r| r.place.is_inside(&cx.place)) else {
-                return refuse(
-                    words::NO_SUCH_SOURCE,
-                    "no source with that id at this place",
-                );
-            };
-            let stated: SourceRow = row
-                .read_in_form()
-                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable source"))?;
-            let bound = vec![(key, row.version())];
-            return Ok(if stated.by == cx.actor.id {
-                PowerRequirement::ordinary_bound(bound)
-            } else {
-                PowerRequirement::act_power_bound(bound)
-            });
-        }
-        if name == &verbs::BATCH_UNDO {
+        let mut rows = PowerRows {
+            view,
+            place: cx.place,
+            bound: Vec::new(),
+        };
+        let missing_upload = || {
+            Refusal::new(
+                words::NO_SUCH_UPLOAD,
+                "no upload with that id at this place",
+            )
+        };
+        let actor = cx.actor.id;
+        let foreign = if name == &verbs::UPLOAD_DISCARD {
+            let args: UploadNamed = self.args_of(name, cx, input)?;
+            rows.upload(args.upload)?.ok_or_else(missing_upload)?.by != actor
+        } else if name == &verbs::SOURCE_DETACH {
+            let args: SourceNamed = self.args_of(name, cx, input)?;
+            rows.source(args.source)?.by != actor
+        } else if name == &verbs::BATCH_UNDO {
             let args: crate::forms::BatchNamed = self.args_of(name, cx, input)?;
             let key = RowKey::by_id(kinds::BATCH, args.batch);
-            let Some(row) = view.get(&key).filter(|r| r.place.is_inside(&cx.place)) else {
+            let Some(batch) = rows.read::<BatchRow>(key, "batch")? else {
                 return Ok(PowerRequirement::ordinary());
             };
-            let stated: BatchRow = row
-                .read_in_form()
-                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable batch"))?;
-            let bound = vec![(key, row.version())];
-            return Ok(if stated.by == cx.actor.id {
-                PowerRequirement::ordinary_bound(bound)
-            } else {
-                PowerRequirement::act_power_bound(bound)
-            });
-        }
-        if name == &verbs::PLAN {
+            batch.by != actor
+        } else if name == &verbs::PLAN || name == &verbs::RUN {
             let args: crate::forms::Run = self.args_of(name, cx, input)?;
-            let skey = source_key(args.source);
-            let Some(srow) = view.get(&skey).filter(|r| r.place.is_inside(&cx.place)) else {
-                return refuse(
-                    words::NO_SUCH_SOURCE,
-                    "no source with that id at this place",
-                );
-            };
-            let source: SourceRow = srow
-                .read_in_form()
-                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable source"))?;
-            let mut bound = vec![(skey, srow.version())];
-            if matches!(source.adapter, crate::forms::Adapter::Filler(_)) {
-                return Ok(PowerRequirement::ordinary_bound(bound));
+            let source = rows.source(args.source)?;
+            let plan = name == &verbs::PLAN;
+            // Plans only list a filler. A shipped plan can proceed without
+            // access to an upload, but a run needs both rows.
+            if plan && matches!(source.adapter, Adapter::Filler(_)) {
+                return Ok(PowerRequirement::ordinary_bound(rows.bound));
             }
-            if let Some(uid) = args.upload {
-                let ukey = RowKey::by_id(kinds::UPLOAD, uid);
-                if let Some(urow) = view.get(&ukey).filter(|r| r.place.is_inside(&cx.place)) {
-                    let upload: UploadRow = urow
-                        .read_in_form()
-                        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable upload"))?;
-                    bound.push((ukey, urow.version()));
-                    if upload.by != cx.actor.id {
-                        return Ok(PowerRequirement::optional_act_power_bound(bound));
-                    }
+            let mut foreign = !plan && source.by != actor;
+            if let Some(id) = args.upload {
+                match rows.upload(id)? {
+                    Some(upload) => foreign |= upload.by != actor,
+                    None if !plan => return Err(missing_upload()),
+                    None => {}
                 }
             }
-            return Ok(PowerRequirement::ordinary_bound(bound));
-        }
-        if name == &verbs::RUN {
-            let args: crate::forms::Run = self.args_of(name, cx, input)?;
-            let skey = source_key(args.source);
-            let Some(srow) = view.get(&skey).filter(|r| r.place.is_inside(&cx.place)) else {
-                return refuse(
-                    words::NO_SUCH_SOURCE,
-                    "no source with that id at this place",
-                );
-            };
-            let source: SourceRow = srow
-                .read_in_form()
-                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable source"))?;
-            let mut bound = vec![(skey, srow.version())];
-            let mut foreign = source.by != cx.actor.id;
-            if let Some(uid) = args.upload {
-                let ukey = RowKey::by_id(kinds::UPLOAD, uid);
-                let Some(urow) = view.get(&ukey).filter(|r| r.place.is_inside(&cx.place)) else {
-                    return refuse(
-                        words::NO_SUCH_UPLOAD,
-                        "no upload with that id at this place",
-                    );
-                };
-                let upload: UploadRow = urow
-                    .read_in_form()
-                    .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable upload"))?;
-                bound.push((ukey, urow.version()));
-                foreign |= upload.by != cx.actor.id;
+            if plan && foreign {
+                return Ok(PowerRequirement::optional_act_power_bound(rows.bound));
             }
-            return Ok(if foreign {
-                PowerRequirement::act_power_bound(bound)
-            } else {
-                PowerRequirement::ordinary_bound(bound)
-            });
-        }
-        Ok(PowerRequirement::ordinary())
+            foreign
+        } else {
+            return Ok(PowerRequirement::ordinary());
+        };
+        Ok(if foreign {
+            PowerRequirement::act_power_bound(rows.bound)
+        } else {
+            PowerRequirement::ordinary_bound(rows.bound)
+        })
     }
 
     fn call(
