@@ -91,15 +91,14 @@ fn handle_initial(
     };
     if AUDITED_HOLES
         .iter()
-        .all(|(field, _)| parsed.args_map.contains_key(*field))
+        .all(|(field, _)| parsed.args.get(*field).is_some())
     {
         return Ok(Decision::Ordinary);
     }
     let VerbsRead::Done(verbs) = list_verbs_at(server, parsed.effective_place.as_ref()) else {
         return Ok(Decision::Ordinary);
     };
-    let Some(form) = inspect_form(server, pages.replies, &call.name, &verbs, &parsed.args_map)
-    else {
+    let Some(form) = inspect_form(server, pages.replies, &call.name, &verbs, &parsed.args) else {
         return Ok(Decision::Ordinary);
     };
     if !form.granted {
@@ -134,6 +133,12 @@ fn handle_retry(
     let parsed = parse_call(server, call).ok_or_else(|| {
         Refusal::Params("params.arguments is not eligible for form completion".into())
     })?;
+    let refused = |word: &str, why: &str| {
+        pages
+            .refused_word(request.id, word, why)
+            .map_err(Refusal::of)
+            .map(Decision::Reply)
+    };
     let verbs = match list_verbs_at(server, parsed.effective_place.as_ref()) {
         VerbsRead::Done(verbs) => verbs,
         VerbsRead::DoorRefused {
@@ -141,10 +146,7 @@ fn handle_retry(
             message,
         } => return Err(Refusal::Params(message)),
         VerbsRead::DoorRefused { message, .. } => {
-            return pages
-                .refused_word(request.id, "mcp.form.not_granted", &message)
-                .map_err(Refusal::of)
-                .map(Decision::Reply);
+            return refused("mcp.form.not_granted", &message);
         }
         VerbsRead::NotReleased => {
             return Err(Refusal::Internal(
@@ -153,7 +155,7 @@ fn handle_retry(
         }
         VerbsRead::Transport(message) => return Err(Refusal::Internal(message)),
     };
-    let form = inspect_form(server, pages.replies, &call.name, &verbs, &parsed.args_map)
+    let form = inspect_form(server, pages.replies, &call.name, &verbs, &parsed.args)
         .ok_or_else(|| Refusal::Params("request is not eligible for form completion".into()))?;
     let expected_state = request_state(server, &call.name, &parsed, &form);
     if provided_state != expected_state {
@@ -162,35 +164,22 @@ fn handle_retry(
         ));
     }
     if !form.granted {
-        return pages
-            .refused_word(
-                request.id,
-                "mcp.form.not_granted",
-                "tasks.create is not granted at this place",
-            )
-            .map_err(Refusal::of)
-            .map(Decision::Reply);
+        return refused(
+            "mcp.form.not_granted",
+            "tasks.create is not granted at this place",
+        );
     }
     match action {
-        ElicitAction::Decline => pages
-            .refused_word(
-                request.id,
-                "mcp.form.declined",
-                "tasks.create declined: no task was created",
-            )
-            .map_err(Refusal::of)
-            .map(Decision::Reply),
-        ElicitAction::Cancel => pages
-            .refused_word(
-                request.id,
-                "mcp.form.cancelled",
-                "tasks.create cancelled: no task was created",
-            )
-            .map_err(Refusal::of)
-            .map(Decision::Reply),
+        ElicitAction::Decline => refused(
+            "mcp.form.declined",
+            "tasks.create declined: no task was created",
+        ),
+        ElicitAction::Cancel => refused(
+            "mcp.form.cancelled",
+            "tasks.create cancelled: no task was created",
+        ),
         ElicitAction::Accept(content) => {
-            let completed = apply_answers(&parsed, &form, &content)?;
-            Ok(Decision::Dispatch(completed))
+            apply_answers(parsed, form, content).map(Decision::Dispatch)
         }
     }
 }
@@ -215,13 +204,13 @@ fn require_request_state(params: &Map<String, Value>) -> Result<&str, Refusal> {
     }
 }
 
-enum ElicitAction {
-    Accept(Map<String, Value>),
+enum ElicitAction<'a> {
+    Accept(&'a Map<String, Value>),
     Decline,
     Cancel,
 }
 
-fn parse_input_responses(params: &Map<String, Value>) -> Result<ElicitAction, Refusal> {
+fn parse_input_responses(params: &Map<String, Value>) -> Result<ElicitAction<'_>, Refusal> {
     let responses = match params.get("inputResponses") {
         Some(Value::Object(map)) => map,
         Some(other) => {
@@ -285,7 +274,7 @@ fn parse_input_responses(params: &Map<String, Value>) -> Result<ElicitAction, Re
     };
     match action {
         "accept" => match elicit.get("content") {
-            Some(Value::Object(content)) => Ok(ElicitAction::Accept(content.clone())),
+            Some(Value::Object(content)) => Ok(ElicitAction::Accept(content)),
             Some(other) => Err(Refusal::Params(format!(
                 "inputResponses.{INPUT_REQUEST_KEY}.content is {}: accept requires an object",
                 kind(other)
@@ -313,7 +302,7 @@ fn parse_input_responses(params: &Map<String, Value>) -> Result<ElicitAction, Re
 }
 
 struct ParsedCall {
-    args_map: Map<String, Value>,
+    args: Value,
     effect_bytes: Vec<u8>,
     explicit_place: Option<Value>,
     effective_place: Option<Value>,
@@ -359,12 +348,12 @@ fn parse_call(server: &Server, call: &CallParams) -> Option<ParsedCall> {
     };
     let args_raw = parsed.args.as_deref()?;
     let unwrapped = args_text(args_raw.get());
-    let Value::Object(args_map) = serde_json::from_str::<Value>(&unwrapped).ok()? else {
+    let args @ Value::Object(_) = serde_json::from_str(&unwrapped).ok()? else {
         return None;
     };
     let effect_bytes = args_raw.get().as_bytes().to_vec();
     Some(ParsedCall {
-        args_map,
+        args,
         effect_bytes,
         explicit_place,
         effective_place,
@@ -424,7 +413,7 @@ fn inspect_form(
     replies: &Replies,
     call_name: &str,
     verbs: &[Value],
-    args_map: &Map<String, Value>,
+    args: &Value,
 ) -> Option<PreparedForm> {
     let codemode = verbs.iter().any(|v| {
         v["name"]
@@ -462,8 +451,8 @@ fn inspect_form(
         .iter()
         .map(Value::as_str)
         .collect::<Option<_>>()?;
-    let args_val = Value::Object(args_map.clone());
-    if host_node::wants::stray(&args_val, &schema).is_some() {
+    let args_map = args.as_object()?;
+    if host_node::wants::stray(args, &schema).is_some() {
         return None;
     }
     for req in &required {
@@ -501,8 +490,8 @@ fn inspect_form(
 }
 
 fn apply_answers(
-    parsed: &ParsedCall,
-    form: &PreparedForm,
+    parsed: ParsedCall,
+    form: PreparedForm,
     content: &Map<String, Value>,
 ) -> Result<CallParams, Refusal> {
     if content.len() != form.holes.len() {
@@ -515,7 +504,7 @@ fn apply_answers(
         .get("properties")
         .and_then(Value::as_object)
         .ok_or_else(|| Refusal::Internal("walked form lacks properties".into()))?;
-    let mut merged = parsed.args_map.clone();
+    let mut merged = parsed.args;
     for &(hole_name, expected_type) in &form.holes {
         let Some(value) = content.get(hole_name) else {
             return Err(Refusal::Params(format!(
@@ -536,29 +525,28 @@ fn apply_answers(
                 kind(value)
             )));
         }
-        merged.insert(hole_name.into(), value.clone());
+        merged[hole_name] = value.clone();
     }
-    let merged_value = Value::Object(merged);
-    if host_node::wants::stray(&merged_value, &form.schema).is_some() {
+    if host_node::wants::stray(&merged, &form.schema).is_some() {
         return Err(Refusal::Params(
             "completed arguments contain an unknown field".into(),
         ));
     }
     let mut envelope = Map::new();
-    envelope.insert("args".into(), merged_value);
-    if let Some(place) = &parsed.explicit_place {
-        envelope.insert("place".into(), place.clone());
-    }
-    if let Some(call_id) = &parsed.raw_call {
-        envelope.insert("call".into(), call_id.clone());
-    }
-    if let Some(view) = &parsed.view {
-        envelope.insert(VIEW_FIELD.into(), view.clone());
+    envelope.insert("args".into(), merged);
+    for (key, value) in [
+        ("place", parsed.explicit_place),
+        ("call", parsed.raw_call),
+        (VIEW_FIELD, parsed.view),
+    ] {
+        if let Some(value) = value {
+            envelope.insert(key.into(), value);
+        }
     }
     let raw = RawValue::from_string(Value::Object(envelope).to_string())
         .map_err(|e| Refusal::Internal(format!("failed to serialize completed call: {e}")))?;
     Ok(CallParams {
-        name: form.verb.clone(),
+        name: form.verb,
         arguments: Some(raw),
     })
 }
