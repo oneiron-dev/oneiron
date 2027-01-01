@@ -6,8 +6,9 @@
 //! - Valid loopback address without `--seats` -> refused (never calls `TcpListener::bind`).
 //! - Valid loopback address -> binds that loopback TCP socket only, publishes `<keys>/mcp-http-door`
 //!   and `status["mcp_http_door"]`, reads live `talk.lead.defaults` (`mcp.http_*`) limits and
-//!   `<keys>/mcp-books.json` FRESH on every request, and dispatches every request through
-//!   `host_mcp::http::serve_verified_books_stream` (the landed access rule).
+//!   `<keys>/mcp-books.json` on every request, and dispatches every request through
+//!   `host_mcp::http::serve_verified_books_stream` (the landed access rule). Only a stalled or
+//!   disconnected Owner's door leaves the last live limits in force, or the shipped caps if cold.
 //! - A connection that sends nothing waits for its first byte beside the workers and takes none of
 //!   them ([`Stage`]); it is still told `408` when its live `mcp.http_io_ms` is over.
 //! - The stop ends every wait on the Owner's door ([`DoorWait`]), also when a supplied listener
@@ -16,9 +17,7 @@
 use host_mcp::Replies;
 use host_mcp::http::books::BooksAccess;
 use host_mcp::http::{DEFAULT_HTTP_IO_TIMEOUT, Limits, serve_verified_books_stream};
-use host_node::door::{
-    LoopbackListen, McpHttpController, SILENT_AFTER, mcp_books_in, mcp_http_door_in,
-};
+use host_node::door::{LoopbackListen, McpHttpController, mcp_books_in, mcp_http_door_in};
 use host_node::forms::Forms;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -47,6 +46,9 @@ const LOOK_LATEST: Duration = Duration::from_millis(5);
 
 /// How long a connection is silent before the Owner's door is asked for its bound.
 const ASK_BOUND_AFTER: Duration = Duration::from_millis(100);
+
+/// Total budget for a live limits read, including a reconnect on a lost connection.
+const LIVE_LIMITS_WAIT: Duration = Duration::from_millis(500);
 
 /// How long one wait on the Owner's door lasts before the stop is looked at again.
 const DOOR_SLICE: Duration = Duration::from_millis(100);
@@ -135,8 +137,7 @@ struct Stage {
 }
 
 impl Stage {
-    /// How long `silent` may stay so, once that is known: a door that does not tell it in time
-    /// leaves the default.
+    /// How long `silent` may stay so, once its bound is known.
     fn bound_of(&self, silent: &Silent) -> Option<Duration> {
         let (asked_at, bound) = self.bound?;
         (asked_at >= silent.since).then_some(bound)
@@ -198,6 +199,7 @@ struct WorkerPool {
     forms: Arc<Forms>,
     replies_pool: RepliesPool,
     conn_stop: Arc<AtomicBool>,
+    last_limits: Mutex<Option<Limits>>,
     stage: Mutex<Stage>,
     /// A connection came to the stage, or the stop did.
     arrived: Condvar,
@@ -222,6 +224,7 @@ impl WorkerPool {
             forms,
             replies_pool,
             conn_stop,
+            last_limits: Mutex::new(None),
             stage: Mutex::new(Stage {
                 silent: VecDeque::new(),
                 room: SILENT_ROOM,
@@ -301,10 +304,41 @@ impl WorkerPool {
         });
     }
 
+    fn last_limits(&self) -> MutexGuard<'_, Option<Limits>> {
+        self.last_limits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Always ask first, without holding the cache lock. Only transport failures can use an
+    /// earlier answer; a refusal or malformed snapshot must reach the HTTP server as an error.
+    fn resolve_live_limits(&self, conn: &mut Option<UnixStream>) -> io::Result<Limits> {
+        let live = read_live_limits_on_with_wait(
+            conn,
+            &self.owner_door,
+            &self.conn_stop,
+            LIVE_LIMITS_WAIT,
+        );
+        match live {
+            Ok(limits) => {
+                *self.last_limits() = Some(limits);
+                Ok(limits)
+            }
+            Err(err)
+                if !self.conn_stop.load(Ordering::Acquire) && transient_door_error(err.kind()) =>
+            {
+                *conn = None;
+                let cached = *self.last_limits();
+                Ok(cached.unwrap_or_else(shipped_default_limits))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Asks for the live bound beside the looks and the workers, on a connection of its own.
     fn ask_bound(&self) {
         let asked_at = Instant::now();
-        let limits = read_live_limits_on(&mut None, &self.owner_door, &self.conn_stop);
+        let limits = self.resolve_live_limits(&mut None);
         let bound = limits.ok().and_then(|limits| limits.io_timeout());
         let mut stage = self.stage();
         stage.bound = Some((asked_at, bound.unwrap_or(DEFAULT_HTTP_IO_TIMEOUT)));
@@ -337,7 +371,7 @@ impl WorkerPool {
 
     fn worker_loop(self: Arc<Self>) {
         // Clone `Forms` ONCE per persistent worker thread and keep a reusable Unix connection to
-        // `owner_door` for `read_live_limits_on` instead of reconnecting per HTTP request.
+        // `owner_door` for live limits instead of reconnecting per HTTP request.
         let mut forms = (*self.forms).clone();
         let mut owner_conn: Option<UnixStream> = None;
         loop {
@@ -361,7 +395,7 @@ impl WorkerPool {
             let Some(job) = job else {
                 return;
             };
-            let limits = read_live_limits_on(&mut owner_conn, &self.owner_door, &self.conn_stop);
+            let limits = self.resolve_live_limits(&mut owner_conn);
             let mut access = BooksAccess::new_for_bound(
                 self.books_path.clone(),
                 self.keys_dir.clone(),
@@ -804,12 +838,40 @@ fn ask_owner_door(
     Ok(answer)
 }
 
-/// Reads the live limits on the connection kept in `conn`, else on a new one. Only a connection
-/// whose last question was answered whole is kept: the next line on it answers the next question.
+fn transient_door_error(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::TimedOut
+            | ErrorKind::WouldBlock
+            | ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionReset
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::NotFound
+    )
+}
+
+fn shipped_default_limits() -> Limits {
+    Limits::from_lead_defaults(&json!({"Map": {"mcp": {"Map": {}}}}))
+        .expect("an empty mcp group selects the shipped limits")
+}
+
+#[cfg(test)]
 fn read_live_limits_on(
     conn: &mut Option<UnixStream>,
     owner_door: &Path,
     conn_stop: &AtomicBool,
+) -> io::Result<Limits> {
+    read_live_limits_on_with_wait(conn, owner_door, conn_stop, host_node::door::SILENT_AFTER)
+}
+
+/// Reads the live limits on the connection kept in `conn`, else on a new one. Only a connection
+/// whose last question was answered whole is kept: the next line on it answers the next question.
+fn read_live_limits_on_with_wait(
+    conn: &mut Option<UnixStream>,
+    owner_door: &Path,
+    conn_stop: &AtomicBool,
+    budget: Duration,
 ) -> io::Result<Limits> {
     let question = json!({
         "jsonrpc": "2.0",
@@ -820,7 +882,7 @@ fn read_live_limits_on(
     let question = format!("{question}\n");
     let wait = DoorWait {
         stop: conn_stop,
-        end: Instant::now() + SILENT_AFTER,
+        end: Instant::now() + budget,
     };
     let mut lost = false;
     let reply = loop {
@@ -873,7 +935,7 @@ fn parse_live_limits(reply: Value) -> io::Result<Limits> {
             "setting.read talk.lead.defaults returned no output",
         )
     })?;
-    Limits::from_lead_defaults(output)
+    Limits::from_lead_defaults(output).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
 }
 
 fn now_unix_secs() -> u64 {
@@ -1151,6 +1213,79 @@ mod tests {
         stopped
             .recv_timeout(Duration::from_secs(2))
             .expect("the stop hangs on an Owner's door where nobody accepts");
+    }
+
+    #[test]
+    fn stalled_owner_door_falls_back_to_last_known_and_shipped_limits_without_500() {
+        let machine = proofs_host::Machine::new();
+        let owner_door = machine.folder().join("owner.door");
+        let (door, at) = served(&owner_door);
+        let issuer = "https://issuer.example.test".to_owned();
+        let books = Books::new(issuer, "mcp".to_owned(), Vec::new()).expect("books");
+        books
+            .save_atomic(&door.pool.books_path)
+            .expect("save books");
+
+        let stalled = || {
+            let _silent = UnixListener::bind(&owner_door).expect("nobody accepts here");
+            let started = Instant::now();
+            let client = says(at, &request(at));
+            // Observe the limits alongside the HTTP request, on the same stalled door.
+            let limits = door.pool.resolve_live_limits(&mut None).expect("fallback");
+            let answer = answer_on(client);
+            let took = started.elapsed();
+            assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+            assert!(took < Duration::from_secs(2), "answered after {took:?}");
+            fs::remove_file(&owner_door).expect("remove silent door");
+            limits
+        };
+        let live = |ms: u64| {
+            at_a_door(
+                machine.folder(),
+                |_| Some(lead_defaults(json!({"http_io_ms": {"Int": ms}}))),
+                |path| {
+                    std::os::unix::fs::symlink(path, &owner_door).expect("live door");
+                    let answer = answer_on(says(at, &request(at)));
+                    assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+                },
+            );
+            fs::remove_file(&owner_door).expect("remove live door");
+            let limits = door
+                .pool
+                .last_limits()
+                .expect("this request read live limits");
+            assert_eq!(limits.io_ms(), Some(ms));
+        };
+
+        let cold = stalled();
+        assert_eq!(cold.header_bytes(), Some(64 * 1024));
+        assert_eq!(cold.body_bytes(), Some(32 * 1024 * 1024));
+        assert_eq!(cold.io_timeout(), None);
+        live(250);
+        assert_eq!(stalled().io_ms(), Some(250));
+        live(100);
+    }
+
+    #[test]
+    fn malformed_setting_read_answer_still_fails_closed() {
+        let machine = proofs_host::Machine::new();
+        let mut replies = [
+            json!({"id": 1, "error": {"data": {"word": "gate.not_available_here"}}}),
+            lead_defaults(json!({"http_io_ms": {"Int": 250}})),
+            lead_defaults(json!({"http_io_ms": {"Int": 0}})),
+        ]
+        .into_iter();
+        at_a_door(
+            machine.folder(),
+            |_| replies.next(),
+            |owner_door| {
+                let (door, _) = served(owner_door);
+                let read = || door.pool.resolve_live_limits(&mut None);
+                assert_eq!(read().unwrap_err().kind(), ErrorKind::InvalidData);
+                assert_eq!(read().unwrap().io_ms(), Some(250));
+                assert_eq!(read().unwrap_err().kind(), ErrorKind::InvalidData);
+            },
+        );
     }
 
     #[test]
