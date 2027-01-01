@@ -2483,19 +2483,18 @@ fn exported(view: &dyn View, op: Operation, ran: &[String]) -> Result<Booking, R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core_body::part_a::setting::SET;
     use crate::open::{OpenArgs, Start, StoreAt};
     use crate::tables::keys;
+    use crate::walk::{
+        bench::{at as times, done, local_work, owner},
+        paired::land,
+    };
     use crate::{CallAnswer, CallReq, tick};
     use core_decls::setting::{SettingPlace, SlotValue};
     use core_secret::Keystore;
+    use proofs_host::openings::plain;
     use std::sync::Arc;
-
-    fn times(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
 
     fn open() -> Gate {
         OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), times(1_000))
@@ -2505,33 +2504,24 @@ mod tests {
             .unwrap()
     }
 
-    fn set(gate: &mut Gate, slot: &SlotValue, owner: bool, ms: u64) -> CallAnswer {
-        let args = postcard::to_allocvec(slot).unwrap();
-        let call = CallId::of(&[&args, &ms.to_le_bytes()]);
+    fn outsider_sets(gate: &mut Gate, slot: &SlotValue, ms: u64) -> CallAnswer {
+        let call = CallId::of(&[slot.key.as_str().as_bytes(), &ms.to_le_bytes()]);
         let t = times(ms);
-        let presented = if owner {
-            gate.present_signing_key(call, t).unwrap()
-        } else {
-            let mut other = Keystore::in_memory();
-            let key = other.generate();
-            let msg = gate.challenge_for(call, t).message();
-            core_people::Presented::Key {
-                key: other.public(&key).unwrap(),
-                signature: other
-                    .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                    .unwrap(),
-            }
+        let mut outsider = Keystore::in_memory();
+        let key = outsider.generate();
+        let msg = gate.challenge_for(call, t).message();
+        let presented = core_people::Presented::Key {
+            key: outsider.public(&key).unwrap(),
+            signature: outsider
+                .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                .unwrap(),
         };
         gate.call(
             CallReq {
                 call,
                 presented,
-                verb: crate::core_body::part_a::setting::SET,
-                input: core_pack_api::ActInput {
-                    args,
-                    ..Default::default()
-                }
-                .encode(),
+                verb: SET,
+                input: plain(slot).encode(),
                 for_whom: None,
                 place: core_vault::log::log_place(),
             },
@@ -2540,8 +2530,7 @@ mod tests {
     }
 
     fn owner_sets(gate: &mut Gate, slot: &SlotValue, ms: u64) {
-        let answer = set(gate, slot, true, ms);
-        assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+        done(owner(gate, SET, plain(slot), ms));
         let (_, signer) = gate.setting_slot_signed_act(&slot.key, slot.place).unwrap();
         assert_eq!(signer, Holder::person(gate.first_person().unwrap().0));
     }
@@ -2565,7 +2554,7 @@ mod tests {
         for (i, (key, value)) in choices.into_iter().enumerate() {
             let slot = SlotValue { key, place, value };
             let ms = 1_100 + 2 * i as u64;
-            let denied = set(&mut g, &slot, false, ms);
+            let denied = outsider_sets(&mut g, &slot, ms);
             assert!(
                 matches!(&denied, CallAnswer::Refused { refusal, .. }
                 if !refusal.why.is_empty()),
@@ -2591,7 +2580,7 @@ mod tests {
             value: Value::Text("auto".into()),
         };
         assert!(matches!(
-            set(&mut g, &bad, true, 1_300),
+            owner(&mut g, SET, plain(&bad), 1300),
             CallAnswer::Refused { .. }
         ));
     }
@@ -2612,10 +2601,8 @@ mod tests {
         let (a, b) = (MachineId(g.machine), MachineId(peer.machine));
         let mut machine = peer.folded.machine.record(&b).unwrap().clone();
         machine.residence = core_machine::Residence(core_machine::ResidenceLevel::FullCopy as u8);
-        std::sync::Arc::make_mut(&mut g.folded)
-            .machine
-            .admit(machine);
-        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(a);
+        Arc::make_mut(&mut g.folded).machine.admit(machine);
+        Arc::make_mut(&mut g.folded).machine.set_home(a);
         let view = g.store.snapshot();
         // Both machines keep the same signed compare. Use that snapshot as B's last
         // full copy, before either decision was made.
@@ -2640,7 +2627,7 @@ mod tests {
             &peer.folded.grant,
             &core_vault::log::log_place(),
         ));
-        std::sync::Arc::make_mut(&mut g.folded).grant = part_from_rows(&grants).0.into();
+        Arc::make_mut(&mut g.folded).grant = part_from_rows(&grants).0.into();
         let machines = g.folded.machine.clone();
         let facts = HandOverOnCompare {
             kinds: &kinds,
@@ -2665,7 +2652,7 @@ mod tests {
                 Vec::new(),
             )))
         };
-        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(b);
+        Arc::make_mut(&mut g.folded).machine.set_home(b);
         let report = g.receive(b, vec![decision(1_020)], times(1_030));
         assert_eq!(report.taken, 1, "{:?}", report.refused);
         let head = HandOverTermEvidence::current(&g.store.snapshot()).unwrap();
@@ -2678,13 +2665,13 @@ mod tests {
             account_epoch: 3,
             expires_at: None,
         };
-        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(a);
+        Arc::make_mut(&mut g.folded).machine.set_home(a);
         g.set_authority_snapshot(snapshot);
         assert_eq!(
             g.home_change(snapshot),
             Some(AuthorityInvalidation::Handover)
         );
-        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(b);
+        Arc::make_mut(&mut g.folded).machine.set_home(b);
         let snapshot = AuthoritySnapshot {
             contact_generation: 2,
             ..snapshot
@@ -2795,7 +2782,7 @@ mod tests {
         };
         for (at, choice) in [(1_100, &mode), (1_101, &lease)] {
             assert!(matches!(
-                set(&mut g, choice, false, at),
+                outsider_sets(&mut g, choice, at),
                 CallAnswer::Refused { .. }
             ));
             assert_eq!(mint(&g).unwrap().evidence(), local.evidence());
@@ -2887,19 +2874,7 @@ mod tests {
     fn claim(g: &mut Gate, kind: Name, ms: u64) -> core_run::TryId {
         let here = tick::due::run_here(g, Moment(ms));
         let work = core_run::WorkId::of(&[&ms.to_le_bytes()]);
-        let new = core_run::NewWork {
-            work,
-            kind: core_run::WorkKind::new(kind),
-            place: core_vault::log::log_place(),
-            paid: false,
-            named: [MachineId(g.machine)].into_iter().collect(),
-            root: None,
-            started_under: core_run::StartedUnder {
-                act: work.0,
-                grant: None,
-            },
-            parent: None,
-        };
+        let new = local_work(g, kind, work, core_vault::log::log_place());
         let (id, batch) = core_run::enqueue_and_start(
             &g.store.snapshot(),
             &here,
@@ -2910,8 +2885,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let commit = tick::CoreCommit::new(g, tick::VERB_TICK, &work.0.to_stored()).batch(batch);
-        tick::land(g, commit, times(ms)).unwrap();
+        land(g, batch, ms);
         id
     }
 
@@ -2922,15 +2896,27 @@ mod tests {
         let new = core_run::KEY_LEASE_MS;
         let machine = SettingPlace::Machine(g.machine);
         let mut only_new = open();
-        let canonical = SlotValue {
-            key: new.clone(),
-            place: SettingPlace::Vault,
-            value: Value::Int(72_000),
+        let set_lease = |g: &mut Gate, key, place, n, ms| {
+            owner_sets(
+                g,
+                &SlotValue {
+                    key,
+                    place,
+                    value: Value::Int(n),
+                },
+                ms,
+            )
         };
-        owner_sets(&mut only_new, &canonical, 1_100);
+        set_lease(
+            &mut only_new,
+            new.clone(),
+            SettingPlace::Vault,
+            72_000,
+            1100,
+        );
         for (ms, kind) in [
-            (1_101, tick::VERB_TICK),
-            (1_102, effect::rows::KIND_SEND_WORK),
+            (1101, tick::VERB_TICK),
+            (1102, effect::rows::KIND_SEND_WORK),
         ] {
             let id = claim(&mut only_new, kind, ms);
             let tr = core_run::read_try(&only_new.store.snapshot(), id).unwrap();
@@ -2949,15 +2935,7 @@ mod tests {
         {
             let ms = 2_000 + 10 * i as u64;
             if let Some((key, place, n)) = slot {
-                owner_sets(
-                    &mut g,
-                    &SlotValue {
-                        key,
-                        place,
-                        value: Value::Int(n),
-                    },
-                    ms,
-                );
+                set_lease(&mut g, key, place, n, ms);
             }
             for (kind, at) in [
                 (tick::VERB_TICK, ms + 1),
@@ -2966,12 +2944,7 @@ mod tests {
                 leases.push((claim(&mut g, kind, at), Moment(at + expected)));
             }
         }
-        let conflict = SlotValue {
-            key: new,
-            place: machine,
-            value: Value::Int(62_000),
-        };
-        owner_sets(&mut g, &conflict, 2_100);
+        set_lease(&mut g, new, machine, 62_000, 2100);
         let why = g.recheck_authority(Moment(2_101)).lease_conflict.unwrap();
         assert!(why.contains("61000") && why.contains("62000"));
         assert_eq!(tick::lease_ms(&g).unwrap_err().why, why);

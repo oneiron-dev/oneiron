@@ -44,14 +44,12 @@ fn mvcc_read_handle_matches_gate_call_and_isolates_snapshots_across_commits() {
     assert_eq!(vault.host().gate().seq(), new.seq());
 
     let (mut receipts, times) = request(&mut vault, RECEIPTS, ONE);
-    receipts.input = frame(
-        postcard::to_allocvec(&ReceiptsAsk {
-            from: Moment(0),
-            to: Moment(u64::MAX),
-            after: None,
-        })
-        .unwrap(),
-    );
+    receipts.input = proofs_host::openings::plain(&ReceiptsAsk {
+        from: Moment(0),
+        to: Moment(u64::MAX),
+        after: None,
+    })
+    .encode();
     let trace = Arc::new(Mutex::new(core_store::ReadTrace::default()));
     let got = handle.try_call_pure_read(&receipts, times, Some(trace.clone()));
     let PureReadOutcome::Done {
@@ -149,14 +147,13 @@ fn request_as(
     who: Option<&KeyHandle>,
     tag: &[u8],
     verb: Name,
-    target: Name,
 ) -> (CallReq, Times) {
     let at = Moment(vault.now());
     let times = Times {
         recording: at,
         authority: at,
     };
-    let call = CallId::of(&[verb.as_str().as_bytes(), target.as_str().as_bytes(), tag]);
+    let call = CallId::of(&[verb.as_str().as_bytes(), ONE.as_str().as_bytes(), tag]);
     let presented = match who {
         Some(key) => {
             let challenge = vault.host().gate().challenge_for(call, times);
@@ -172,7 +169,7 @@ fn request_as(
         CallReq {
             call,
             verb,
-            input: frame(postcard::to_allocvec(&target).unwrap()),
+            input: proofs_host::openings::plain(&ONE).encode(),
             presented,
             for_whom: None,
             place: log_place(),
@@ -194,106 +191,51 @@ fn pure_read_proof_served_by_read_handle_cannot_be_replayed_to_bind_key() {
     let ungranted = vault.let_in("ungranted", None);
     let handle = vault.host().gate().read_handle();
 
-    // 1. Owner pure read served via read_handle cannot be replayed to bind_key (matching Gate::call).
-    let (owner_req, owner_times) = request_as(&mut vault, None, b"owner-read-handle", ONE, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&owner_req, owner_times, None),
-        PureReadOutcome::Done { .. }
-    ));
-    let err = vault
-        .host()
-        .gate()
-        .bind_key(owner_req.call, &owner_req.presented, owner_times)
-        .expect_err("owner pure-read proof served by read_handle must not bind a key");
-    assert_eq!(err.word, core_gate::words::CALL_ID_REUSED);
+    let consumed = |vault: &mut Vault, req: &CallReq, times| {
+        let err = vault
+            .host()
+            .gate()
+            .bind_key(req.call, &req.presented, times)
+            .expect_err("the proof was already consumed");
+        assert_eq!(err.word, core_gate::words::CALL_ID_REUSED);
+    };
+    for (role, key) in [("owner", None), ("member", Some(&member.key))] {
+        let tag = format!("{role}-read-handle");
+        let (req, times) = request_as(&mut vault, key, tag.as_bytes(), ONE);
+        let outcome = handle.try_call_pure_read(&req, times, None);
+        assert!(
+            matches!(outcome, PureReadOutcome::Done { .. }),
+            "{tag}: {outcome:?}"
+        );
+        consumed(&mut vault, &req, times);
 
-    let (owner_gate_req, owner_gate_times) =
-        request_as(&mut vault, None, b"owner-gate-call", ONE, ONE);
-    done(vault.host().call(owner_gate_req.clone()), &ONE);
-    let gate_err = vault
-        .host()
-        .gate()
-        .bind_key(
-            owner_gate_req.call,
-            &owner_gate_req.presented,
-            owner_gate_times,
-        )
-        .expect_err("owner pure-read proof served by Gate::call must not bind a key");
-    assert_eq!(gate_err.word, core_gate::words::CALL_ID_REUSED);
+        let tag = format!("{role}-gate-call");
+        let (req, times) = request_as(&mut vault, key, tag.as_bytes(), ONE);
+        done(vault.host().call(req.clone()), &ONE);
+        consumed(&mut vault, &req, times);
+    }
 
-    // 2. Non-Owner pure read served via read_handle cannot be replayed to bind_key (matching Gate::call).
-    let (member_req, member_times) = request_as(
-        &mut vault,
-        Some(&member.key),
-        b"member-read-handle",
-        ONE,
-        ONE,
-    );
-    assert!(matches!(
-        handle.try_call_pure_read(&member_req, member_times, None),
-        PureReadOutcome::Done { .. }
-    ));
-    let err = vault
-        .host()
-        .gate()
-        .bind_key(member_req.call, &member_req.presented, member_times)
-        .expect_err("non-owner pure-read proof served by read_handle must not bind a key");
-    assert_eq!(err.word, core_gate::words::CALL_ID_REUSED);
-
-    let (member_gate_req, member_gate_times) =
-        request_as(&mut vault, Some(&member.key), b"member-gate-call", ONE, ONE);
-    done(vault.host().call(member_gate_req.clone()), &ONE);
-    let gate_err = vault
-        .host()
-        .gate()
-        .bind_key(
-            member_gate_req.call,
-            &member_gate_req.presented,
-            member_gate_times,
-        )
-        .expect_err("non-owner pure-read proof served by Gate::call must not bind a key");
-    assert_eq!(gate_err.word, core_gate::words::CALL_ID_REUSED);
-
-    // 3. Post-proof Refused on read_handle also records the call id so its proof cannot replay.
-    let (refused_req, refused_times) = request_as(
-        &mut vault,
-        Some(&ungranted.key),
-        b"post-proof-refused",
-        ONE,
-        ONE,
-    );
-    let PureReadOutcome::Refused(reason) =
-        handle.try_call_pure_read(&refused_req, refused_times, None)
-    else {
-        panic!("caller without power must be refused");
+    // A caller proved before the grant check spends its proof even if that check fails.
+    let (req, times) = request_as(&mut vault, Some(&ungranted.key), b"post-proof-refused", ONE);
+    let PureReadOutcome::Refused(reason) = handle.try_call_pure_read(&req, times, None) else {
+        panic!("caller without power must be refused")
     };
     assert_eq!(reason.word, core_grant::words::MISSING_POWER);
-    let err = vault
-        .host()
-        .gate()
-        .bind_key(refused_req.call, &refused_req.presented, refused_times)
-        .expect_err("post-proof refused read must not bind a key");
-    assert_eq!(err.word, core_gate::words::CALL_ID_REUSED);
-
-    // 4. Pre-proof Refused must not pollute reads_answered: a valid handshake for the same call id still binds.
-    let (valid_req, pre_times) = request_as(
-        &mut vault,
-        Some(&member.key),
-        b"pre-proof-refused",
-        ONE,
-        ONE,
-    );
-    let mut bad_req = valid_req.clone();
-    bad_req.presented = Presented::OneMachine;
+    consumed(&mut vault, &req, times);
+    let (valid, times) = request_as(&mut vault, Some(&member.key), b"pre-proof-refused", ONE);
+    let bad = CallReq {
+        presented: Presented::OneMachine,
+        ..valid.clone()
+    };
     assert!(matches!(
-        handle.try_call_pure_read(&bad_req, pre_times, None),
+        handle.try_call_pure_read(&bad, times, None),
         PureReadOutcome::Refused(_)
     ));
     vault
         .host()
         .gate()
-        .bind_key(valid_req.call, &valid_req.presented, pre_times)
-        .expect("pre-proof refusal must not pollute reads_answered");
+        .bind_key(valid.call, &valid.presented, times)
+        .expect("a refusal before proof verification leaves it usable");
 }
 
 #[test]
@@ -312,99 +254,45 @@ fn agent_pure_read_with_due_grant_last_use_defers_to_gate_writer() {
         grant_keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
         SettingValue::Int((2 * DAY_MS) as i64),
     );
-    let initial_use =
+    let last_use = |vault: &mut Vault| {
         core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant)
-            .expect("give records initial last use");
-
-    // Same day as give: pure reads (direct and nested) run on the read handle.
-    let (day0_req, day0_times) = request_as(&mut vault, Some(&agent.key), b"agent-day0", ONE, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&day0_req, day0_times, None),
-        PureReadOutcome::Done { .. }
-    ));
-    let (pair0_req, pair0_times) =
-        request_as(&mut vault, Some(&agent.key), b"agent-pair-day0", PAIR, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&pair0_req, pair0_times, None),
-        PureReadOutcome::Done { .. }
-    ));
-
-    // Day 1 (>= 1 day since give): pure read defers to Gate writer, which records last_uses.
-    vault.tick_after(DAY_MS);
-    let (day1_req, day1_times) = request_as(&mut vault, Some(&agent.key), b"agent-day1", ONE, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&day1_req, day1_times, None),
-        PureReadOutcome::NeedsGateThread
-    ));
-    assert_eq!(
-        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
-        Some(initial_use)
-    );
-    done(vault.host().call(day1_req), &ONE);
-    assert_eq!(
-        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
-        Some(day1_times.recording)
-    );
-
-    // Subsequent pure reads on the same day succeed on the read handle.
-    let (day1_again, day1_again_times) =
-        request_as(&mut vault, Some(&agent.key), b"agent-day1-again", ONE, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&day1_again, day1_again_times, None),
-        PureReadOutcome::Done { .. }
-    ));
-
-    // Nested pure read whose pack Grant last-use is also >= 1 day old defers via nested run,
-    // then succeeds on the read handle once served by Gate::call.
-    let (pair1_req, pair1_times) =
-        request_as(&mut vault, Some(&agent.key), b"agent-pair-day1", PAIR, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&pair1_req, pair1_times, None),
-        PureReadOutcome::NeedsGateThread
-    ));
-    done(vault.host().call(pair1_req), &PAIR);
-    let (pair1_again, pair1_again_times) = request_as(
-        &mut vault,
-        Some(&agent.key),
-        b"agent-pair-day1-again",
-        PAIR,
-        ONE,
-    );
-    assert!(matches!(
-        handle.try_call_pure_read(&pair1_again, pair1_again_times, None),
-        PureReadOutcome::Done { .. }
-    ));
-
-    // Continuing daily reads past the 2-day pause window never triggers grant.paused.
-    vault.tick_after(DAY_MS);
-    let (day2_req, day2_times) = request_as(&mut vault, Some(&agent.key), b"agent-day2", ONE, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&day2_req, day2_times, None),
-        PureReadOutcome::NeedsGateThread
-    ));
-    done(vault.host().call(day2_req), &ONE);
-    assert_eq!(
-        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
-        Some(day2_times.recording)
-    );
-
-    vault.tick_after(DAY_MS);
-    let (day3_req, day3_times) = request_as(&mut vault, Some(&agent.key), b"agent-day3", ONE, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&day3_req, day3_times, None),
-        PureReadOutcome::NeedsGateThread
-    ));
-    done(vault.host().call(day3_req), &ONE);
-    assert_eq!(
-        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
-        Some(day3_times.recording)
-    );
-    let (day3_again, day3_again_times) =
-        request_as(&mut vault, Some(&agent.key), b"agent-day3-again", ONE, ONE);
-    assert!(matches!(
-        handle.try_call_pure_read(&day3_again, day3_again_times, None),
-        PureReadOutcome::Done { .. }
-    ));
+            .expect("grant has an initial last use")
+    };
+    let serve = |vault: &mut Vault, verb: Name, day, writer_due: bool| {
+        let tag = format!("agent-day-{day}-writer-{writer_due}");
+        let (req, times) = request_as(vault, Some(&agent.key), tag.as_bytes(), verb.clone());
+        let before = last_use(vault);
+        let result = handle.try_call_pure_read(&req, times, None);
+        assert_eq!(last_use(vault), before);
+        if writer_due {
+            assert!(
+                matches!(result, PureReadOutcome::NeedsGateThread),
+                "{tag}, {verb}: {result:?}"
+            );
+            done(vault.host().call(req), &verb);
+            assert_eq!(last_use(vault), times.recording);
+        } else {
+            assert!(
+                matches!(result, PureReadOutcome::Done { .. }),
+                "{tag}, {verb}: {result:?}"
+            );
+        }
+    };
+    for verb in [ONE, PAIR] {
+        serve(&mut vault, verb, 0, false);
+    }
+    for day in 1..=3 {
+        let before = last_use(&mut vault);
+        vault.tick_after(DAY_MS);
+        assert_eq!(last_use(&mut vault), before);
+        serve(&mut vault, ONE, day, true);
+        serve(&mut vault, ONE, day, false);
+        if day == 1 {
+            // The inner pack's own Grant is still due after the direct read.
+            serve(&mut vault, PAIR, day, true);
+            serve(&mut vault, PAIR, day, false);
+        }
+    }
 }
 
 #[test]
@@ -412,7 +300,6 @@ fn gate_registers_lineage_by_source_index_on_open() {
     use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
     use core_memory::lineage::LINEAGE_BY_SOURCE;
     use core_memory::shapes::KIND_RECORD;
-    use core_pack_api::ActInput;
     use core_rows::memory::Source;
     use core_rows::scope::level;
     use core_rows::store::{RowKey, View};
@@ -431,11 +318,7 @@ fn gate_registers_lineage_by_source_index_on_open() {
         origin: b"gate-lineage-index-derived".to_vec(),
         occurred: None,
     };
-    let frame = ActInput {
-        place: Some(place),
-        args: postcard::to_allocvec(&put).expect("encode PutRecordInput"),
-        ..ActInput::default()
-    };
+    let frame = proofs_host::openings::at(place, &put);
     let derived: RowKey = decode(&done(vault.owner_frame(PUT_RECORD, frame, place), &PUT_RECORD).0);
 
     let snapshot = vault.host().gate().store_snapshot();
@@ -449,18 +332,30 @@ fn gate_registers_lineage_by_source_index_on_open() {
     );
 }
 
+fn create_note(v: &mut Vault, kind: &str, title: &str, text: &str) -> pack_notes::forms::Created {
+    let args = pack_notes::forms::CreateArgs {
+        kind: kind.into(),
+        title: title.into(),
+        text: text.into(),
+        tags: Vec::new(),
+        about: Vec::new(),
+        overrides: Default::default(),
+        source: core_rows::memory::Source::UserStated,
+        written_from: Vec::new(),
+        origin: None,
+    };
+    v.owner(pack_notes::verbs::CREATE, &args, log_place())
+}
+
 mod read_view_settings {
     use super::*;
     use core_decls::setting::PlaceKind;
     use core_gate::call::read_view::PureReadOutcome as OffLoop;
     use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
     use core_pack_api::Answer;
-    use core_rows::memory::Source;
     use core_rows::scope::Place;
     use core_rows::store::RowKey;
-    use pack_notes::forms::{
-        CreateArgs, Created, KindArgs, KindNamed, KindSeen, ListArgs, NoteSeen,
-    };
+    use pack_notes::forms::{KindArgs, KindNamed, KindSeen, ListArgs, NoteSeen};
     use pack_notes::note_kinds::{Extraction, Level, Retention};
     use pack_notes::{keys, kinds, verbs};
     use proofs_host::Build;
@@ -478,14 +373,14 @@ mod read_view_settings {
     }
 
     fn same(v: &mut Vault, verb: Name, args: Vec<u8>) -> Vec<u8> {
-        let (mut request, times) = request_as(v, None, b"off-loop", verb.clone(), ONE);
+        let (mut request, times) = request_as(v, None, b"off-loop", verb.clone());
         request.input = frame(args.clone());
         let view = v.host().gate().read_view();
         let got = view.eval_pure_read(request, times, times);
         let OffLoop::Done(CallAnswer::Done { output, .. }) = got else {
             panic!("{verb} did not finish on the snapshot: {got:?}");
         };
-        let (mut request, _) = request_as(v, None, b"inline", verb.clone(), ONE);
+        let (mut request, _) = request_as(v, None, b"inline", verb.clone());
         request.input = frame(args);
         assert_eq!(output, done(v.host().call(request), &verb).0);
         output
@@ -515,18 +410,7 @@ mod read_view_settings {
         };
         let answer = v.owner_answer(SET_AT_ROW, &slot, log_place());
         v.done_or_confirmed(answer, &SET_AT_ROW);
-        let note = CreateArgs {
-            kind: "memo".into(),
-            title: "Depth".into(),
-            text: "two metres".into(),
-            tags: Vec::new(),
-            about: Vec::new(),
-            overrides: Default::default(),
-            source: Source::UserStated,
-            written_from: Vec::new(),
-            origin: None,
-        };
-        let made: Created = v.owner(verbs::CREATE, &note, log_place());
+        let made = create_note(&mut v, "memo", "Depth", "two metres");
         let args = postcard::to_allocvec(&ListArgs::default()).unwrap();
         let notes: Vec<NoteSeen> = decode(&same(&mut v, verbs::LIST, args));
         assert_eq!(notes.len(), 1);

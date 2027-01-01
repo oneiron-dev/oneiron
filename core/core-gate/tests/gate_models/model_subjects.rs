@@ -1,6 +1,5 @@
-//! What a model can cite, from a row's declared kind and key alone: the prefix of its alias and its
-//! own long id. Every key here is written by its owner's own key function where the owner has one;
-//! the kept turn and the note it cites are read back out of a store.
+//! Model citations use the row's own key layout and the axes of its place.
+//! An ambiguous relationship must wait until its target can be resolved.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -75,108 +74,75 @@ fn entity(own: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, own)
 }
 
-/// The kinds with a prefix of their own: kind, key, prefix and the object's own long id.
-fn reserved() -> Vec<(Name, RowKey, &'static str, Id)> {
-    let own = id("own");
+// Keep the composite-key prefixes constant while varying the final subject.
+fn subjects(own: Id) -> Vec<(Name, RowKey, &'static str)> {
     let conversation = ConversationId(id("conversation"));
     let turn = TurnId(id("turn"));
+    let session = session_key(conversation, SessionId(own));
+    let message = message_key(conversation, turn, MessageId(own));
+    let claim = claim_key(EntityId(id("subject")), ClaimId(own));
+    let record = record_key(RecordId(own));
     vec![
-        (NOTE, entity(own), "no", own),
-        (PRIVATE_NOTE, entity(own), "no", own),
-        (KIND_PERSON, entity(own), "pr", own),
-        (TASK, entity(own), "tk", own),
-        (KIND_PROJECT, entity(own), "pj", own),
-        (KIND_ROOM_ROSTER, RowKey::by_id(TABLE_ROOM, own), "rm", own),
-        (
-            KIND_THREAD_AUDIENCE,
-            RowKey::by_id(TABLE_THREAD, own),
-            "th",
-            own,
-        ),
+        (NOTE, entity(own), "no"),
+        (PRIVATE_NOTE, entity(own), "no"),
+        (KIND_PERSON, entity(own), "pr"),
+        (TASK, entity(own), "tk"),
+        (KIND_PROJECT, entity(own), "pj"),
+        (KIND_ROOM_ROSTER, RowKey::by_id(TABLE_ROOM, own), "rm"),
+        (KIND_THREAD_AUDIENCE, RowKey::by_id(TABLE_THREAD, own), "th"),
         (
             TABLE_CONVERSATION,
             conversation_key(ConversationId(own)),
             "cv",
-            own,
         ),
-        (
-            TABLE_SESSION,
-            session_key(conversation, SessionId(own)),
-            "ss",
-            own,
-        ),
-        (TABLE_TURN, turn_key(conversation, TurnId(own)), "tn", own),
-        (
-            TABLE_MESSAGE,
-            message_key(conversation, turn, MessageId(own)),
-            "ms",
-            own,
-        ),
-        (CODE_RUN, record_key(RecordId(own)), "rn", own),
-        (KIND_WORK, work_key(WorkId(own)), "wk", own),
+        (TABLE_SESSION, session, "ss"),
+        (TABLE_TURN, turn_key(conversation, TurnId(own)), "tn"),
+        (TABLE_MESSAGE, message, "ms"),
+        (CODE_RUN, record.clone(), "rn"),
+        (KIND_WORK, work_key(WorkId(own)), "wk"),
+        (Name::new("memory.contact"), entity(own), "en"),
+        (Name::new("calendar.event"), entity(own), "en"),
+        (Name::new("memory.record"), record.clone(), "rc"),
+        (Name::new("mail.message"), record, "rc"),
+        (Name::new("memory.claim"), claim.clone(), "cl"),
+        (Name::new("crm.cadence"), claim, "cl"),
     ]
 }
 
-/// Ordinary things of the core and of any pack, in Memory's shared tables.
-fn ordinary() -> Vec<(Name, RowKey, &'static str, Id)> {
-    let own = id("own");
-    let on_claim = claim_key(EntityId(id("subject")), ClaimId(own));
-    vec![
-        (Name::new("memory.contact"), entity(own), "en", own),
-        (Name::new("calendar.event"), entity(own), "en", own),
-        (
-            Name::new("memory.record"),
-            record_key(RecordId(own)),
-            "rc",
-            own,
-        ),
-        (
-            Name::new("mail.message"),
-            record_key(RecordId(own)),
-            "rc",
-            own,
-        ),
-        (Name::new("memory.claim"), on_claim.clone(), "cl", own),
-        (Name::new("crm.cadence"), on_claim, "cl", own),
-    ]
-}
-
-/// Memory's own kinds are ordinary things that are known: each answers in its own table and layout,
-/// and in no other shared table does one pass for an ordinary thing of that table.
 #[test]
 fn known_memory_kinds_in_wrong_table_name_nothing() {
     let tables = tables();
-    let (own, subject) = (id("own"), id("subject"));
-    let on_entity = entity(own);
-    let on_record = record_key(RecordId(own));
-    let on_claim = claim_key(EntityId(subject), ClaimId(own));
-
-    let kind = Name::new("memory.claim");
-    assert_eq!(
-        Gate::model_subject(&tables, &kind, &on_claim),
-        Some(("cl", own))
-    );
-    assert_eq!(Gate::model_subject(&tables, &kind, &entity(subject)), None);
-    assert_eq!(Gate::model_subject(&tables, &kind, &on_entity), None);
-    assert_eq!(Gate::model_subject(&tables, &kind, &on_record), None);
-    let one_id = RowKey::by_id(TABLE_CLAIM, own);
-    assert_eq!(Gate::model_subject(&tables, &kind, &one_id), None);
-
-    let kind = Name::new("memory.record");
-    assert_eq!(
-        Gate::model_subject(&tables, &kind, &on_record),
-        Some(("rc", own))
-    );
-    assert_eq!(Gate::model_subject(&tables, &kind, &on_entity), None);
-    assert_eq!(Gate::model_subject(&tables, &kind, &on_claim), None);
-
-    let kind = Name::new("memory.contact");
-    assert_eq!(
-        Gate::model_subject(&tables, &kind, &on_entity),
-        Some(("en", own))
-    );
-    assert_eq!(Gate::model_subject(&tables, &kind, &on_record), None);
-    assert_eq!(Gate::model_subject(&tables, &kind, &on_claim), None);
+    let own = id("own");
+    for (kind, key, prefix) in subjects(own) {
+        assert_eq!(
+            Gate::model_subject(&tables, &kind, &key),
+            Some((prefix, own)),
+            "{kind}"
+        );
+    }
+    let subject = id("subject");
+    let claim = claim_key(EntityId(subject), ClaimId(own));
+    let keys = [entity(own), record_key(RecordId(own)), claim];
+    for (valid, kind) in ["memory.contact", "memory.record", "memory.claim"]
+        .into_iter()
+        .enumerate()
+    {
+        for (i, key) in keys.iter().enumerate() {
+            if i != valid {
+                assert_eq!(
+                    Gate::model_subject(&tables, &Name::new(kind), key),
+                    None,
+                    "{kind}"
+                );
+            }
+        }
+    }
+    for malformed in [entity(subject), RowKey::by_id(TABLE_CLAIM, own)] {
+        assert_eq!(
+            Gate::model_subject(&tables, &Name::new("memory.claim"), &malformed),
+            None
+        );
+    }
 }
 
 #[test]
@@ -266,20 +232,17 @@ fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() {
     let tables = tables();
     let homes = ["a", "b"].map(|name| home_room_of(ProjectId(id(name))));
     let pool = [id("a"), id("b"), id("c"), id("d"), homes[0], homes[1]];
-    let kinds = reserved().into_iter().chain(ordinary()).collect::<Vec<_>>();
+    let kinds = pool.map(subjects);
     let any = 0..pool.len();
     let cases = (
-        0..kinds.len(),
+        0..kinds[0].len(),
         any.clone(),
         any.clone(),
         uniform3(option::of(any)),
     );
     let held = hold("model_subjects", cases, |(kind, own, world, axes)| {
-        let (kind, key, prefix, _) = &kinds[kind];
+        let (kind, key, prefix) = &kinds[own][kind];
         let (own, world) = (pool[own], pool[world]);
-        let mut key = key.clone();
-        let hangs_on = key.key.len() - 33;
-        key.key.splice(hangs_on.., own.to_stored());
         let axis = |at: Option<usize>| at.map_or(Axis::Whole, |at| Axis::One(pool[at]));
         let [facet, relationship, project] = axes.map(axis);
         let place = Place {
@@ -289,7 +252,7 @@ fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() {
             project,
         };
 
-        let named = Gate::model_subjects(&tables, kind, &key, place);
+        let named = Gate::model_subjects(&tables, kind, key, place);
         claim(
             named.first() == Some(&(*prefix, own)),
             "the row's own answer comes first",

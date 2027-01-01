@@ -1,36 +1,18 @@
-//! The tests of the table of verbs (`core_gate_read::verbs`) that build it from this crate's tables of declarations
-//! (`tables::tests`): they stood in `verbs.rs` before the Gate was cut in three, and a test below this crate cannot name it.
+//! Build and attach core, compiled, sandbox and organ verb bodies.
 
 use super::*;
 use crate::tables::tests::{
     apply, core, core_verbs, install_active, mail, n, place, store_with_core,
 };
 use crate::tables::{build_tables, jobs_for_schedule};
-use core_base::register::{Name, Refusal};
-use core_pack_api::{ActContext, Answer, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, Version};
-use core_pack_api::{BodyForm, ContentHash, VerbDecl};
-use core_pack_api::CompiledBody;
+use crate::walk::verbs::verbs;
+use core_pack_api::{Answer, BodyForm, CompiledBody, ContentHash, Declaration, VerbDecl, Version};
 use core_pack::{CORE, Here, Tables};
-use core_rows::store::View;
 use core_store::Store;
 use std::sync::Arc;
 
-struct Body {
-    pin: Pin,
-}
-impl CompiledBody for Body {
-    fn pin(&self) -> Pin {
-        self.pin.clone()
-    }
-    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Ok(Answer::default())
-    }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
 fn body_of(decl: &Declaration) -> Arc<dyn CompiledBody + Send + Sync> {
-    Arc::new(Body { pin: decl.pin() })
+    Arc::new(verbs(decl.pin(), |_| Ok(Answer::default())))
 }
 
 fn table_for(store: &Store, compiled: &[Declaration], bodies: &[Arc<dyn CompiledBody + Send + Sync>]) -> (Tables, VerbTable) {
@@ -68,14 +50,12 @@ fn pk_4_a_packs_verbs_and_jobs_run_here_only_when_installed_on_and_the_body_matc
     let m = mail(Version::new(1, 0, 0));
     let compiled = std::slice::from_ref(&m);
 
-    // Installed, as a candidate: nothing of it runs.
     let (_, b) = core_pack::install(&store.snapshot(), &m, place()).unwrap();
     apply(&mut w, b);
     let (_, verbs) = table_for(&store, compiled, &[body_of(&m)]);
     assert_eq!(verbs.here_of(&n("mail")), Some(Here::Candidate));
     assert!(verbs.get(&n("mail.message.send")).is_none());
 
-    // Its test passes: active, and the body here matches the pin.
     let verdict = core_pack::Verdict { hash: m.content_hash(), passed: true };
     apply(&mut w, core_pack::record_verdict(&store.snapshot(), &n("mail"), verdict, place()).unwrap());
     let (tables, verbs) = table_for(&store, compiled, &[body_of(&m)]);
@@ -83,24 +63,20 @@ fn pk_4_a_packs_verbs_and_jobs_run_here_only_when_installed_on_and_the_body_matc
     assert_eq!(verbs.of_pack(&n("mail")).count(), 2);
     assert!(jobs_for_schedule(&tables, &verbs).contains(&n("mail.sweep")));
 
-    // The body here was built for another pin: its verbs are passed on, its jobs do not run here.
     let other = mail(Version::new(1, 1, 0));
     let (tables, verbs) = table_for(&store, compiled, &[body_of(&other)]);
     assert_eq!(verbs.here_of(&n("mail")), Some(Here::PassedOn));
     assert!(matches!(verbs.get(&n("mail.message.send")).map(|r| &r.body), Some(VerbBody::NotHere)));
     assert!(!jobs_for_schedule(&tables, &verbs).contains(&n("mail.sweep")));
-    // No body at all: the same.
     let (_, verbs) = table_for(&store, compiled, &[]);
     assert!(matches!(verbs.get(&n("mail.message.list")).map(|r| &r.body), Some(VerbBody::NotHere)));
 
-    // Switched off: not in the table.
     apply(&mut w, core_pack::switch_off(&store.snapshot(), &n("mail"), place()).unwrap());
     let (tables, verbs) = table_for(&store, compiled, &[body_of(&m)]);
     assert!(verbs.get(&n("mail.message.send")).is_none());
     assert!(!verbs.runs_here(&n("mail")));
     assert!(jobs_for_schedule(&tables, &verbs).contains(&core_checkin::JOB_RUNG_WAIT), "the core's jobs stay");
 
-    // Removed: not in the table either.
     apply(&mut w, core_pack::remove(&store.snapshot(), &n("mail"), place()).unwrap());
     let (_, verbs) = table_for(&store, compiled, &[body_of(&m)]);
     assert_eq!(verbs.here_of(&n("mail")), Some(Here::Removed));
@@ -158,9 +134,7 @@ fn only_a_javascript_pin_can_supply_sandbox_hook_source() {
     assert_eq!(verbs.sandbox_code(&wasm.name), None);
 }
 
-/// Need G32 (PK6, PK22): an organ pack in force is passed on until the Gate's organ host has the build it pins, and
-/// then its verbs and jobs run here. The runner and the organ host are bound apart: either may come first, and
-/// neither undoes what the other bound.
+// PK6, PK22. A callable organ needs both a pinned build and its matching host declaration.
 #[test]
 fn up5_organ_and_runner_attach_in_either_order() {
     let (store, mut w) = store_with_core();
@@ -197,7 +171,6 @@ fn up5_organ_and_runner_attach_in_either_order() {
         assert!(verbs.runs_here(&n("mail")) && verbs.runs_here(&n("lamp")));
     }
 
-    // A host that did not declare the pinned build: the pack stays passed on.
     let (_, verbs) = table_for(&store, &[], &[]);
     verbs.attach_organ_host(&|_| false);
     assert!(matches!(body(&verbs, "mail.message.send"), Some(VerbBody::NotHere)));

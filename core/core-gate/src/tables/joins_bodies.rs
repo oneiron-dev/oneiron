@@ -1,4 +1,5 @@
 //! Signed Gate calls through a real owner vault.
+use crate::call::tests::rooted::enrol_args;
 use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use crate::core_body::part_a::scope::{
     ADD_TO_ROOM, ADD_TO_THREAD, MAKE_ROOM, Nothing, REMOVE_FROM_THREAD, RoomAdd, START_THREAD,
@@ -10,7 +11,7 @@ use crate::core_body::part_b::{
     },
     checkin::ANSWER,
     grant::{GIVE, Give, TAKE_BACK, TakeBack},
-    people::{ENROL_KEY, EnrolKeyArgs},
+    people::ENROL_KEY,
 };
 use crate::open::vault_place as vault;
 use crate::types::{CallAnswer, CallId};
@@ -22,7 +23,6 @@ use core_decls::grant::{Holder, powers, roles};
 use core_grant::{GrantKind, Reach};
 use core_pack_api::{Answer, BodyForm, Declaration, VerbDecl, Version};
 use core_people::PersonId;
-use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_rows::scope::{Axis, Moment, Place, level};
 use core_rows::store::{RowKey, View};
 use core_scope::log::History;
@@ -69,16 +69,7 @@ impl Bench {
         let person = self.admit(label);
         let keys = &mut self.gate.keystore;
         let key = keys.generate();
-        let public = keys.public(&key).unwrap();
-        let class = KeyClass::Device;
-        let message = possession_message(self.gate.folded.vault.vault(), person, public, class);
-        let possession = keys.sign(&key, PURPOSE_KEY_POSSESSION, &message).unwrap();
-        let enrol = EnrolKeyArgs {
-            person,
-            key: public,
-            class,
-            possession: Some(possession),
-        };
+        let enrol = enrol_args(self.gate.folded.vault.vault(), person, keys, &key);
         let owner = self.owner;
         let held = match self.sign(owner, ENROL_KEY, &enrol, vault()) {
             CallAnswer::Held { held, .. } => held,

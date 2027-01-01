@@ -483,28 +483,14 @@ pub(crate) fn forget(gate: &mut Gate, gone: &[RowKey]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tick::tiers::{Told as TickTold, copies_to_move};
     use core_base::register::Name;
     use core_pack_api::tier_of::ToldThing;
+    use core_rows::store::BlobHash;
+    use core_store::{CopyKept, LargeKept};
 
-    /// A mover of one row with two files: the page names the pairs of the first, and the second is kept at these.
-    struct TwoFiles {
-        second: Vec<Pair>,
-        told: Vec<Vec<Pair>>,
-    }
-
-    impl Mover for TwoFiles {
-        fn told(&mut self, _thing: &RowKey, pairs: &[Pair]) {
-            self.told.push(pairs.to_vec());
-        }
-
-        fn keeps_elsewhere(&self, _thing: &RowKey, pairs: &[Pair]) -> bool {
-            !same_pairs(&self.second, pairs)
-        }
-    }
-
-    #[test]
-    fn a_thing_told_the_pairs_the_page_names_is_told_on_while_a_file_of_it_is_elsewhere() {
-        let pair = |level| Pair {
+    fn pair(level: i32) -> Pair {
+        Pair {
             packing: Packing {
                 codec: Codec::Zstd,
                 level,
@@ -512,212 +498,108 @@ mod tests {
                 one_unit: false,
             },
             spot: Spot::Folder,
-        };
-        let key = RowKey::new(Name::new("test.file"), b"album".to_vec());
+        }
+    }
+
+    fn check_move(page: &[Pair], second: &[Pair], want: &[Pair], move_it: bool) {
+        let kind = Name::new("test.file");
+        let key = RowKey::new(kind.clone(), b"album".to_vec());
         let thing = Thing {
             key: key.clone(),
-            kind: Name::new("test.file"),
+            kind,
             bytes: 2,
             age_ms: 0,
             unused_ms: 0,
             place: core_vault::log::log_place(),
-            kept: vec![pair(9)],
+            kept: page.to_vec(),
             file: true,
             made_from_rows: false,
         };
         let asked = Asked {
             things: vec![thing],
-            spaces: Vec::new(),
+            spaces: vec![],
         };
-        let pairs = vec![pair(9)];
+        let answer = ToldThing {
+            key: key.clone(),
+            pairs: want.to_vec(),
+        };
         let told = Told {
-            things: vec![ToldThing { key, pairs }],
+            things: vec![answer],
         };
-        // Every file of the row at the pairs it is told: it is kept there, and passed over.
-        let mut whole = TwoFiles {
-            second: vec![pair(9)],
-            told: Vec::new(),
+        let files = vec![
+            (BlobHash::of(b"file-1"), page.to_vec()),
+            (BlobHash::of(b"file-2"), second.to_vec()),
+        ];
+        let files = BTreeMap::from([(key.clone(), files)]);
+        let mut mover = TickTold {
+            files: &files,
+            things: vec![],
         };
-        assert_eq!(tell(&asked, &told, &mut whole), 0);
-        assert!(whole.told.is_empty());
-        // Its second file elsewhere: the row is not kept there, and the mover is told.
-        let mut half = TwoFiles {
-            second: vec![pair(3)],
-            told: Vec::new(),
-        };
-        assert_eq!(tell(&asked, &told, &mut half), 1);
-        assert_eq!(half.told, [vec![pair(9)]]);
+        assert_eq!(
+            tell(&asked, &told, &mut mover),
+            usize::from(move_it),
+            "{page:?} {second:?} {want:?}"
+        );
+        if move_it {
+            assert_eq!(mover.things, [(key, want.to_vec())]);
+        } else {
+            assert!(mover.things.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_thing_told_the_pairs_the_page_names_is_told_on_while_a_file_of_it_is_elsewhere() {
+        let (p, q) = (pair(9), pair(3));
+        check_move(&[p], &[p], &[p], false);
+        check_move(&[p], &[q], &[p], true);
+        check_move(&[p, p], &[p], &[p, p], true);
+        check_move(&[p, q], &[q, p], &[p, q], false);
     }
 
     #[test]
     fn tier_of_comparison_preserves_duplicate_pair_multiplicity() {
-        use crate::tick::tiers::{Told as TickTold, copies_to_move};
-        use core_rows::store::BlobHash;
-        use core_store::{CopyKept, LargeKept};
-
-        let pair = |level| Pair {
-            packing: Packing {
-                codec: Codec::Zstd,
-                level,
-                piece_bytes: 1 << 20,
-                one_unit: false,
-            },
-            spot: Spot::Folder,
+        // Every ordered list of up to four copies at two distinct levels.
+        let mut lists = Vec::new();
+        for len in 0..=4 {
+            for bits in 0..(1 << len) {
+                let levels = (0..len).map(|n| {
+                    if bits & (1 << n) == 0 {
+                        pair(3)
+                    } else {
+                        pair(9)
+                    }
+                });
+                lists.push(levels.collect::<Vec<_>>());
+            }
+        }
+        let counts = |pairs: &[Pair]| {
+            [3, 9].map(|level| pairs.iter().filter(|p| p.packing.level == level).count())
         };
-        let p = pair(9);
-        let q = pair(3);
-
-        // Multiset equality: order is ignored, duplicate pair multiplicity is preserved.
-        assert!(!same_pairs(&[p], &[p, p]));
-        assert!(!same_pairs(&[p, p], &[p]));
-        assert!(same_pairs(&[p, p], &[p, p]));
-        assert!(same_pairs(&[p, q], &[q, p]));
-        assert!(same_pairs(&[p, p, q], &[q, p, p]));
-        assert!(!same_pairs(&[p, p, q], &[p, q, q]));
-        assert!(!same_pairs(&[p, q, p], &[p, q]));
-        assert!(same_pairs(&[], &[]));
-
-        let key = RowKey::new(Name::new("test.file"), b"two-copies".to_vec());
-        let make_asked = |kept: Vec<Pair>| Asked {
-            things: vec![Thing {
-                key: key.clone(),
-                kind: Name::new("test.file"),
-                bytes: 2,
-                age_ms: 0,
-                unused_ms: 0,
-                place: core_vault::log::log_place(),
-                kept,
-                file: true,
-                made_from_rows: false,
-            }],
-            spaces: Vec::new(),
-        };
-        let make_told = |pairs: Vec<Pair>| Told {
-            things: vec![ToldThing {
-                key: key.clone(),
-                pairs,
-            }],
-        };
-
-        // `tell()` must not skip when a second copy at the same pair is requested or dropped.
-        let mut add_copy = TwoFiles {
-            second: vec![p, p],
-            told: Vec::new(),
-        };
-        assert_eq!(
-            tell(&make_asked(vec![p]), &make_told(vec![p, p]), &mut add_copy),
-            1
-        );
-        assert_eq!(add_copy.told, [vec![p, p]]);
-
-        let mut drop_copy = TwoFiles {
-            second: vec![p],
-            told: Vec::new(),
-        };
-        assert_eq!(
-            tell(&make_asked(vec![p, p]), &make_told(vec![p]), &mut drop_copy),
-            1
-        );
-        assert_eq!(drop_copy.told, [vec![p]]);
-
-        let mut diff_counts = TwoFiles {
-            second: vec![p, q, q],
-            told: Vec::new(),
-        };
-        assert_eq!(
-            tell(
-                &make_asked(vec![p, p, q]),
-                &make_told(vec![p, q, q]),
-                &mut diff_counts
-            ),
-            1
-        );
-        assert_eq!(diff_counts.told, [vec![p, q, q]]);
-
-        // Reordered multisets with identical multiplicities are skipped.
-        let mut reordered = TwoFiles {
-            second: vec![q, p, p],
-            told: Vec::new(),
-        };
-        assert_eq!(
-            tell(
-                &make_asked(vec![p, q, p]),
-                &make_told(vec![q, p, p]),
-                &mut reordered
-            ),
-            0
-        );
-        assert!(reordered.told.is_empty());
-
-        // `tick::tiers::Told::keeps_elsewhere` catches a second file missing the duplicate copy.
-        let h1 = BlobHash::of(b"file-1");
-        let h2 = BlobHash::of(b"file-2");
-        let files_missing_copy =
-            BTreeMap::from([(key.clone(), vec![(h1, vec![p, p]), (h2, vec![p])])]);
-        let mut tick_mover = TickTold {
-            files: &files_missing_copy,
-            things: Vec::new(),
-        };
-        assert_eq!(
-            tell(
-                &make_asked(vec![p, p]),
-                &make_told(vec![p, p]),
-                &mut tick_mover
-            ),
-            1
-        );
-        assert_eq!(tick_mover.things, [(key.clone(), vec![p, p])]);
-
-        let files_reordered =
-            BTreeMap::from([(key.clone(), vec![(h1, vec![p, q]), (h2, vec![q, p])])]);
-        let mut tick_same = TickTold {
-            files: &files_reordered,
-            things: Vec::new(),
-        };
-        assert_eq!(
-            tell(
-                &make_asked(vec![p, q]),
-                &make_told(vec![p, q]),
-                &mut tick_same
-            ),
-            0
-        );
-        assert!(tick_same.things.is_empty());
-
-        // `tick::tiers::copies_to_move` requests a move when copy multiplicity differs.
-        let cp_p = copies_for(&[p]).unwrap()[0];
-        let cp_q = copies_for(&[q]).unwrap()[0];
-        let kept_with = |pairs: &[CopyPair]| LargeKept {
-            plain_bytes: 2,
-            listed: true,
-            copies: pairs
-                .iter()
-                .map(|&pair| CopyKept {
-                    pair,
-                    bytes: 2,
-                    last_read_good: 1,
-                    missing: false,
-                })
-                .collect(),
-        };
-        let want_two = (vec![p, p], vec![cp_p, cp_p]);
-        assert_eq!(
-            copies_to_move(&kept_with(&[cp_p]), Some(&want_two)),
-            Some(vec![cp_p, cp_p])
-        );
-        assert_eq!(
-            copies_to_move(&kept_with(&[cp_p, cp_p]), Some(&want_two)),
-            None
-        );
-        let want_one = (vec![p], vec![cp_p]);
-        assert_eq!(
-            copies_to_move(&kept_with(&[cp_p, cp_p]), Some(&want_one)),
-            Some(vec![cp_p])
-        );
-        let want_swapped = (vec![q, p], vec![cp_q, cp_p]);
-        assert_eq!(
-            copies_to_move(&kept_with(&[cp_p, cp_q]), Some(&want_swapped)),
-            None
-        );
+        for page in &lists {
+            let kept = LargeKept {
+                plain_bytes: 2,
+                listed: true,
+                copies: copies_for(page)
+                    .unwrap()
+                    .into_iter()
+                    .map(|pair| CopyKept {
+                        pair,
+                        bytes: 2,
+                        last_read_good: 1,
+                        missing: false,
+                    })
+                    .collect(),
+            };
+            for want in &lists {
+                let same = counts(page) == counts(want);
+                assert_eq!(same_pairs(page, want), same, "{page:?} {want:?}");
+                check_move(page, want, want, !same && !want.is_empty());
+                let request = (want.clone(), copies_for(want).unwrap());
+                assert_eq!(
+                    copies_to_move(&kept, Some(&request)),
+                    (!same).then_some(request.1)
+                );
+            }
+        }
     }
 }

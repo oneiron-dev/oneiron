@@ -29,26 +29,47 @@ pub(super) fn home() -> Place {
 pub(super) fn encode<T: Serialize>(a: &T) -> Vec<u8> {
     postcard::to_allocvec(a).unwrap()
 }
+#[track_caller]
+pub(super) fn meter_refuses<T: std::fmt::Debug>(
+    result: Result<T, core_base::register::Refusal>,
+    expected: &str,
+) {
+    let refusal = result.unwrap_err();
+    assert_eq!(refusal.word.as_str(), expected, "{refusal}");
+}
+
+#[track_caller]
 pub(super) fn done(a: CallAnswer) -> (Vec<u8>, Receipt) {
     match a {
         CallAnswer::Done { output, receipt } => (output, receipt),
         other => panic!("{other:?}"),
     }
 }
+pub(super) fn owner_request(
+    g: &Gate,
+    call: CallId,
+    verb: Name,
+    input: &ActInput,
+    place: Place,
+    ms: u64,
+) -> CallReq {
+    CallReq {
+        call,
+        verb,
+        input: input.encode(),
+        presented: g.present_signing_key(call, at(ms)).unwrap(),
+        place,
+        for_whom: None,
+    }
+}
 pub(super) fn host(g: &mut Gate, name: &str, verb: &str, args: Vec<u8>, ms: u64) -> Vec<u8> {
     let call = CallId::of(&[name.as_bytes()]);
-    let req = CallReq {
-        call,
-        verb: Name::parse(verb).unwrap(),
-        input: ActInput {
-            args,
-            ..Default::default()
-        }
-        .encode(),
-        presented: g.present_signing_key(call, at(ms)).unwrap(),
-        place: core_vault::log::log_place(),
-        for_whom: None,
+    let input = ActInput {
+        args,
+        ..Default::default()
     };
+    let place = core_vault::log::log_place();
+    let req = owner_request(g, call, Name::parse(verb).unwrap(), &input, place, ms);
     done(g.call(req, at(ms))).0
 }
 pub(super) fn tick(g: &mut Gate, t: u64) {
@@ -139,16 +160,8 @@ impl Meter {
             amount: Some(amount),
             args: action.as_bytes().to_vec(),
             ..Default::default()
-        }
-        .encode();
-        let req = CallReq {
-            call,
-            verb: self.buy,
-            input,
-            place: home(),
-            presented: g.present_signing_key(call, at(ms)).unwrap(),
-            for_whom: None,
         };
+        let req = owner_request(g, call, self.buy, &input, home(), ms);
         let request = IssuerRequest {
             issuer: MachineId(g.machine()),
             generation: 1,
@@ -175,7 +188,25 @@ impl Meter {
         (req, quote)
     }
 }
-pub(super) fn invite(g: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
+pub(super) struct Device {
+    pub(super) person: core_people::PersonId,
+    keys: Keystore,
+    key: core_secret::KeyHandle,
+}
+
+impl Device {
+    pub(super) fn sign(&self, g: &Gate, req: &mut CallReq, ms: u64) {
+        let msg = g.challenge_for(req.call, at(ms)).message();
+        req.presented = core_people::Presented::Key {
+            key: self.keys.public(&self.key).unwrap(),
+            signature: self
+                .keys
+                .sign(&self.key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                .unwrap(),
+        };
+    }
+}
+pub(super) fn invite(g: &mut Gate) -> Device {
     let invitation = people::InviteArgs {
         kind: core_people::PersonKind::Human,
         label: "Bob".into(),
@@ -216,11 +247,7 @@ pub(super) fn invite(g: &mut Gate) -> (core_people::PersonId, Keystore, core_sec
             call,
             verb: people::ACCEPT_INVITE,
             presented: presented.clone(),
-            input: ActInput {
-                args: encode(&args),
-                ..Default::default()
-            }
-            .encode(),
+            input: proofs_host::openings::plain(&args).encode(),
             for_whom: None,
             place: core_vault::log::log_place(),
         }
@@ -228,5 +255,9 @@ pub(super) fn invite(g: &mut Gate) -> (core_people::PersonId, Keystore, core_sec
     let body = g.prepare_invitee_accept(&accept(None), at(1300)).unwrap();
     let signed = core_vault::SignedAct::sign(body, &keys, &key).unwrap();
     done(g.call(accept(Some(signed)), at(1300)));
-    (bob.person, keys, key)
+    Device {
+        person: bob.person,
+        keys,
+        key,
+    }
 }

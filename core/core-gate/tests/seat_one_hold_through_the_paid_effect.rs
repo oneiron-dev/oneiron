@@ -14,7 +14,9 @@ use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
 };
-use issuer::{Disk, Meter, at, decode, done, encode, home, host, id, install, invite, tick};
+use issuer::{
+    Disk, Meter, at, decode, done, encode, home, host, id, install, invite, meter_refuses, tick,
+};
 
 use core_rows::{
     scope::Moment,
@@ -319,13 +321,7 @@ fn issuer_race_and_commit_fault() {
     let a: Admission = decode(&encode(&g.reserve_metered(&r1, &q, at(2000)).unwrap()));
     let (r2, wire) = rx.recv().unwrap();
     let q2: Quote = decode(&wire);
-    assert_eq!(
-        g.reserve_metered(&r2, &q2, at(2000))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_no_room"
-    );
+    meter_refuses(g.reserve_metered(&r2, &q2, at(2000)), "gate.meter_no_room");
     assert!(g.read_metered(q2.effect, at(2000)).unwrap().is_none());
     denied(g.call(r1.clone(), at(2000)), "gate.meter_conflict");
     denied(g.call_metered(r2, &q2, &a, at(2000)), "gate.meter_conflict");
@@ -377,22 +373,12 @@ fn allow_billing(g: &mut Gate, person: core_people::PersonId) {
 fn metered_reopen_chain() {
     let f = Fixture::new();
     let mut g = install(f.open(1000), declaration());
-    let (bob, keys, key) = invite(&mut g);
-    allow_billing(&mut g, bob);
-    let l = METER.line(&mut g, bob.0, UnitClass::Cash);
+    let bob = invite(&mut g);
+    allow_billing(&mut g, bob.person);
+    let l = METER.line(&mut g, bob.person.0, UnitClass::Cash);
     let (mut req, mut q) = METER.order(&g, l, "remote", "nested", 8, 2000);
-    let challenge = g.challenge_for(req.call, at(2000));
-    req.presented = core_people::Presented::Key {
-        key: keys.public(&key).unwrap(),
-        signature: keys
-            .sign(
-                &key,
-                core_people::proof::PURPOSE_CALLER_PROOF,
-                &challenge.message(),
-            )
-            .unwrap(),
-    };
-    q.person = bob.0;
+    bob.sign(&g, &mut req, 2000);
+    q.person = bob.person.0;
     let a = g.reserve_metered(&req, &q, at(2000)).unwrap();
     drop(g);
     let mut g = f.open(2010);
@@ -416,7 +402,7 @@ fn metered_reopen_chain() {
     let mut g = f.open(2100);
     let asks: Vec<checkin::OpenAskSeen> =
         decode(&host(&mut g, "asks", "checkin.open_asks", vec![], 2200));
-    let ask = asks.iter().find(|a| a.asker == bob).unwrap();
+    let ask = asks.iter().find(|a| a.asker == bob.person).unwrap();
     let go = checkin::AnswerArgs {
         ask: ask.ask,
         effect: ask.effect,
@@ -488,12 +474,9 @@ fn subscription_start_and_end() {
     };
     let mut stale = q.clone();
     stale.restrictions[0].version = id("old");
-    assert_eq!(
-        g.reserve_metered(&turn, &stale, at(2000))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_unavailable"
+    meter_refuses(
+        g.reserve_metered(&turn, &stale, at(2000)),
+        "gate.meter_unavailable",
     );
     let a = g.reserve_metered(&turn, &q, at(2000)).unwrap();
     done(g.call_metered(turn, &q, &a, at(2000)));
@@ -505,13 +488,7 @@ fn subscription_start_and_end() {
     assert_eq!((r.slots_used, r.cash), (1, Some(0)));
     let mut job = job;
     job.presented = g.present_signing_key(job.call, at(2400)).unwrap();
-    assert_eq!(
-        g.reserve_metered(&job, &jq, at(2400))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_no_room"
-    );
+    meter_refuses(g.reserve_metered(&job, &jq, at(2400)), "gate.meter_no_room");
     let e = end("turn empty", 2100, 3101);
     let r = g.finish_metered(&a.lease, &e, at(3200)).unwrap();
     assert_eq!(g.finish_metered(&a.lease, &e, at(3300)).unwrap(), r);
@@ -519,12 +496,9 @@ fn subscription_start_and_end() {
     assert_eq!((r.slots_used, r.count.spent, r.cash), (0, 2, Some(0)));
     job.presented = g.present_signing_key(job.call, at(3400)).unwrap();
     jq.parents = q.parents.clone();
-    assert_eq!(
-        g.reserve_metered(&job, &jq, at(3400))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_unavailable"
+    meter_refuses(
+        g.reserve_metered(&job, &jq, at(3400)),
+        "gate.meter_unavailable",
     );
     jq.restrictions = q.restrictions.clone();
     let a = g.reserve_metered(&job, &jq, at(3400)).unwrap();
@@ -567,12 +541,9 @@ fn measured_hold_survives_all_settlers() {
         end("early", 1500, 2000),
         end("future", 2100, 4000),
     ] {
-        assert_eq!(
-            g.finish_metered(&a.lease, &bad, at(2200))
-                .unwrap_err()
-                .word
-                .as_str(),
-            "gate.meter_invalid_end"
+        meter_refuses(
+            g.finish_metered(&a.lease, &bad, at(2200)),
+            "gate.meter_invalid_end",
         );
     }
     assert_eq!(read(&g, &a), r);
@@ -601,34 +572,25 @@ fn measured_hold_survives_all_settlers() {
     assert!(r.indexed);
     assert_eq!(r.intents[0].1, IntentState::Closed);
     let over = end("over", 2400, 7400);
-    assert_eq!(
-        g.finish_metered(&a.lease, &over, at(7500))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_invalid_end"
+    meter_refuses(
+        g.finish_metered(&a.lease, &over, at(7500)),
+        "gate.meter_invalid_end",
     );
     let stale = Lease {
         take: a.lease.take + 1,
         ..a.lease.clone()
     };
     let e = end("bill", 2400, 3401);
-    assert_eq!(
-        g.finish_metered(&stale, &e, at(7500))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_conflict"
+    meter_refuses(
+        g.finish_metered(&stale, &e, at(7500)),
+        "gate.meter_conflict",
     );
     assert_eq!(read(&g, &a), r);
     let r = settle(&mut g, &a, &e, 4);
     assert_eq!((r.cash, r.count.spent), (Some(4), 4));
-    assert_eq!(
-        g.finish_metered(&a.lease, &end("different", 2400, 3401), at(8200))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_conflict"
+    meter_refuses(
+        g.finish_metered(&a.lease, &end("different", 2400, 3401), at(8200)),
+        "gate.meter_conflict",
     );
     assert_eq!(read(&g, &a), r);
     let (fixed, _) = METER.order(&g, l, "C", "fixed", 3, 8300);

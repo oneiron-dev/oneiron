@@ -1,16 +1,13 @@
-//! A paid read at the door (needs WEB-N2 and G21): a verb whose body asks a far side that charges for each request,
-//! in a Gate with a scripted far side. The request leaves once for its act; the act run again is handed the first
-//! answer; the receipt states the cost the body read from it, and the act's hold on a line is settled at that cost.
+//! Paid reads spend once. Replay must keep the original price, scrubbed answer and hold.
 
-use super::issuer::{at, decode, done, encode, tick};
+use super::issuer::{at, decode, done, encode, host, owner_request, tick};
 use core_base::register::{Name, Refusal};
 use core_base::{Id, Purpose};
 use core_decls::secret::{RequestClass, RequestShape};
 use core_decls::setting::{Loss, SlotValue, Value};
 use core_gate::effect::{FirstAnswer, LookUp, OutsidePort, SendOutcome, paid_read_of};
 use core_gate::open::{OpenArgs, Start, StoreAt};
-use core_gate::tick::TickBudget;
-use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports};
+use core_gate::{CallAnswer, CallId, Gate, Ports};
 use core_line::{HeldFor, HoldStage, LineId, LineSpec, Unit, UnitClass};
 use core_machine::MachineId;
 use core_pack_api::{
@@ -22,21 +19,15 @@ use core_rows::scope::Place;
 use core_rows::store::{Expected, RowKey, View};
 use core_secret::Keystore;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const PACK: Name = Name::new("finder");
-/// Asks the far side and quotes no money: no line covers the read.
 const SEARCH: Name = Name::new("finder.search");
-/// The same on the line its caller names, for the amount its caller quotes.
 const SEARCH_ON_A_LINE: Name = Name::new("finder.search_on_a_line");
-/// Asks no far side and states a cost all the same.
-const BOAST: Name = Name::new("finder.boast");
-/// Priced by `finder.price` per credit (2 credits per search), optional place line.
+// Priced per credit. Each search costs two credits.
 const SEARCH_PRICED: Name = Name::new("finder.search_priced");
-/// Mixed act: paid read costing 7 plus a journalled outside effect on the same hold.
 const SEARCH_AND_SEND: Name = Name::new("finder.search_and_send");
-/// Plain read verb (unrelated to a pending paid search).
 const DESCRIBE: Name = Name::new("finder.describe");
 const EXIT: Name = Name::new("finder.exit");
 const ASK: Name = Name::new("finder.exit.ask");
@@ -46,7 +37,6 @@ const USE: Name = Name::new("finder.use");
 const UNIT: Name = Name::new("finder.unit.cents");
 const PRICE: Name = Name::new("finder.price");
 const TURNED_AWAY: Name = Name::new("finder.turned_away");
-/// What the far side says each request cost.
 const COST: u64 = 7;
 
 fn declaration() -> Declaration {
@@ -59,20 +49,17 @@ fn declaration() -> Declaration {
     let ask = PortOperation::new(ASK, Reach::ReadOutside, FORM, FORM);
     let send = PortOperation::new(SEND, Reach::EffectOutside, FORM, FORM);
     d.ports_offered = vec![PortDecl::new(EXIT, FORM, FORM).with(ask).with(send)];
-    d.requests.shapes = vec![
-        RequestShape {
-            host: "api.finder.example".into(),
-            method: "POST".into(),
-            path: "/search".into(),
-            class: RequestClass::Pay,
-        },
-        RequestShape {
-            host: "api.finder.example".into(),
-            method: "POST".into(),
-            path: "/notify".into(),
-            class: RequestClass::Write,
-        },
-    ];
+    d.requests.shapes = [
+        ("/search", RequestClass::Pay),
+        ("/notify", RequestClass::Write),
+    ]
+    .map(|(path, class)| RequestShape {
+        host: "api.finder.example".into(),
+        method: "POST".into(),
+        path: path.into(),
+        class,
+    })
+    .into();
     d.keys = vec![core_decls::setting::KeyDecl::new(
         PRICE,
         Value::Int(8_000),
@@ -84,12 +71,15 @@ fn declaration() -> Declaration {
         answer_not_kept: true,
         ..VerbDecl::write(name, FORM, FORM, class.clone(), Undo::Unstated, &[USE])
     };
-    let mut on_a_line = write(SEARCH_ON_A_LINE).calling(EXIT, ASK);
-    on_a_line.losses = vec![Loss::MoneyLeaving];
-    on_a_line.money = Some(MoneyOut {
-        quote: Quote::Input { unit: UNIT },
-        payer: PayerLine::Input,
-    });
+    let on_a_line = |name| {
+        let mut verb = write(name).calling(EXIT, ASK);
+        verb.losses = vec![Loss::MoneyLeaving];
+        verb.money = Some(MoneyOut {
+            quote: Quote::Input { unit: UNIT },
+            payer: PayerLine::Input,
+        });
+        verb
+    };
     let mut priced = write(SEARCH_PRICED).calling(EXIT, ASK);
     priced.losses = vec![Loss::MoneyLeaving];
     priced.money = Some(MoneyOut {
@@ -99,29 +89,18 @@ fn declaration() -> Declaration {
         },
         payer: PayerLine::OfPlaceIfPresent,
     });
-    let mut mixed = write(SEARCH_AND_SEND)
-        .calling(EXIT, ASK)
-        .calling(EXIT, SEND);
-    mixed.losses = vec![Loss::MoneyLeaving];
-    mixed.money = Some(MoneyOut {
-        quote: Quote::Input { unit: UNIT },
-        payer: PayerLine::Input,
-    });
-    let describe = VerbDecl::read(DESCRIBE, FORM, FORM);
     d.verbs = vec![
         write(SEARCH).calling(EXIT, ASK),
-        on_a_line,
+        on_a_line(SEARCH_ON_A_LINE),
         priced,
-        mixed,
-        write(BOAST),
-        describe,
+        on_a_line(SEARCH_AND_SEND).calling(EXIT, SEND),
+        VerbDecl::read(DESCRIBE, FORM, FORM),
     ];
     d.words.error_words = vec![TURNED_AWAY];
     d
 }
 
-/// The pack's body: the question is its arguments, the far side's answer its output. `stale`: the next run lands
-/// nothing, as when a row it read has changed under it.
+// Fail the compare at commit, after the paid request has already left.
 #[derive(Default)]
 struct Body {
     stale: AtomicBool,
@@ -144,33 +123,29 @@ impl CompiledBody for Body {
             answer.output = b"finder-described".to_vec();
             return Ok(answer);
         }
-        if name != &BOAST {
-            let request = RequestFrame {
+        let request = |path: &str, body: Vec<u8>| {
+            RequestFrame {
                 host: "api.finder.example".into(),
                 method: "POST".into(),
-                path: "/search".into(),
-                body: decode::<ActInput>(input).args,
+                path: path.into(),
+                body,
                 ..Default::default()
-            };
-            let search = PortCall::new(EXIT, ASK);
-            let bytes = core
-                .call_port(&search, &request.encode(), None)
-                .answered()?;
-            let far = FarAnswer::read(&bytes).expect("the contract's form");
-            if far.status != 200 {
-                return Err(Refusal::new(TURNED_AWAY, far.status.to_string()));
             }
-            answer.output = far.body;
+            .encode()
+        };
+        let search = request("/search", decode::<ActInput>(input).args);
+        let result = core
+            .call_port(&PortCall::new(EXIT, ASK), &search, None)
+            .answered()?;
+        let far = FarAnswer::read(&result).expect("a paid answer");
+        if far.status != 200 {
+            return Err(Refusal::new(TURNED_AWAY, far.status.to_string()));
         }
+        answer.output = far.body;
         if name == &SEARCH_AND_SEND {
-            let notify = RequestFrame {
-                host: "api.finder.example".into(),
-                method: "POST".into(),
-                path: "/notify".into(),
-                body: b"followup".to_vec(),
-                ..Default::default()
-            };
-            let _ = core.call_port(&PortCall::new(EXIT, SEND), &notify.encode(), None);
+            let notice = request("/notify", b"followup".to_vec());
+            core.call_port(&PortCall::new(EXIT, SEND), &notice, None)
+                .journalled()?;
         }
         let amount = if name == &SEARCH_PRICED {
             let unit_price = cx
@@ -201,17 +176,15 @@ impl CompiledBody for Body {
     }
 }
 
-/// The far side: it keeps every request it is sent, and charges for each. Its answers are the scripted ones, then
-/// "hits of request N".
 #[derive(Default)]
 struct FarSide {
-    sent: Mutex<Vec<Vec<u8>>>,
+    sent: AtomicUsize,
     answers: Mutex<VecDeque<SendOutcome>>,
 }
 
 impl FarSide {
     fn sends(&self) -> usize {
-        self.sent.lock().unwrap().len()
+        self.sent.load(Ordering::SeqCst)
     }
     fn next(&self, outcome: SendOutcome) {
         self.answers.lock().unwrap().push_back(outcome);
@@ -219,20 +192,22 @@ impl FarSide {
 }
 
 impl OutsidePort for FarSide {
-    fn send(&self, _: Id, request: &[u8]) -> SendOutcome {
-        self.sent.lock().unwrap().push(request.to_vec());
-        let hits = format!("hits of request {}", self.sends());
-        let scripted = self.answers.lock().unwrap().pop_front();
-        scripted.unwrap_or_else(|| answered(200, &hits))
+    fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+        let n = self.sent.fetch_add(1, Ordering::SeqCst) + 1;
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| answered(&format!("hits of request {n}")))
     }
     fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
         LookUp::CannotTell
     }
 }
 
-fn answered(status: u16, body: &str) -> SendOutcome {
+fn answered(body: &str) -> SendOutcome {
     let far = FarAnswer {
-        status,
+        status: 200,
         body: body.into(),
         ..Default::default()
     };
@@ -251,7 +226,6 @@ fn cost() -> Option<Cost> {
     Some(Cost::actual(UNIT, COST))
 }
 
-/// A Gate with the pack installed, its body and its far side, and the moment of the next call.
 struct Bench {
     gate: Gate,
     body: Arc<Body>,
@@ -289,32 +263,16 @@ impl Bench {
 
     fn told(&mut self, call: &str, verb: Name, input: &ActInput, place: Place) -> CallAnswer {
         self.now += 10;
-        let call = CallId(id(call));
-        let presented = self.gate.present_signing_key(call, at(self.now)).unwrap();
-        let input = input.encode();
-        let req = CallReq {
-            call,
-            verb,
-            input,
-            presented,
-            place,
-            for_whom: None,
-        };
+        let req = owner_request(&self.gate, CallId(id(call)), verb, input, place, self.now);
         self.gate.call(req, at(self.now))
     }
 
-    /// A verb of the core's own that the Owner calls at the vault's own place.
     fn host(&mut self, verb: &str, args: Vec<u8>) -> Vec<u8> {
-        let input = ActInput {
-            args,
-            ..Default::default()
-        };
-        let verb = Name::parse(verb).unwrap();
+        self.now += 10;
         let name = format!("{verb} at {}", self.now);
-        done(self.told(&name, verb, &input, core_vault::log::log_place())).0
+        host(&mut self.gate, &name, verb, args, self.now)
     }
 
-    /// One telling of the act `call`: a search no line covers.
     fn search(&mut self, call: &str, question: &str) -> CallAnswer {
         let input = ActInput {
             args: question.into(),
@@ -323,8 +281,7 @@ impl Bench {
         self.told(call, SEARCH, &input, home())
     }
 
-    /// The Owner's line for searches, with a cap on it.
-    fn line(&mut self) -> LineId {
+    fn line(&mut self, ceiling: i64) -> LineId {
         let spec = LineSpec {
             payer: self.gate.first_person().unwrap().0,
             unit: Unit::new(UnitClass::Cash, UNIT),
@@ -335,24 +292,22 @@ impl Bench {
         let cap = SlotValue {
             key: core_line::KEY_CAP,
             place: core_line::cap_place(&line),
-            value: Value::Int(1_000),
+            value: Value::Int(ceiling),
         };
         self.host("setting.set", encode(&cap));
         line
     }
 
-    /// One telling of the act `call`: a search held for `quoted` on `line`.
-    fn search_on(&mut self, line: LineId, call: &str, quoted: u64) -> CallAnswer {
+    fn search_on(&mut self, line: LineId, verb: Name, call: &str, quoted: u64) -> CallAnswer {
         let input = ActInput {
             args: b"grey herons".to_vec(),
             payer: Some(line.0),
             amount: Some(quoted),
             ..Default::default()
         };
-        self.told(call, SEARCH_ON_A_LINE, &input, home())
+        self.told(call, verb, &input, home())
     }
 
-    /// The hold of the act `call`: how far it is, what it was charged, and what its effect was said to cost.
     fn hold(&self, call: &str) -> (HoldStage, u64, Option<u64>) {
         let hold = HeldFor::Act(id(call)).hold_id();
         let row = core_line::read_hold_row(&self.gate.store_snapshot(), &hold).expect("a hold");
@@ -372,22 +327,19 @@ fn refused(answer: CallAnswer) -> Name {
     }
 }
 
-/// Need G21: the hold on the line is settled at the stated cost and not at the quote. A cost above the hold is
-/// charged as the whole hold (LN-3), and the receipt still says what it was.
 #[test]
 fn the_hold_of_a_paid_read_is_settled_at_its_true_cost() {
     let mut b = Bench::new();
-    let line = b.line();
-    let (_, receipt) = done(b.search_on(line, "act", 50));
+    let line = b.line(1_000);
+    let (_, receipt) = done(b.search_on(line, SEARCH_ON_A_LINE, "act", 50));
     assert_eq!(receipt.cost, cost());
     assert_eq!(b.hold("act"), (HoldStage::Spent, COST, Some(COST)));
-    let (_, receipt) = done(b.search_on(line, "dear", 3));
+    let (_, receipt) = done(b.search_on(line, SEARCH_ON_A_LINE, "dear", 3));
     assert_eq!(receipt.cost, cost());
     assert_eq!(b.hold("dear"), (HoldStage::Spent, 3, Some(COST)));
 }
 
-/// Defect 2: changing the pricing Setting (`finder.price`) between a stop-before-commit paid read
-/// and its retry retains the original purchase pricing basis (16,000, not 20,000).
+// A retry retains the price quoted before the setting changed.
 #[test]
 fn changing_price_setting_before_retry_keeps_original_purchase_pricing_basis() {
     let mut b = Bench::new();
@@ -403,15 +355,12 @@ fn changing_price_setting_before_retry_keeps_original_purchase_pricing_basis() {
         refused(priced_search(&mut b, "retry-uncovered")).as_str(),
         "gate.stale"
     );
-    let set_price = |b: &mut Bench, val: i64| {
-        let slot = SlotValue {
-            key: PRICE,
-            place: core_decls::setting::SettingPlace::Vault,
-            value: Value::Int(val),
-        };
-        b.host("setting.set", encode(&slot));
+    let slot = SlotValue {
+        key: PRICE,
+        place: core_decls::setting::SettingPlace::Vault,
+        value: Value::Int(10_000),
     };
-    set_price(&mut b, 10_000);
+    b.host("setting.set", encode(&slot));
     let (_, receipt) = done(priced_search(&mut b, "retry-uncovered"));
     assert_eq!(b.far.sends(), 1, "retry paid nothing a second time");
     assert_eq!(
@@ -424,9 +373,7 @@ fn changing_price_setting_before_retry_keeps_original_purchase_pricing_basis() {
     assert_eq!(fresh.cost, Some(Cost::actual(UNIT, 20_000)));
 }
 
-/// Defect 3: between a paid read's pending commit and the act's commit, an unrelated call reusing
-/// that CallId (a plain read or a different search request) is refused with `gate.call_id_reused`
-/// and cannot discard the pending paid answer.
+// The pending read reserves this call ID until the original commit completes.
 #[test]
 fn unrelated_call_reusing_pending_paid_read_call_id_cannot_discard_first_answer() {
     let mut b = Bench::new();
@@ -457,16 +404,12 @@ fn unrelated_call_reusing_pending_paid_read_call_id_cannot_discard_first_answer(
     assert_eq!(receipt.cost, cost());
 }
 
-/// Defect 4: a paid read whose answer contains a public example matching a secret pattern scrubs
-/// the matched span identically on the first call, across crash/stale retry, and on every
-/// unchanged authorized repeat (never returning `Done` with empty bytes `[]`) while storing no raw
-/// secret-pattern bytes in any table.
+// Scrub before persisting. A replay must recover the same nonempty, safe answer.
 #[test]
 fn a_paid_read_with_a_secret_pattern_replays_identical_safe_bytes_and_stores_no_raw_secret() {
     let mut b = Bench::new();
     let sample = format!("AKIA{}", "IOSFODNN7EXAMPLE");
-    b.far
-        .next(answered(200, &format!("public docs: {sample} end")));
+    b.far.next(answered(&format!("public docs: {sample} end")));
     b.body.stale.store(true, Ordering::SeqCst);
     assert_eq!(
         refused(b.search("secret-hit", "aws example")).as_str(),
@@ -508,50 +451,29 @@ fn a_paid_read_with_a_secret_pattern_replays_identical_safe_bytes_and_stores_no_
     }
 }
 
-/// Defect 6: a mixed act with a same-unit hold of 50, a paid read costing 7, and a subsequent
-/// journalled effect failing before sending settles the hold at exactly 7 (releasing the remaining
-/// 43), NOT the full 50.
+// Only the paid read settled. The unused 43 of the 50-unit hold must be released.
 #[test]
 fn mixed_paid_read_and_failed_journalled_effect_settles_at_stated_paid_read_cost() {
     let mut b = Bench::new();
-    let spec = LineSpec {
-        payer: b.gate.first_person().unwrap().0,
-        unit: Unit::new(UnitClass::Cash, UNIT),
-        place: home(),
-        issuer: Some(MachineId(b.gate.machine())),
-    };
-    let line: LineId = decode(&b.host("line.open", encode(&spec)));
-    let cap = SlotValue {
-        key: core_line::KEY_CAP,
-        place: core_line::cap_place(&line),
-        value: Value::Int(50),
-    };
-    b.host("setting.set", encode(&cap));
-
-    b.far.next(answered(200, "paid hits"));
+    let line = b.line(50);
+    b.far.next(answered("paid hits"));
     b.far.next(SendOutcome::Failed {
         why: "refused before send".into(),
     });
-    let input = ActInput {
-        args: b"grey herons".to_vec(),
-        payer: Some(line.0),
-        amount: Some(50),
-        ..Default::default()
-    };
-    let (out, receipt) = done(b.told("mixed", SEARCH_AND_SEND, &input, home()));
+    let (out, receipt) = done(b.search_on(line, SEARCH_AND_SEND, "mixed", 50));
     assert_eq!(out, b"paid hits");
     assert_eq!(receipt.cost, cost());
 
-    let report = b.gate.tick(at(b.now + 100), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    tick(&mut b.gate, b.now + 100);
+    assert_eq!(b.far.sends(), 2, "one paid read and one failed send");
     assert_eq!(
         b.hold("mixed"),
         (HoldStage::Spent, COST, Some(COST)),
         "hold of 50 must settle at 7, not 50"
     );
 
-    b.far.next(answered(200, "second hits"));
-    let (_, _) = done(b.search_on(line, "uses-remaining-43", 43));
+    b.far.next(answered("second hits"));
+    let (_, _) = done(b.search_on(line, SEARCH_ON_A_LINE, "uses-remaining-43", 43));
     assert_eq!(
         b.hold("uses-remaining-43"),
         (HoldStage::Spent, COST, Some(COST))

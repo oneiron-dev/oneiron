@@ -8,8 +8,8 @@ use crate::host::model_channel::{ChannelKind, test_link};
 use crate::open::{OpenArgs, Start, StoreAt};
 use crate::types::CallId;
 use crate::walk::{
-    bench::{at as times, done},
-    paired::{disk, owner, pair},
+    bench::{at as times, done, local_work, owner},
+    paired::{disk, pair},
     verbs::verbs,
 };
 use core_base::fingerprint::Purpose;
@@ -23,7 +23,7 @@ use core_machine::MachineId;
 use core_memory::index::{Embedder, WORK_INDEX_OWED, WORK_VECTOR, encode_row_key, vector_key};
 use core_people::{PersonId, PersonKind};
 use core_rows::store::{Draft, Indexed, KindDecl, RowKey, Shape, View};
-use core_run::{TryRef, TryState};
+use core_run::TryState;
 use core_schedule::{ArmedBy, Arming, DueItem, DueKey, DueRow, InForce, Trigger};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -268,36 +268,27 @@ fn index_marker(g: &mut Gate, row: &str, at: u64) {
 #[test]
 fn every_job_the_core_declares_has_a_move_and_every_move_a_declaration() {
     let core = crate::tables::core_declaration(&core_pack::declaration_part().verbs);
+    let jobs = jobs_here(&gate(), CORE_JOBS);
     for job in &core.jobs {
         assert!(
             CORE_JOBS.iter().any(|c| c.job == job.name),
-            "the core job {} has a move",
+            "no move for {}",
             job.name
         );
     }
-    for c in CORE_JOBS {
-        let declared = core.jobs.iter().any(|j| j.name == c.job);
-        assert!(
-            declared != c.declare.is_some(),
-            "{} is declared once: by the core or by the tick's table",
-            c.job
+    for entry in CORE_JOBS {
+        let declared = core.jobs.iter().any(|j| j.name == entry.job);
+        assert_ne!(
+            declared,
+            entry.declare.is_some(),
+            "{} must have one declaration",
+            entry.job
         );
+        let job = jobs.get(&entry.job).expect("the job may run here");
         assert!(
-            c.taken_again,
-            "{}: every core job may be taken again (C12, step 3 1.14)",
-            c.job
-        );
-    }
-    // Laid over the tables, every core job is "may be taken again" for the tick.
-    let g = gate();
-    let jobs = jobs_here(&g, CORE_JOBS);
-    for c in CORE_JOBS {
-        assert!(
-            jobs.get(&c.job)
-                .expect("the job may run here")
-                .may_be_taken_again,
-            "{}",
-            c.job
+            entry.taken_again && job.may_be_taken_again,
+            "{} must allow retries",
+            entry.job
         );
     }
 }
@@ -767,20 +758,12 @@ fn sc_9_a_job_taken_again_backs_off_and_its_next_firing_is_the_same_works_next_t
 }
 
 fn trial_work(g: &Gate, name: &str) -> core_run::NewWork {
-    let item = id(name);
-    core_run::NewWork {
-        work: core_run::WorkId(item),
-        kind: core_run::WorkKind::new(Name::new("gate.trial_work")),
-        place: place(),
-        paid: false,
-        named: [MachineId(g.machine)].into(),
-        root: None,
-        started_under: core_run::StartedUnder {
-            act: item,
-            grant: None,
-        },
-        parent: None,
-    }
+    local_work(
+        g,
+        Name::new("gate.trial_work"),
+        core_run::WorkId(id(name)),
+        place(),
+    )
 }
 
 fn claimed_try(
@@ -795,7 +778,12 @@ fn claimed_try(
     let (try_id, batch) =
         core_run::enqueue(&g.store.snapshot(), &here, new, lease).expect("enqueued");
     write(g, batch, 1);
-    let batch = core_run::claim_under_grant(
+    let claim = if started {
+        core_run::claim_and_start
+    } else {
+        core_run::claim_under_grant
+    };
+    let batch = claim(
         &g.store.snapshot(),
         &here,
         try_id,
@@ -804,20 +792,19 @@ fn claimed_try(
         true,
         None,
     )
-    .expect("claimed");
+    .unwrap();
     write(g, batch, 1);
-    if started {
-        let fence = core_run::read_try(&g.store.snapshot(), try_id)
-            .expect("the try")
-            .fence();
-        let at = TryRef { try_id, fence };
-        let core_run::Started::Running(batch) =
-            core_run::start(&g.store.snapshot(), &here, at, &holder, true, None).expect("started")
-        else {
-            panic!("the Grant is live")
-        };
-        write(g, batch, 1);
-    }
+    let state = core_run::read_try(&g.store.snapshot(), try_id)
+        .unwrap()
+        .state();
+    assert_eq!(
+        state,
+        if started {
+            TryState::Running
+        } else {
+            TryState::Claimed
+        }
+    );
     try_id
 }
 
@@ -830,37 +817,26 @@ fn rn_4_a_lapsed_claim_closes_and_an_unconfirmed_try_is_never_started_again_by_i
     let never = claimed_try(&mut g, never, boot, 50, false);
     let began = trial_work(&g, "started");
     let began = claimed_try(&mut g, began, boot, 50, true);
-    let report = tick(&mut g, 30);
-    quiet(&report);
-    let state = |g: &Gate, t| {
-        core_run::read_try(&g.store.snapshot(), t)
-            .expect("the try")
+    let state = |gate: &Gate, id| {
+        core_run::read_try(&gate.store.snapshot(), id)
+            .unwrap()
             .state()
     };
-    assert_eq!(
-        state(&g, never),
-        TryState::Claimed,
-        "the lease has not run out"
-    );
-    let report = tick(&mut g, 100);
-    quiet(&report);
-    assert_eq!(
-        state(&g, never),
-        TryState::Closed,
-        "run-2: a claim with no started entry lapses"
-    );
+    quiet(&tick(&mut g, 30));
+    assert_eq!(state(&g, never), TryState::Claimed, "before lease expiry");
+    quiet(&tick(&mut g, 100));
+    assert_eq!(state(&g, never), TryState::Closed, "unstarted claim lapses");
     assert_eq!(
         state(&g, began),
         TryState::Unconfirmed,
-        "RN-4: it may have had an effect"
+        "may already have sent"
     );
     let seq = g.seq();
-    let report = tick(&mut g, 200);
-    quiet(&report);
+    quiet(&tick(&mut g, 200));
     assert_eq!(
         state(&g, began),
         TryState::Unconfirmed,
-        "never started again by itself"
+        "never restarts itself"
     );
     assert!(
         g.seq() <= seq + 1,

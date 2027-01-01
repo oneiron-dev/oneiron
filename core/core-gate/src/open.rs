@@ -1594,78 +1594,27 @@ impl Gate {
 #[cfg(test)]
 mod open_unread_tests {
     use super::*;
+    use crate::walk::{
+        bench::{at, local_work, machine_setting},
+        paired::{disk, land},
+    };
     use core_rows::scope::Moment;
     use core_rows::store::{Change, Op, Row, RowKey, Stamp};
-    use core_run::{NewWork, StartedUnder, WorkId, WorkKind};
+    use core_run::WorkId;
     use std::collections::BTreeSet;
 
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
-
-    fn page_files(dir: &Path) -> BTreeSet<String> {
-        std::fs::read_dir(dir)
-            .expect("read store dir")
-            .map(|e| {
-                e.expect("dir entry")
-                    .file_name()
-                    .into_string()
-                    .expect("utf8")
-            })
-            .filter(|name| name.starts_with("oneiron.pages."))
-            .collect()
-    }
-
-    fn compact_new_files(dir: &Path, gate: &mut Gate) -> Vec<String> {
-        let before = page_files(dir);
-        gate.writer.handle.compact().expect("compact store");
-        let after = page_files(dir);
-        let added: Vec<String> = after.difference(&before).cloned().collect();
-        assert!(!added.is_empty(), "compaction wrote a new page file");
-        added
-    }
-
-    /// Corrupts every page payload byte in `path` while leaving front, head, and index intact so
-    /// `Store::open` succeeds and every page read from it fails with `store.damaged`.
-    fn corrupt_all_pages(path: &Path) {
-        let mut bytes = std::fs::read(path).expect("read page file");
-        let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-        let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
-        let start = 44 + head_len;
-        assert!(index_at > start, "page file holds at least one page byte");
-        for b in &mut bytes[start..index_at] {
-            *b ^= 0x55;
-        }
-        std::fs::write(path, &bytes).expect("write corrupted page file");
-    }
+    use crate::walk::pages::{compact_new_files, corrupt_all_pages};
 
     #[test]
     fn gate_open_as_rejects_prior_store_unread_fault() {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
-        let keys_dir = dir.path().join("keys");
-
-        let open_disk = |ms: u64, start: Start| {
-            let ks = Keystore::open(&keys_dir).expect("keystore opens");
-            OpenArgs::new(StoreAt::Folder(data_dir.clone()), ks, at(ms))
-                .start(start)
-                .first_person("Owner")
-                .open()
-        };
-
-        // 1. Create and root the vault, then reopen once so open-time `upkeep` settles and becomes
-        //    a no-op on subsequent opens.
-        let g = open_disk(1_000, Start::OwnersKey).expect("initial rooted open");
-        drop(g);
-        let mut g = open_disk(2_000, Start::NoRootYet).expect("second clean open settles upkeep");
+        let reopen = |ms| disk(dir.path(), Start::NoRootYet, ms);
+        drop(disk(dir.path(), Start::OwnersKey, 1000).open().unwrap());
+        let mut g = reopen(2000).open().expect("settle upkeep");
         g.writer.handle.compact().expect("compact baseline rows");
 
-        // 2. Write a single `TABLE_LOCAL` row under `group_commit:slot:` and compact it into its
-        //    own page file. No key outside `[first, last]` touches this file until
-        //    `recover_group_commit_from_store()` scans `group_commit:slot:`.
+        // Isolate the probe in its own page so group-commit recovery reads it first.
         let probe_key = RowKey::new(
             crate::kinds::TABLE_LOCAL,
             b"group_commit:slot:corrupt-probe".to_vec(),
@@ -1695,72 +1644,38 @@ mod open_unread_tests {
         Arc::make_mut(&mut g.folded).store_seq = proof.committed().seq;
         let corrupt_files = compact_new_files(&data_dir, &mut g);
 
-        // 3. Enqueue and claim an open `core_run` try in the uncorrupted journal so `after_restart`
-        //    attempts `commit::commit_at` on the next open, consumes `nothing_unread` (advancing
-        //    `gate.unread_asked == store.unread_so_far()`), and swallows the commit refusal.
+        // A claim in the healthy journal makes after_restart commit. That may
+        // consume the unread fault before the final open check sees it.
         let work = WorkId(Id::of(Purpose::new("test.open.unread.work"), &[b"w1"]));
         let here = run_here(&g, at(2_020));
         let holder = crate::tick::due::worker(&g);
-        let named: BTreeSet<MachineId> = [MachineId(g.machine)].into_iter().collect();
-        let new = NewWork {
-            work,
-            kind: WorkKind::new(crate::effect::rows::KIND_SEND_WORK),
-            place: vault_place(),
-            paid: false,
-            named,
-            root: None,
-            started_under: StartedUnder {
-                act: work.0,
-                grant: None,
-            },
-            parent: None,
-        };
+        let new = local_work(&g, crate::effect::rows::KIND_SEND_WORK, work, vault_place());
         let (tr, enq_batch) =
             core_run::enqueue(&g.store.snapshot(), &here, new, 60_000).expect("enqueue work");
-        let enq_commit = crate::tick::CoreCommit::new(&g, crate::tick::VERB_TICK, b"unread_enq")
-            .batch(enq_batch);
-        crate::tick::land(&mut g, enq_commit, at(2_021)).expect("land enqueue");
+        land(&mut g, enq_batch, 2021);
         let claim_batch = core_run::claim(&g.store.snapshot(), &here, tr, holder, 60_000, None)
             .expect("claim try");
-        let claim_commit = crate::tick::CoreCommit::new(&g, crate::tick::VERB_TICK, b"unread_clm")
-            .batch(claim_batch);
-        crate::tick::land(&mut g, claim_commit, at(2_022)).expect("land claim");
+        land(&mut g, claim_batch, 2022);
         drop(g);
 
-        // 4. Corrupt the isolated `group_commit:slot:` page file.
-        for file in &corrupt_files {
-            corrupt_all_pages(&data_dir.join(file));
+        for file in corrupt_files {
+            corrupt_all_pages(&file);
         }
-
-        // 5. Reopen via `Gate::open` (`Opening::MakeOnEmpty`) and `Gate::open_existing`
-        //    (`Opening::ExistingOnly`): both must fail closed with `store.damaged` from
-        //    `gate.store.unread_since(0)` even though `after_restart` swallowed `nothing_unread`.
-        let err = match open_disk(3_000, Start::NoRootYet) {
-            Ok(_) => panic!("Gate::open must fail closed on prior Store unread fault"),
-            Err(r) => r,
-        };
-        assert_eq!(err.word, core_rows::store::words::DAMAGED);
-
-        let existing_ks = Keystore::open(&keys_dir).expect("keystore opens for open_existing");
-        let existing_err = match Gate::open_existing(OpenRequest::from(
-            OpenArgs::new(StoreAt::Folder(data_dir.clone()), existing_ks, at(3_100))
-                .start(Start::NoRootYet)
-                .first_person("Owner"),
-        )) {
-            Ok(_) => panic!("Gate::open_existing must fail closed on prior Store unread fault"),
-            Err(r) => r,
-        };
-        assert_eq!(existing_err.word, core_rows::store::words::DAMAGED);
+        for result in [
+            reopen(3000).open(),
+            Gate::open_existing(reopen(3100).into()),
+        ] {
+            assert_eq!(
+                result.err().expect("damaged store opened").word,
+                core_rows::store::words::DAMAGED
+            );
+        }
     }
 
-    /// Row `p0-store-bounded-pass-body-reads-and-early-size-store`: the number of memory of this machine is in force
-    /// while the indexes are made. A program of before that kept none of them wrote this vault's files last: they
-    /// still hold the entries, and their list names no index. So this open reads every entry through the cache, to
-    /// take it out, and makes each index again from the rows of its table.
+    // p0-store-bounded-pass-body-reads-and-early-size-store: an older build
+    // left entries but no kept indexes. Rebuilding must obey the machine cap.
     #[test]
     fn pass_body_gate_open_applies_memory_limit_before_keep_index_backfill() {
-        use crate::core_body::part_a::setting::{SET, SlotValue};
-        use crate::types::{CallAnswer, CallReq};
         use core_memory::lineage::EDGE_BY_TO;
         use core_memory::shapes::{KIND_EDGE, KIND_RECORD};
         use core_memory::stored::draft;
@@ -1772,13 +1687,7 @@ mod open_unread_tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let (data_dir, keys_dir) = (dir.path().join("data"), dir.path().join("keys"));
-        let open_disk = |ms: u64, start: Start| {
-            let ks = Keystore::open(&keys_dir).expect("keystore opens");
-            OpenArgs::new(StoreAt::Folder(data_dir.clone()), ks, at(ms))
-                .start(start)
-                .first_person("Owner")
-                .open()
-        };
+        let open_disk = |ms, start| disk(dir.path(), start, ms).open();
         let id = |what: &str, n: u32| {
             let parts = [what.as_bytes(), &n.to_le_bytes()];
             Id::of(Purpose::new("test.open.memory"), &parts)
@@ -1804,6 +1713,7 @@ mod open_unread_tests {
             };
             draft(key, KIND_EDGE, vault_place(), &body)
         };
+        let key_of = |n| record_key(RecordId(id("record", n)));
         let record = |n: u32| {
             let body = RecordBody {
                 text: format!("what was said, {n}. ").repeat(1_600),
@@ -1813,39 +1723,23 @@ mod open_unread_tests {
                 level: 0,
                 occurred: None,
             };
-            let key = record_key(RecordId(id("record", n)));
+            let key = key_of(n);
             draft(key, KIND_RECORD, vault_place(), &body)
         };
         let holders = |n: u32| {
-            let key = holders_key(&record_key(RecordId(id("record", n))));
+            let key = holders_key(&key_of(n));
             let named = vec![RowHolder::Person(id("person", n % 8))];
             draft(key, KIND_HOLDERS, vault_place(), &Holders { named })
         };
 
         // 1. The owner's limit for this machine, by an act he signs: an open takes out a row that no act backs.
-        let slot = SlotValue {
-            key: crate::tables::keys::MEMORY_BYTES,
-            place: core_setting::SettingPlace::Machine(machine),
-            value: core_decls::setting::Value::Text(LIMIT.to_string()),
-        };
-        let input = core_pack_api::ActInput {
-            args: postcard::to_allocvec(&slot).expect("a slot encodes"),
-            ..Default::default()
-        };
-        let call = CallId::of(&[b"the owner's limit"]);
-        let presented = g.present_signing_key(call, at(1_005));
-        let set = CallReq {
-            call,
-            presented: presented.expect("the owner's key signs here"),
-            verb: SET,
-            input: input.encode(),
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        };
-        let answer = g.call(set, at(1_005));
-        assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+        machine_setting(
+            &mut g,
+            crate::tables::keys::MEMORY_BYTES,
+            core_decls::setting::Value::Text(LIMIT.to_string()),
+            1005,
+        );
 
-        // Four thousand edges, and records whose texts leave their pages.
         let stamp = Stamp {
             who: machine,
             when: Moment(1_010),
@@ -1859,7 +1753,7 @@ mod open_unread_tests {
         w.apply(Change::from_batch(rows, &stamp))
             .expect("the rows are put");
         w.compact().expect("the rows become a file");
-        let texts: Vec<RowKey> = (0..48).map(|n| record(n).key).collect();
+        let texts: Vec<RowKey> = (0..48).map(key_of).collect();
         let cold = CopyPacking::new(PackCodec::Zstd, 3, 64 * 1024, true).expect("a packing");
         w.move_texts_to(&texts, &[cold], Moment(1_020))
             .expect("the texts move");

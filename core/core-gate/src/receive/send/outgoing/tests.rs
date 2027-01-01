@@ -1,13 +1,12 @@
 use crate::Gate;
 use crate::receive::tests::{
-    fixture, id, me, pair_on_disk, pair_on_disk_with_keys, put_memo, put_note, t, world, write,
+    fixture, id, me, pair_on_disk, persisted_pair, put_memo, put_note, t, world, write,
 };
+use crate::walk::pages::{compact_new_files, corrupt_all_pages};
 use core_base::register::Name;
 use core_grant::Reach;
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Change, Draft, RowKey, Stamp};
-use std::collections::BTreeSet;
-use std::path::Path;
 
 use super::Outgoing;
 use crate::commit::{
@@ -161,37 +160,6 @@ fn check_projection(
             all_places_here: false
         }
     );
-}
-
-fn page_files(dir: &Path) -> BTreeSet<String> {
-    std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("oneiron.pages."))
-        .collect()
-}
-
-fn compact_new_files(dir: &Path, gate: &mut Gate) -> Vec<String> {
-    let before = page_files(dir);
-    gate.writer.handle.compact().unwrap();
-    let after = page_files(dir);
-    let added: Vec<String> = after.difference(&before).cloned().collect();
-    assert!(!added.is_empty(), "compaction wrote a new page file");
-    added
-}
-
-/// Corrupts every page payload byte in `path` while leaving front, head and index intact so
-/// the open file stays valid and every page read from it fails with `store.damaged`.
-fn corrupt_all_pages(path: &Path) {
-    let mut bytes = std::fs::read(path).unwrap();
-    let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-    let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
-    let start = 44 + head_len;
-    assert!(index_at > start, "page file holds at least one page byte");
-    for b in &mut bytes[start..index_at] {
-        *b ^= 0x55;
-    }
-    std::fs::write(path, &bytes).unwrap();
 }
 
 #[test]
@@ -412,7 +380,7 @@ fn a_hand_over_with_an_unreadable_mark_page_sends_no_row_past_it() {
         }
         assert_eq!(a.store.feed_pruned_through() > cut.checked, pruned);
         for file in mark_files {
-            corrupt_all_pages(&dir.path().join(file));
+            corrupt_all_pages(&file);
         }
         assert!(!cut.still_allowed(&a, t(111)));
         assert_eq!(cut.checked, checked_before);
@@ -443,8 +411,8 @@ fn a_hand_over_with_an_unreadable_mark_page_sends_no_row_past_it() {
     }
     assert!(!cut.finished(), "notes remain to be read from snapshot");
 
-    for file in &notes_files {
-        corrupt_all_pages(&dir.path().join(file));
+    for file in notes_files {
+        corrupt_all_pages(&file);
     }
 
     assert!(
@@ -467,6 +435,7 @@ fn a_hand_over_with_an_unreadable_mark_page_sends_no_row_past_it() {
         assert!(!started);
     }
 }
+
 #[test]
 fn owes_at_most_does_not_answer_from_a_cut_feed() {
     let dir = tempfile::tempdir().unwrap();
@@ -486,27 +455,17 @@ fn owes_at_most_does_not_answer_from_a_cut_feed() {
     }
     let feed_files = compact_new_files(dir.path(), &mut a);
 
-    assert!(
-        !a.owes_at_most(peer, t(70), base, 2),
-        "5 changes exceed limit 2 before corruption"
-    );
-    assert!(
-        a.owes_at_most(peer, t(70), base, 100),
-        "5 changes fit within limit 100 before corruption"
-    );
-
-    for file in &feed_files {
-        corrupt_all_pages(&dir.path().join(file));
+    assert!(!a.owes_at_most(peer, t(70), base, 2));
+    assert!(a.owes_at_most(peer, t(70), base, 100));
+    for file in feed_files {
+        corrupt_all_pages(&file);
     }
-
-    assert!(
-        !a.owes_at_most(peer, t(70), base, 2),
-        "owes_at_most must never answer true from a cut feed (limit 2)"
-    );
-    assert!(
-        !a.owes_at_most(peer, t(70), base, 100),
-        "owes_at_most must never answer true from a cut feed (limit 100)"
-    );
+    for limit in [2, 100] {
+        assert!(
+            !a.owes_at_most(peer, t(70), base, limit),
+            "cut feed, limit {limit}"
+        );
+    }
 }
 
 #[test]
@@ -535,7 +494,7 @@ fn outgoing_with_start_probe_matches_full_output_and_skips_unadmitted_changes() 
             .expect("apply row");
     };
 
-    // Only local-only changes: start must not fire and probed keys are dropped.
+    // No local receipt line may trigger a hand-over.
     for i in 0..4u64 {
         apply_row(
             &mut f.a,
@@ -557,7 +516,6 @@ fn outgoing_with_start_probe_matches_full_output_and_skips_unadmitted_changes() 
     );
     assert_eq!(cut.next_part(&f.a, t(60), 16), Some(Vec::new()));
 
-    // Mixed leading local-only keys + travelling note: start fires and units match outgoing().
     apply_row(
         &mut f.a,
         note_table.clone(),
@@ -566,14 +524,6 @@ fn outgoing_with_start_probe_matches_full_output_and_skips_unadmitted_changes() 
         "admitted",
         65,
     );
-    let mut started_mixed = false;
-    let mut with_start =
-        f.a.outgoing_with_start(peer, t(70), base, None, Some(|_| started_mixed = true))
-            .unwrap();
-    assert!(started_mixed, "start must fire when a changed key is owed");
-    let mut plain = f.a.outgoing(peer, t(70), base, None).unwrap();
-    assert_eq!(with_start.pass(), plain.pass());
-
     let drain = |c: &mut super::Outgoing| {
         let mut out = Vec::new();
         while !c.finished() {
@@ -581,22 +531,22 @@ fn outgoing_with_start_probe_matches_full_output_and_skips_unadmitted_changes() 
         }
         out
     };
-    let got_start = drain(&mut with_start);
-    let got_plain = drain(&mut plain);
-    assert!(!got_start.is_empty());
-    assert_eq!(
-        got_start, got_plain,
-        "probed cut emits the exact same units as plain outgoing"
-    );
-
-    // Full pass with start fires and matches plain outgoing.
-    let mut started_full = false;
-    let mut full_start =
-        f.a.outgoing_with_start(peer, t(70), None, None, Some(|_| started_full = true))
-            .unwrap();
-    assert!(started_full, "start must fire on non-empty full pass");
-    let mut full_plain = f.a.outgoing(peer, t(70), None, None).unwrap();
-    assert_eq!(drain(&mut full_start), drain(&mut full_plain));
+    for previous in [base, None] {
+        let mut start = None;
+        let mut probed =
+            f.a.outgoing_with_start(peer, t(70), previous, None, Some(|seq| start = Some(seq)))
+                .unwrap();
+        let mut plain = f.a.outgoing(peer, t(70), previous, None).unwrap();
+        assert_eq!(start, Some(probed.commit()));
+        assert_eq!(probed.pass(), plain.pass());
+        let sent = drain(&mut probed);
+        assert!(!sent.is_empty());
+        assert_eq!(
+            sent,
+            drain(&mut plain),
+            "probe changed the output of {previous:?}"
+        );
+    }
 }
 
 #[test]
@@ -604,11 +554,8 @@ fn p19_crash_recovery_replica_proofs_suite_flip_and_comparison_metrics() {
     use crate::commit::{ProofStatus, SubmitOutcome};
     let disk = tempfile::tempdir().unwrap();
     let open = |ms| {
-        let store = StoreAt::Folder(disk.path().join("data"));
-        let keys = core_secret::Keystore::open(&disk.path().join("keys")).unwrap();
-        let args = OpenArgs::new(store, keys, t(ms))
-            .start(Start::OwnersKey)
-            .first_person("owner");
+        let args =
+            crate::walk::paired::disk(disk.path(), Start::OwnersKey, ms).first_person("owner");
         let mut gate = crate::open::OpenRequest::from(args)
             .line_raise_allowed(true)
             .open()
@@ -689,33 +636,24 @@ fn p19_crash_recovery_replica_proofs_suite_flip_and_comparison_metrics() {
 
     // A delegate that expires between enqueue and flush cannot write.
     let person = core_people::PersonId::of(&[b"delegate-p19"]);
-    let give = core_grant::fold::Give {
-        holder: Holder::person(person),
-        role: None,
-        powers: [core_decls::grant::powers::READ].into(),
-        reach: Reach::Vault,
-        kind: GrantKind::Delegate { ends: Moment(2100) },
-        line_maxima: Default::default(),
-        widens: None,
-    };
-    let admit = core_people::acts::Admitted {
-        person,
-        kind: core_people::PersonKind::Human,
-        invitation: None,
-        rooting: false,
-        first: false,
-    };
+    let give = core_grant::fold::Give::new(
+        Holder::person(person),
+        None,
+        [core_decls::grant::powers::READ].into(),
+        Reach::Vault,
+        GrantKind::Delegate { ends: Moment(2100) },
+    );
     let drafts = vec![
         (
             core_people::acts::KIND_PERSON_ADMITTED,
-            postcard::to_allocvec(&admit).unwrap(),
+            crate::walk::bench::admission(person),
         ),
         (
             core_grant::fold::act_kinds::GIVE,
             core_grant::fold::payload(&give),
         ),
     ];
-    let acts = crate::receive::tests::signed_acts(&gate, &gate.signing_key.unwrap(), drafts, 1900);
+    let acts = crate::receive::tests::signed_acts(&gate, drafts, 1900);
     let grant = core_grant::GrantId::of(&[&acts[1].id().0.to_stored()]);
     let owner = Holder::person(gate.folded.people.first_person().unwrap());
     let mut plan = local_plan(
@@ -1179,9 +1117,7 @@ struct Erasure {
 impl Erasure {
     fn run() -> Self {
         let disk = tempfile::tempdir().unwrap();
-        let data = disk.path().join("data");
-        let keys = disk.path().join("keys");
-        let (_, mut gate, peer) = pair_on_disk_with_keys(&data, &keys, Reach::Vault);
+        let (mut gate, peer) = persisted_pair(disk.path());
         enroll_machine_pq_pins(&mut gate, 100);
         let place = world("erase");
         let [kept, erased, legacy] = ["keep", "erase", "legacy"]
@@ -1281,9 +1217,8 @@ impl Erasure {
 
     fn reopen(mut self) -> Self {
         drop(self.gate);
-        let ks = core_secret::Keystore::open(&self.disk.path().join("keys")).unwrap();
-        let store = StoreAt::Folder(self.disk.path().join("data"));
-        self.gate = crate::open::OpenRequest::from(OpenArgs::new(store, ks, t(3000)))
+        let args = crate::walk::paired::disk(self.disk.path(), Start::NoRootYet, 3000);
+        self.gate = crate::open::OpenRequest::from(args)
             .line_raise_allowed(true)
             .open()
             .unwrap();

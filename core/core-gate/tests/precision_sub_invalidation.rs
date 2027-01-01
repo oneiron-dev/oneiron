@@ -6,7 +6,7 @@ use core_gate::core_body::part_a::memory::{KindSelection, OWNER_ACCESS, READ_BY_
 use core_gate::{CallId, Gate, Times};
 use core_memory::shapes::KIND_RECORD;
 use core_people::person::KIND_PERSON;
-use core_rows::memory::{KIND_PROJECT, OwnerAccess, OwnerAct, Source, TABLE_ENTITY};
+use core_rows::memory::{KIND_PROJECT, OwnerAccess, OwnerAct, TABLE_ENTITY};
 use core_rows::store::{Change, RowKey, View};
 use proofs_host::openings::plain;
 use proofs_host::{Build, Reach, Vault, log_place};
@@ -45,21 +45,7 @@ fn note_write_does_not_invalidate_project_or_person_read_by_kind_subscription() 
         ]
     });
     let before = vault.host().gate().seq();
-    let note: pack_notes::forms::Created = vault.owner(
-        pack_notes::verbs::CREATE,
-        &pack_notes::forms::CreateArgs {
-            kind: "scratchpad".into(),
-            title: "Shopping".into(),
-            text: "Buy seeds".into(),
-            tags: Vec::new(),
-            about: Vec::new(),
-            overrides: Default::default(),
-            source: Source::UserStated,
-            written_from: Vec::new(),
-            origin: None,
-        },
-        log_place(),
-    );
+    let note = super::create_note(&mut vault, "scratchpad", "Shopping", "Buy seeds");
     let items = vault.host().gate().feed_items_since(before);
     let write = items
         .iter()

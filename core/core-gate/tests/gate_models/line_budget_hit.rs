@@ -1,5 +1,8 @@
 //! Issuer receipts from charged lines and held draws.
-use super::issuer::{Disk, Meter, at, decode, done, encode, host, id, install, invite, tick};
+use super::issuer::{
+    Disk, Meter, at, decode, done, encode, host, id, install, invite, meter_refuses, owner_request,
+    tick,
+};
 use core_base::register::{Name, Refusal};
 use core_gate::core_body::part_b::checkin;
 use core_gate::meter::*;
@@ -203,24 +206,21 @@ fn reply(g: &Gate, ask: &checkin::OpenAskSeen, reply: core_checkin::Reply, t: u6
         proof: core_checkin::ProofKind::ConfirmByHand,
     };
     let call = CallId::of(&[b"answer", &t.to_be_bytes()]);
-    CallReq {
+    let input = proofs_host::openings::plain(&args);
+    owner_request(
+        g,
         call,
-        verb: checkin::ANSWER,
-        presented: g.present_signing_key(call, at(t)).unwrap(),
-        input: ActInput {
-            args: encode(&args),
-            ..Default::default()
-        }
-        .encode(),
-        place: core_vault::log::log_place(),
-        for_whom: None,
-    }
+        checkin::ANSWER,
+        &input,
+        core_vault::log::log_place(),
+        t,
+    )
 }
 #[test]
 fn receipt_and_owner_survive_reopen() {
     let f = Disk::new();
     let mut g = install(f.open(1000), declaration());
-    let (bob, keys, key) = invite(&mut g);
+    let bob = invite(&mut g);
     let payer = g.first_person().unwrap().0;
     let l = METER.line(&mut g, payer, UnitClass::Cash);
     cap(&mut g, Some(l), 9, 1800);
@@ -238,19 +238,9 @@ fn receipt_and_owner_survive_reopen() {
     let mut g = f.open(2200);
     tick(&mut g, 2250);
     assert_eq!(asks(&mut g, 2300), [ask.clone()]);
-    assert!(core_checkin::open_asks(&f.snapshot(), bob).is_empty());
+    assert!(core_checkin::open_asks(&f.snapshot(), bob.person).is_empty());
     let mut other = reply(&g, &ask, core_checkin::Reply::ApproveOnce, 2350);
-    let challenge = g.challenge_for(other.call, at(2350));
-    other.presented = core_people::Presented::Key {
-        key: keys.public(&key).unwrap(),
-        signature: keys
-            .sign(
-                &key,
-                core_people::proof::PURPOSE_CALLER_PROOF,
-                &challenge.message(),
-            )
-            .unwrap(),
-    };
+    bob.sign(&g, &mut other, 2350);
     assert!(matches!(
         g.call(other, at(2350)),
         CallAnswer::Refused { .. }
@@ -314,13 +304,7 @@ fn period_and_fresh_admission() {
     let edit = set_window(&f, &mut g, WINDOW, l, 1800, 3000, 6, "recording", 2000);
     let (r, mut b) = METER.order(&g, l, "B", "blocked", 4, 2100);
     b.restrictions.push(edit.clone());
-    assert_eq!(
-        g.reserve_metered(&r, &b, at(2100))
-            .unwrap_err()
-            .word
-            .as_str(),
-        "gate.meter_no_room"
-    );
+    meter_refuses(g.reserve_metered(&r, &b, at(2100)), "gate.meter_no_room");
     assert!(g.read_metered(b.effect, at(2100)).unwrap().is_none());
     assert_eq!(f.count(l), (5, 0));
     assert_eq!(f.hits(), 1);
@@ -350,8 +334,10 @@ fn competing_draws_and_vault_tightening() {
     let a = METER.order(&g, l, "A", "compete", 7, 2000);
     let b = METER.order(&g, l, "B", "compete", 5, 2000);
     let winner = g.reserve_metered(&a.0, &a.1, at(2000)).unwrap();
-    let r = g.reserve_metered(&b.0, &b.1, at(2000)).unwrap_err();
-    assert_eq!(r.word.as_str(), "gate.meter_no_room");
+    meter_refuses(
+        g.reserve_metered(&b.0, &b.1, at(2000)),
+        "gate.meter_no_room",
+    );
     assert_eq!(
         g.read_metered(a.1.effect, at(2100))
             .unwrap()

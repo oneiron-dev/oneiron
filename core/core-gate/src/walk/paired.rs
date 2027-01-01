@@ -1,14 +1,12 @@
-use super::bench::{at, done, done_as, signed_call};
+use super::bench::{at, done, done_as, owner};
 use crate::core_body::part_b::machine::{REDEEM, SHOW_LINK, ShowLinkArgs};
 use crate::open::{OpenArgs, Start, StoreAt};
 use crate::{AuthoritySnapshot, Gate, HomeLinkState, ReconnectExchange, tick};
-use crate::{CallAnswer, CallId, open::vault_place};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_grant::Reach;
 use core_machine::MachineId;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
-use core_pack_api::ActInput;
 use core_rows::scope::Moment;
 use core_rows::store::Batch;
 use core_secret::Keystore;
@@ -25,26 +23,35 @@ pub(crate) fn disk(dir: &Path, start: Start, ms: u64) -> OpenArgs {
     .first_person("Owner")
 }
 
-pub(crate) fn owner(gate: &mut Gate, verb: Name, input: ActInput, ms: u64) -> CallAnswer {
-    let key = gate.signing_key.expect("owner key");
-    let call = CallId::of(&[verb.as_str().as_bytes(), &ms.to_le_bytes()]);
-    signed_call(gate, key, call, verb, vault_place(), input, at(ms))
+pub(crate) fn offer(home: &mut Gate, link: ShowLinkArgs, ms: u64) -> ChallengeBoundPin {
+    done_as(owner(home, SHOW_LINK, plain(&link), ms))
 }
 
-pub(crate) fn offer(home: &mut Gate, answer: Option<LinkAnswer>, ms: u64) -> ChallengeBoundPin {
-    let args = ShowLinkArgs {
+pub(crate) fn vault_link(answer: Option<LinkAnswer>) -> ShowLinkArgs {
+    ShowLinkArgs {
         reach: Reach::Vault,
         answer,
         temporary: None,
-    };
-    done_as(owner(home, SHOW_LINK, plain(&args), ms))
+    }
 }
 
 /// Redeem before first contact so callers can arrange residence or simulate a restart.
 pub(crate) fn pair(home: &mut Gate, peer: &mut Gate, answer: Option<LinkAnswer>, ms: u64) {
-    let pin = offer(home, answer, ms);
+    pair_with(home, peer, vault_link(answer), ms);
+}
+
+pub(crate) fn pair_with(
+    home: &mut Gate,
+    peer: &mut Gate,
+    link: ShowLinkArgs,
+    ms: u64,
+) -> (MachineId, crate::Receipt) {
+    let pin = offer(home, link, ms);
     let reply = peer.answer_pairing(&pin, at(ms + 1)).unwrap();
-    done(owner(home, REDEEM, plain(&reply), ms + 2));
+    let (out, receipt) = done(owner(home, REDEEM, plain(&reply), ms + 2));
+    let machine: MachineId = postcard::from_bytes(&out).unwrap();
+    assert_eq!(machine, MachineId(peer.machine));
+    (machine, receipt)
 }
 
 pub(crate) fn land(gate: &mut Gate, batch: Batch, ms: u64) {

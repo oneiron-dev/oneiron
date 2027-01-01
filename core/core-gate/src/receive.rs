@@ -837,16 +837,9 @@ mod reconnect_tests {
     fn abandoned(g: &mut Gate, started: bool) -> core_run::TryId {
         let act = if started { id("wire") } else { id("unstarted") };
         let here = crate::open::run_here(g, t(10));
-        let new = core_run::NewWork {
-            work: WorkId(act),
-            kind: core_run::WorkKind::new(crate::effect::rows::KIND_SEND_WORK),
-            place: log::log_place(),
-            paid: false,
-            named: [me(g)].into_iter().collect(),
-            root: None,
-            started_under: core_run::StartedUnder { act, grant: None },
-            parent: None,
-        };
+        let new = crate::walk::bench::local_work(
+            g, crate::effect::rows::KIND_SEND_WORK, WorkId(act), log::log_place(),
+        );
         let holder = tick::due::worker(g);
         let (tr, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 60).unwrap();
         land(g, batch, 10);

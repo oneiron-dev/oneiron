@@ -1,24 +1,25 @@
 //! Shared fixtures for calls through the Gate. The walk crate depends on this crate,
 //! so its tests cannot supply fixtures to unit tests here.
 
+pub(crate) mod pages;
 pub(crate) mod paired;
 pub(crate) mod verbs;
 
 pub(crate) mod bench {
+    use crate::call::tests::rooted::{Caller, open_args};
     use crate::core_body::part_b::checkin::AnswerArgs;
     use crate::core_body::part_b::people::{ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited};
-    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::open::{StoreAt, vault_place};
     use crate::tick::TickBudget;
-    use crate::types::Ports;
-    use crate::types::{CallAnswer, CallId, CallReq, Receipt, Times};
+    use crate::types::{CallAnswer, CallId, Receipt, Times};
     use crate::{Gate, HeldId};
     use core_base::register::Name;
     use core_pack_api::{ActInput, CompiledBody, Declaration, PlaceFrom};
-    use core_people::Presented;
     use core_people::{PersonId, PersonKind};
     use core_rows::scope::Moment;
     use core_rows::scope::Place;
     use core_secret::{KeyHandle, Keystore};
+    use core_vault::SignedAct;
     use proofs_host::openings::plain as frame;
     use serde::{Serialize, de::DeserializeOwned};
     use std::sync::Arc;
@@ -39,27 +40,110 @@ pub(crate) mod bench {
         input: ActInput,
         times: Times,
     ) -> CallAnswer {
-        let message = gate.challenge_for(call, times).message();
-        let presented = Presented::Key {
-            key: gate.keystore.public(&key).expect("caller's key"),
-            signature: gate
-                .keystore
-                .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message)
-                .expect("caller signs"),
-        };
-        gate.call(
-            CallReq {
-                call,
-                verb,
-                place,
-                input: input.encode(),
-                presented,
-                for_whom: None,
-            },
-            times,
-        )
+        let signer = Caller::Device(&gate.keystore, &key);
+        let mut req = signer.request(gate, call, verb, input.encode(), times);
+        req.place = place;
+        gate.call(req, times)
     }
 
+    pub(crate) fn owner(gate: &mut Gate, verb: Name, input: ActInput, ms: u64) -> CallAnswer {
+        let key = gate.signing_key.expect("owner key");
+        let call = CallId::of(&[verb.as_str().as_bytes(), &ms.to_le_bytes()]);
+        signed_call(gate, key, call, verb, vault_place(), input, at(ms))
+    }
+
+    pub(crate) fn machine_setting(
+        gate: &mut Gate,
+        key: Name,
+        value: core_decls::setting::Value,
+        ms: u64,
+    ) -> Receipt {
+        use crate::core_body::part_a::setting::{SET, SlotValue};
+        let slot = SlotValue {
+            key,
+            value,
+            place: core_setting::SettingPlace::Machine(gate.machine),
+        };
+        done(owner(gate, SET, frame(&slot), ms)).1
+    }
+
+    pub(crate) fn local_work(
+        gate: &Gate,
+        kind: Name,
+        work: core_run::WorkId,
+        place: Place,
+    ) -> core_run::NewWork {
+        core_run::NewWork {
+            work,
+            kind: core_run::WorkKind::new(kind),
+            place,
+            paid: false,
+            named: [core_machine::MachineId(gate.machine)].into(),
+            root: None,
+            started_under: core_run::StartedUnder {
+                act: work.0,
+                grant: None,
+            },
+            parent: None,
+        }
+    }
+
+    pub(crate) fn admission(person: PersonId) -> Vec<u8> {
+        postcard::to_allocvec(&core_people::acts::Admitted {
+            person,
+            kind: PersonKind::Human,
+            invitation: None,
+            rooting: false,
+            first: false,
+        })
+        .expect("encode admission")
+    }
+
+    /// Signs each draft with its key (this machine's keystore when `device` is `None`) as that key's
+    /// next act, each after the one before, the first over the log's heads.
+    pub(crate) fn sign_chain(
+        gate: &Gate,
+        drafts: Vec<(Option<(&Keystore, KeyHandle)>, Name, Vec<u8>)>,
+        times: Times,
+    ) -> Vec<SignedAct> {
+        use core_vault::{ActBody, log};
+        use std::collections::BTreeMap;
+        let view = gate.store.snapshot();
+        let vault = log::identity(&view).expect("a rooted vault").vault;
+        let mut parents = log::heads(&view);
+        parents.sort();
+        let mut seqs: BTreeMap<core_secret::PublicKey, u64> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (device, kind, payload) in drafts {
+            let (ks, key) = device.unwrap_or_else(|| {
+                (
+                    &gate.keystore,
+                    gate.signing_key.expect("this machine's signing key"),
+                )
+            });
+            let signer = ks.public(&key).expect("a key the keystore holds");
+            let seq = seqs
+                .entry(signer)
+                .or_insert_with(|| log::signer_seq(&view, &signer).map_or(0, |s| s.last));
+            *seq += 1;
+            let body = ActBody {
+                vault: Some(vault),
+                kind,
+                payload,
+                signer,
+                seq: *seq,
+                parents,
+                at: times.authority,
+                actor: None,
+            };
+            let act = SignedAct::sign(body, ks, &key).expect("the keystore signs");
+            parents = vec![act.id()];
+            out.push(act);
+        }
+        out
+    }
+
+    #[track_caller]
     pub(crate) fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
         match answer {
             CallAnswer::Done { output, receipt } => (output, receipt),
@@ -67,11 +151,12 @@ pub(crate) mod bench {
         }
     }
 
+    #[track_caller]
     pub(crate) fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
         postcard::from_bytes(&done(answer).0).expect("decode output")
     }
 
-    /// A vault of start A in a temporary folder, and the key its Owner signs with.
+    /// Temporary on-disk vault with the owner key in its local keystore.
     pub(crate) struct Bench {
         pub(crate) gate: Gate,
         pub(crate) owner: KeyHandle,
@@ -84,16 +169,9 @@ pub(crate) mod bench {
         bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>,
     ) -> Bench {
         let folder = tempfile::tempdir().unwrap();
-        let args = OpenArgs {
-            store: StoreAt::Folder(folder.path().join("vault")),
-            keystore: Keystore::open(&folder.path().join("keys")).unwrap(),
-            compiled,
-            bodies,
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".to_owned(),
-            times: at(1_000),
-        };
+        let mut args = open_args(compiled, bodies);
+        args.store = StoreAt::Folder(folder.path().join("vault"));
+        args.keystore = Keystore::open(&folder.path().join("keys")).unwrap();
         let gate = Gate::open(args).unwrap();
         let owner = gate.signing_key.expect("owner's key");
         Bench {
@@ -148,7 +226,6 @@ pub(crate) mod bench {
             invited.person
         }
 
-        /// One call through `Gate::call`, proved by `key`'s signature over the Gate's challenge.
         pub(crate) fn call<T: Serialize>(
             &mut self,
             key: KeyHandle,
@@ -168,7 +245,6 @@ pub(crate) mod bench {
             )
         }
 
-        /// The same call with its arguments as the bytes they are (a declaration to install).
         pub(crate) fn call_raw(
             &mut self,
             key: KeyHandle,
@@ -194,8 +270,7 @@ pub(crate) mod bench {
         }
     }
 
-    /// Answers a held act through `answer_as_owner` (the Owner's `checkin.answer`, confirmed by hand), then ticks
-    /// one step at a time until the act is resumed or a step is refused. The tick's report.
+    // Step individually so a refused resume remains observable.
     pub(crate) fn confirm_held(
         gate: &mut Gate,
         held: &HeldId,
@@ -210,11 +285,7 @@ pub(crate) mod bench {
             proof: core_checkin::ProofKind::ConfirmByHand,
             effect: row.effect,
         };
-        let answer = answer_as_owner(gate, &a, t);
-        assert!(
-            matches!(answer, CallAnswer::Done { .. }),
-            "the act was not applied: {answer:?}"
-        );
+        done(answer_as_owner(gate, &a, t));
         let after = Times {
             recording: Moment(t.recording.0 + 1),
             authority: Moment(t.authority.0 + 1),

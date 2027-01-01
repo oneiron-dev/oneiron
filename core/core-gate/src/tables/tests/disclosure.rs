@@ -22,7 +22,7 @@ use core_rows::scope::{Axis, Moment, Place, level};
 use core_rows::store::{Batch, Change, Draft, KindDecl, RowKey, Shape, Stamp};
 use core_scope::log::History;
 use core_setting::SettingPlace;
-use proofs_host::openings::plain as frame;
+use proofs_host::openings::{at as frame_at, plain as frame};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -222,10 +222,7 @@ impl Bench {
             relationship: Axis::One(Id::of(P, &[label.as_bytes()])),
             ..vault_place()
         };
-        let input = ActInput {
-            place: Some(at),
-            ..frame(&Nothing)
-        };
+        let input = frame_at(at, &Nothing);
         let id = done_as(self.issue(MAKE_ROOM, vault_place(), input));
         for who in people {
             let add = RoomAdd {
@@ -234,33 +231,25 @@ impl Bench {
                 history: History::Full,
                 role: None,
             };
-            let input = ActInput {
-                place: Some(at),
-                ..frame(&add)
-            };
+            let input = frame_at(at, &add);
             done(self.issue(ADD_TO_ROOM, vault_place(), input));
         }
         Room { at, id }
     }
 
     pub(super) fn leave(&mut self, room: Room) {
-        let input = ActInput {
-            place: Some(room.at),
-            ..frame(&room.id)
-        };
+        let input = frame_at(room.at, &room.id);
         done(self.issue(LEAVE_ROOM, vault_place(), input));
     }
 
     pub(super) fn give_read(&mut self, who: PersonId, room: Room) {
-        let grant = Give {
-            holder: Holder::person(who),
-            role: None,
-            powers: [powers::READ].into(),
-            reach: Reach::At(room.at),
-            kind: GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        };
+        let grant = Give::new(
+            Holder::person(who),
+            None,
+            [powers::READ].into(),
+            Reach::At(room.at),
+            GrantKind::Ordinary,
+        );
         done(self.issue(GIVE, vault_place(), frame(&grant)));
     }
 
