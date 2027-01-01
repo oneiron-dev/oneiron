@@ -1,5 +1,5 @@
 //! Compatibility at the public JSON boundaries for nodes, lenses, cards and renders.
-use crate::set_up::words;
+use crate::set_up::{fixture, rejects, words};
 use pack_lens::wire::atom::{LENS_ATOM_KIT_VERSION, LensNode};
 use pack_lens::wire::generated_ui::*;
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ fn results() -> Value {
 fn versions_precede_the_root_and_cover_its_atoms() {
     let decode = |wire: &str| serde_json::from_str::<GeneratedLens>(wire);
     let root = text_node("root");
-    let lens = GeneratedLens::new(serde_json::from_value(root.clone()).unwrap()).unwrap();
+    let lens = GeneratedLens::new(fixture(root.clone())).unwrap();
     assert_eq!(lens.version_stamp(), LensVersionStamp::current());
     assert_eq!(
         decode(&serde_json::to_string(&lens).unwrap()).unwrap(),
@@ -104,14 +104,12 @@ fn nodes_accept_wide_and_deep_trees_but_require_unique_fields_and_a_fallback() {
     GeneratedLens::new(decode(deep).unwrap()).unwrap();
     let mut blank = text_node("n");
     blank["fallbackText"] = json!("   ");
-    let err = decode(blank).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("lens node fallbackText must not be empty")
-    );
+    rejects(decode(blank), "lens node fallbackText must not be empty");
     let twice = text_node("a").to_string().replacen('{', r#"{"id":"b","#, 1);
-    let err = serde_json::from_str::<LensNode>(&twice).unwrap_err();
-    assert!(err.to_string().contains("duplicate field `id`"));
+    rejects(
+        serde_json::from_str::<LensNode>(&twice),
+        "duplicate field `id`",
+    );
 }
 
 proptest::proptest! {
@@ -147,10 +145,10 @@ fn unknown_versions_use_only_the_first_top_level_fallback() {
     };
     assert_eq!(f.protocol_version, 9);
     assert_eq!(f.fallback_text.as_str(), "plain");
-    let unsupported = decode(r#"{"protocolVersion":999}"#).unwrap_err();
-    assert!(unsupported.to_string().contains(
-        "generated-ui card of unsupported wire version 999 must carry its whole-card fallbackText"
-    ));
+    rejects(
+        decode(r#"{"protocolVersion":999}"#),
+        "generated-ui card of unsupported wire version 999 must carry its whole-card fallbackText",
+    );
     assert!(
         GeneratedUiRender::decode_json(r#"{"protocolVersion":999,"fallbackText":" "}"#).is_err()
     );

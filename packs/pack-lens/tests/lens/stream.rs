@@ -1,5 +1,5 @@
 //! The same card through the envelope, segment decoder and incremental renderer.
-use crate::set_up::{section, text, words};
+use crate::set_up::{check_render_json, fixture, read_segments, rejects, section, text, words};
 use GeneratedUiSegment::{
     self as Segment, CardElement, CardStatePatch, CardStateSnapshot, CardStateUpdate,
 };
@@ -17,8 +17,7 @@ fn summary(details: Value) -> Value {
 }
 
 fn render() -> GeneratedUiRender {
-    serde_json::from_value::<GeneratedUiCard>(summary(json!([])))
-        .unwrap()
+    fixture::<GeneratedUiCard>(summary(json!([])))
         .render()
         .unwrap()
 }
@@ -30,7 +29,7 @@ fn editable_preserves_custom_bytes_and_expands_the_prebuilt_into_a_tree() {
     for (field, invalid) in [("title", " "), ("body", "")] {
         let mut input = basic["prebuilt"].clone();
         input["props"][field] = json!(invalid);
-        let item: GeneratedUiPrebuilt = serde_json::from_value(input).unwrap();
+        let item: GeneratedUiPrebuilt = fixture(input);
         let why = format!("generated-ui summary_card {field} must not be empty");
         assert_eq!(item.expand(), Err(pack_lens::Error::InvalidConfig(why)));
     }
@@ -43,12 +42,8 @@ fn editable_preserves_custom_bytes_and_expands_the_prebuilt_into_a_tree() {
     let render = editable.card.render().unwrap();
     assert_eq!(render.root.as_str(), "summary-card-root");
     assert_eq!(render.nodes[1].fallback_text.as_str(), "Two");
-    let atoms: Vec<_> = render
-        .nodes
-        .iter()
-        .map(|node| node.atom.primitive())
-        .collect();
-    assert_eq!(atoms, [Sheet, TextBlock, MetaLine, MetaLine]);
+    let atoms = render.nodes.iter().map(|node| node.atom.primitive());
+    assert!(atoms.eq([Sheet, TextBlock, MetaLine, MetaLine]));
     let children = render.nodes[0].child_refs.iter().map(LensAtomId::as_str);
     assert!(children.eq([
         "summary-card-body",
@@ -65,11 +60,9 @@ fn editable_preserves_custom_bytes_and_expands_the_prebuilt_into_a_tree() {
 #[test]
 fn future_versions_use_the_same_fallback_in_a_card_start_and_a_snapshot() {
     let unknown = r#"{"segment":"card_element","payload":{"protocolVersion":999}}"#;
-    let error = Stream::new().push_json(unknown).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("unsupported generated-ui wire version 999")
+    rejects(
+        Stream::new().push_json(unknown),
+        "unsupported generated-ui wire version 999",
     );
     for (key, version, reason) in [
         ("protocolVersion", json!(999), "wire"),
@@ -89,13 +82,11 @@ fn future_versions_use_the_same_fallback_in_a_card_start_and_a_snapshot() {
         let envelope = json!({"segment":"card_start","payload":card});
         start.push_json(&envelope.to_string()).unwrap();
         assert_eq!(start.outcome(), Fallback(f.clone()));
-        for later in [unknown, "{not valid json"] {
-            start.push_json(later).unwrap();
-        }
         let full = "x".repeat(4 * 1024 * 1024);
-        start.push_json(&full).unwrap();
-        start.push_json(&full).unwrap();
-        assert_eq!(start.outcome(), Fallback(f.clone()));
+        for later in [unknown, "{not valid json", &full, &full] {
+            start.push_json(later).unwrap();
+            assert_eq!(start.outcome(), Fallback(f.clone()));
+        }
         let mut update = Stream::new();
         update.push(render().segments()[0].clone()).unwrap();
         let snapshot = json!({"segment":"card_state_snapshot","payload":{
@@ -110,15 +101,10 @@ fn future_versions_use_the_same_fallback_in_a_card_start_and_a_snapshot() {
 fn a_complete_card_requires_one_start_all_nodes_and_a_matching_update() {
     let render = render();
     let segments = render.segments();
-    let read = |parts: Vec<Segment>| {
-        let mut stream = Stream::new();
-        parts.into_iter().try_for_each(|s| stream.push(s))?;
-        stream.into_render()
-    };
-    assert_eq!(read(segments.clone()).unwrap(), render);
+    assert_eq!(read_segments(segments.clone()).unwrap(), render);
     for order in [&[0, 0, 1, 2, 3][..], &[0, 3, 1, 2], &[0, 2, 3], &[0, 1, 2]] {
         let parts = order.iter().map(|&i| segments[i].clone()).collect();
-        assert!(read(parts).is_err(), "{order:?}");
+        assert!(read_segments(parts).is_err(), "{order:?}");
     }
     let changes: [fn(&mut GeneratedUiCardElement, &mut GeneratedUiCardStateUpdate); 4] = [
         |el, _| el.card_id = LensRenderId::new("foreign").unwrap(),
@@ -132,7 +118,7 @@ fn a_complete_card_requires_one_start_all_nodes_and_a_matching_update() {
             panic!("two nodes")
         };
         change(el, update);
-        assert!(read(parts).is_err());
+        assert!(read_segments(parts).is_err());
     }
 }
 
@@ -140,14 +126,19 @@ fn line(n: usize, segment: &Segment) -> String {
     segment.to_numbered_json_line(4, n as u64).unwrap()
 }
 
+fn numbered(segments: &[Segment]) -> Stream {
+    let mut stream = Stream::new();
+    for (i, segment) in segments.iter().enumerate() {
+        stream.push_json(&line(i, segment)).unwrap();
+    }
+    stream
+}
+
 #[test]
 fn refused_elements_spend_neither_their_number_nor_their_work_budget() {
     use pack_lens::wire::bounds::LensLimits;
     let segments = render().segments_for_profile(GeneratedUiStreamProfile::Patch);
-    let mut partial = Stream::new();
-    for (n, segment) in segments[..2].iter().enumerate() {
-        partial.push_json(&line(n, segment)).unwrap();
-    }
+    let mut partial = numbered(&segments[..2]);
     let before = partial.outcome();
     let mut invalid = segments[2].clone();
     let CardElement(element) = &mut invalid else {
@@ -166,16 +157,14 @@ fn refused_elements_spend_neither_their_number_nor_their_work_budget() {
     let counter = |index: usize| {
         let mut next = segments[index].clone();
         let CardElement(el) = &mut next else { panic!() };
-        el.node.atom = serde_json::from_value(json!({"kind":"component","props":{
+        el.node.atom = fixture(json!({"kind":"component","props":{
             "catalog":"app","name":"Counter","props":{"value":{"$computed":"sum","args":{"of":[1]}}}
-        }}))
-        .unwrap();
+        }}));
         next
     };
     stream.push(counter(1)).unwrap();
     let before = stream.outcome();
-    let err = stream.push(counter(2)).unwrap_err();
-    assert!(err.to_string().contains("lens.expression.work_max"));
+    rejects(stream.push(counter(2)), "lens.expression.work_max");
     assert_eq!(stream.outcome(), before);
     stream.push(segments[2].clone()).unwrap();
 }
@@ -183,12 +172,8 @@ fn refused_elements_spend_neither_their_number_nor_their_work_budget() {
 #[test]
 fn numbered_stream_rejects_gaps_foreign_patches_and_renamed_snapshots_without_advancing() {
     let initial = render();
-    let mut stream = Stream::new();
     let segments = initial.segments_for_profile(GeneratedUiStreamProfile::Patch);
-    for (i, segment) in segments.iter().enumerate() {
-        let numbered = line(i, segment);
-        stream.push_json(&numbered).unwrap();
-    }
+    let mut stream = numbered(&segments);
     let mut n = segments.len();
     let patch = |id, path, value| {
         CardStatePatch(GeneratedUiCardStatePatch {
@@ -241,8 +226,7 @@ fn numbered_stream_rejects_gaps_foreign_patches_and_renamed_snapshots_without_ad
         (line(1, &segments[0]), "conflicting"),
         (line(n, &snapshot(renamed)), "stable node ids"),
     ] {
-        let err = stream.push_json(&frame).unwrap_err();
-        assert!(err.to_string().contains(why), "{err}");
+        rejects(stream.push_json(&frame), why);
         assert_eq!(stream.outcome(), valid);
     }
     for frame in [
@@ -262,12 +246,11 @@ fn numbered_stream_rejects_gaps_foreign_patches_and_renamed_snapshots_without_ad
 fn an_over_budget_patch_does_not_leave_an_earlier_add_or_move() {
     use pack_lens::wire::bounds::LensLimits;
     let mut document = json!({"a":1});
-    let ops: Vec<GeneratedUiJsonPatchOperation> = serde_json::from_value(json!([
+    let ops: Vec<GeneratedUiJsonPatchOperation> = fixture(json!([
         {"op":"add","path":"/b","value":2},
         {"op":"move","from":"/a","path":"/c"},
         {"op":"replace","path":"/b","value":3}
-    ]))
-    .unwrap();
+    ]));
     let limits = LensLimits {
         patch_copied_values_max: 2,
         ..LensLimits::SEED
@@ -295,8 +278,7 @@ fn flat_renders_reject_broken_links_at_decode() {
     let breaks = |edit: fn(&mut Value), why: &str| {
         let mut broken = wire.clone();
         edit(&mut broken);
-        let error = decode(broken).unwrap_err();
-        assert!(error.to_string().contains(why), "{error}");
+        rejects(decode(broken), why);
     };
     breaks(
         |r| r["nodes"][2]["id"] = json!("child-0"),
@@ -338,11 +320,7 @@ fn wide_tree_survives_both_flat_and_json_lines_decode() {
         stream.push_json(&line).unwrap();
     }
     assert_eq!(stream.into_render().unwrap(), render);
-    let flat = serde_json::to_vec(&render).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<GeneratedUiRender>(&flat).unwrap(),
-        render
-    );
+    check_render_json(&render);
 }
 
 proptest::proptest! {
@@ -405,17 +383,7 @@ fn canonical_bytes_ignore_node_ids_and_text_but_not_fixtures() {
     let moved = Fingerprint::from_golden_renders([("case-b", &first)]).unwrap();
     assert_ne!(a.canonical_bytes(), moved.canonical_bytes());
     let duplicate = Fingerprint::from_golden_renders([("case-a", &first), ("case-a", &renamed)]);
-    assert!(
-        duplicate
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate fixture id case-a")
-    );
+    rejects(duplicate, "duplicate fixture id case-a");
     let empty = Fingerprint::from_golden_renders(std::iter::empty());
-    assert!(
-        empty
-            .unwrap_err()
-            .to_string()
-            .contains("at least one fixture")
-    );
+    rejects(empty, "at least one fixture");
 }

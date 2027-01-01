@@ -2,7 +2,8 @@
 
 use crate::planner::{CARD, planner};
 use crate::set_up::{
-    component, file, home, note, propose, render_version, section, text, tree, vault, words,
+    chart, component, file, home, node, note, propose, render_version, section, text, tree, vault,
+    words,
 };
 use core_gate::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
@@ -15,7 +16,7 @@ use pack_lens::forms::{
 use pack_lens::wire::atom::{LedgerCell, LedgerRowAtom, LensAtom, LensNode};
 use pack_lens::wire::bounds::LensLimits;
 use pack_lens::wire::generated_ui::*;
-use pack_lens::wire::wire_ids::{LensAtomId, LensRenderId};
+use pack_lens::wire::wire_ids::LensRenderId;
 use pack_lens::{
     verbs::*,
     words::{ADDRESS_IN_LEAF, NO_SUCH, OVER_BOUND, STALE_REF, TREE_REFUSED},
@@ -24,7 +25,10 @@ use proofs_host::{Vault, decode, done, refused};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-const FALLBACK: &str = "three notes this week";
+#[track_caller]
+fn check_state(state: CardState, phase: CardPhase, rows: usize) {
+    assert_eq!((state.phase, state.rows as usize), (phase, rows));
+}
 
 struct Turn {
     vault: Vault,
@@ -56,16 +60,11 @@ impl Turn {
 
     fn emit(&mut self, lines: &[String]) -> Result<(), Name> {
         assert!(lines.len() >= 3);
-        for (i, line) in lines.iter().enumerate() {
-            let last = i + 1 == lines.len();
-            let state = self.part(line, last)?;
-            let expected = if last {
-                CardPhase::Active
-            } else {
-                CardPhase::Generating
-            };
-            assert_eq!((state.phase, state.rows as usize), (expected, i + 1));
+        let (last, prefix) = lines.split_last().unwrap();
+        for (i, line) in prefix.iter().enumerate() {
+            check_state(self.part(line, false)?, CardPhase::Generating, i + 1);
         }
+        check_state(self.part(last, true)?, CardPhase::Active, lines.len());
         Ok(())
     }
 
@@ -99,9 +98,10 @@ impl Turn {
 #[test]
 fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_that_atoms_fallback_text()
  {
+    const FALLBACK: &str = "three notes this week";
     let mut turn = Turn::new("what happened this week?");
-    let ledger = LensNode::with_fallback_text(
-        LensAtomId::new("ledger").expect("an id"),
+    let ledger = node(
+        "ledger",
         LensAtom::LedgerRow(LedgerRowAtom {
             cells: vec![LedgerCell {
                 label: text("notes"),
@@ -110,7 +110,7 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
             status: None,
             seal: None,
         }),
-        text(FALLBACK),
+        FALLBACK,
     );
     let lines = raw_lines(CARD, vec![words("lead", "a summary of the week"), ledger]);
     turn.emit(&lines).unwrap();
@@ -156,15 +156,9 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
         STALE_REF
     );
     let ok = turn.write(CARD_RESPOND, &reply(saw)).unwrap();
-    assert_eq!(
-        (ok.phase, ok.rows as usize),
-        (CardPhase::Responded, lines.len() + 1)
-    );
+    check_state(ok, CardPhase::Responded, lines.len() + 1);
     let closed = turn.write(CARD_ARCHIVE, &card).unwrap();
-    assert_eq!(
-        (closed.phase, closed.rows as usize),
-        (CardPhase::Archived, lines.len() + 2)
-    );
+    check_state(closed, CardPhase::Archived, lines.len() + 2);
     assert_eq!(turn.write(CARD_RESPOND, &reply(saw)).unwrap_err(), NO_SUCH);
     assert_eq!(turn.part(&lines[0], false).unwrap_err(), NO_SUCH);
     turn.vault.reopen();
@@ -207,11 +201,7 @@ fn a_bound_choice_rejects_invalid_patches_and_a_removed_note_keeps_its_declared_
         assert_eq!(turn.state(), initial);
     }
     let apply = |t: &mut Turn, n: usize, op| {
-        let answer = t.patch(op).unwrap();
-        assert_eq!(
-            (answer.phase, answer.rows as usize),
-            (CardPhase::Active, lines.len() + n)
-        );
+        check_state(t.patch(op).unwrap(), CardPhase::Active, lines.len() + n);
         t.state()
     };
     let removed = apply(&mut turn, 1, json!({"op":"remove","path":"/$state/note"}));
@@ -233,23 +223,8 @@ fn a_bound_choice_rejects_invalid_patches_and_a_removed_note_keeps_its_declared_
     assert_eq!(render.carry_state(&carried), 2);
     assert_eq!(render.state, carried);
     let wire = serde_json::to_value(&render).unwrap();
-    assert_eq!(
-        serde_json::from_value::<GeneratedUiRender>(wire)
-            .unwrap()
-            .state,
-        carried
-    );
-}
-
-fn chart(label: &str, color: &str) -> LensNode {
-    component(
-        "chart",
-        "lens_atom_kit",
-        "Chart",
-        json!({
-            "label":label,"color":color,"width":80,"height":40,"values":[1,2,3]
-        }),
-    )
+    let decoded: GeneratedUiRender = serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded.state, carried);
 }
 
 // The emitter receives authored atoms before an unsupported component can lower to fallback text.
@@ -296,7 +271,7 @@ fn chart_addresses_agree_at_the_proposal_and_the_stream() {
         .map(|color| ("Sales", color))
         .chain([(url, "token:accent")]);
     for (i, (label, color)) in rejected.enumerate() {
-        let chart = chart(label, color);
+        let chart = chart(label, color, json!([1, 2, 3]));
         let root = section("root", "Overview", vec![chart.clone()]);
         let proposal = file("chart", tree(root), vec![], vec![]);
         let answer = turn.vault.call_at(None, PROPOSE, &proposal, home());
@@ -316,7 +291,7 @@ fn chart_addresses_agree_at_the_proposal_and_the_stream() {
             "{label} {color}"
         );
     }
-    let chart = chart("Sales", "token:accent");
+    let chart = chart("Sales", "token:accent", json!([1, 2, 3]));
     let proposal = file("chart", tree(chart.clone()), vec![], vec![]);
     let version = propose(&mut turn.vault, home(), &proposal).version;
     let shown: Rendered = turn.vault.owner(RENDER, &render_version(version), home());
@@ -347,14 +322,12 @@ fn chart_addresses_agree_at_the_proposal_and_the_stream() {
         }),
     );
     let lines = raw_lines(CARD, vec![chart, sketch, stroke]);
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("\"color\":\"token:accent\""))
-    );
-    for field in ["color", "stroke"] {
-        let token = format!(r#""{field}":"token:ink""#);
-        assert!(lines.iter().any(|line| line.contains(&token)));
+    for token in [
+        r#""color":"token:accent""#,
+        r#""color":"token:ink""#,
+        r#""stroke":"token:ink""#,
+    ] {
+        assert!(lines.iter().any(|line| line.contains(token)), "{token}");
     }
     turn.emit(&lines).unwrap();
 }
@@ -363,7 +336,7 @@ fn chart_addresses_agree_at_the_proposal_and_the_stream() {
 fn a_warm_render_obeys_a_new_expression_work_limit_before_matching_its_etag() {
     use core_pack_api::decls::setting::Value as Setting;
     let mut v = vault();
-    let mut node = chart("Sales", "token:accent");
+    let mut node = chart("Sales", "token:accent", json!([1, 2, 3]));
     let LensAtom::Component(c) = &mut node.atom else {
         unreachable!()
     };

@@ -1,9 +1,10 @@
+use crate::set_up::{chart, fixture, rejects, render_slot, text};
 use core_pack_api::SettingsInForce;
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::decls::setting::Value::{Bool, Text};
 use core_pack_api::rows::scope::Moment;
 use pack_lens::forms::{AvatarIdentity, RenderArgs, Rendered, Slot, ViewerOverride};
-use pack_lens::wire::atom::{LensAtom, LensText};
+use pack_lens::wire::atom::LensAtom;
 use pack_lens::wire::bounds::LensLimits;
 use pack_lens::wire::generated_ui::*;
 use pack_lens::wire::wire_ids::LensRenderId;
@@ -13,18 +14,10 @@ use serde_json::{Value, json};
 
 const APRIL: Moment = Moment(1_743_465_600_000); // 2025-04-01 00:00 UTC
 
-fn chart() -> GeneratedUiRender {
-    let mut root = super::set_up::component(
-        "chart",
-        "lens_atom_kit",
-        "Chart",
-        json!({
-            "label":"Rain","width":80,"height":40,"color":"token:accent","values":[5,3]
-        }),
-    );
-    root.fallback_text = LensText::new("Rain: 5, 3").unwrap();
-    let initial =
-        serde_json::from_value(json!({"dragging":{"type":"bool","value":false}})).unwrap();
+fn weather() -> GeneratedUiRender {
+    let mut root = chart("Rain", "token:accent", json!([5, 3]));
+    root.fallback_text = text("Rain: 5, 3");
+    let initial = fixture(json!({"dragging":{"type":"bool","value":false}}));
     GeneratedUiCard::interactive(
         LensRenderId::new("weather").unwrap(),
         GeneratedLens::new(root).unwrap(),
@@ -57,10 +50,7 @@ fn pins_override_milestones_and_calendar_without_resetting_a_drag() {
     });
     provider.overlays.insert(
         "Folio".into(),
-        serde_json::from_value(json!({
-            "components":{"chart":"archival-folio"}
-        }))
-        .unwrap(),
+        fixture(json!({"components":{"chart":"archival-folio"}})),
     );
     // No signal yet: the fallback is the viewer's calendar at this instant.
     let north = resolve(&provider, &settings);
@@ -95,11 +85,12 @@ fn pins_override_milestones_and_calendar_without_resetting_a_drag() {
     settings.insert(keys::THEME_SEASONAL_MODE, Text("off".into()));
     assert_eq!(resolve(&provider, &settings).public.variant, "Day");
     let mut surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
-    let mut mount = chart().with_theme(night);
-    assert_eq!(
-        mount.renderer_for_atom(&mut surface, &mount.render.nodes[0].atom),
-        Some("watercolour-wash")
-    );
+    let mut mount = weather().with_theme(night);
+    let mut check_chart = |mount: &ThemedRender, expected: &str| {
+        let atom = &mount.render.nodes[0].atom;
+        assert_eq!(mount.renderer_for_atom(&mut surface, atom), Some(expected));
+    };
+    check_chart(&mount, "watercolour-wash");
     let drag = GeneratedUiStatePatch::Replace {
         path: "/$state/dragging".into(),
         value: SelfUiStateValue::Bool(true),
@@ -111,15 +102,10 @@ fn pins_override_milestones_and_calendar_without_resetting_a_drag() {
     let anchors: Vec<_> = mount.block_anchors().cloned().collect();
     let old = mount.theme.tokens.clone();
     let patch = mount.change_theme(north).unwrap();
-    assert_eq!(
-        serde_json::to_value(&patch).unwrap()["type"],
-        "theme.changed"
-    );
+    let wire = serde_json::to_value(&patch).unwrap();
+    assert_eq!(wire["type"], "theme.changed");
     assert_eq!(mount.theme.variant, "Sakura");
-    assert_eq!(
-        mount.renderer_for_atom(&mut surface, &mount.render.nodes[0].atom),
-        Some("precision-studio")
-    );
+    check_chart(&mount, "precision-studio");
     assert_eq!(
         patch.tokens["--oi-components-chart"].as_deref(),
         Some("precision-studio")
@@ -141,23 +127,18 @@ fn pins_override_milestones_and_calendar_without_resetting_a_drag() {
     assert_eq!(mount.mount_id(), &id);
     assert!(mount.block_anchors().eq(&anchors));
 
-    for (seed, variant) in [
-        ("Tea Paper", "Day"),
-        ("Lamplight", "Lamplight"),
-        ("Safelight", "Darkroom"),
-        ("Hourlight-dawn", "Dawn"),
-        ("Hourlight-noon", "Noon"),
-        ("Hourlight-dusk", "Dusk"),
-        ("Hourlight-night", "Hearthlight"),
+    for (seed, variant, renderer) in [
+        ("Tea Paper", "Day", "precision-studio"),
+        ("Lamplight", "Lamplight", "precision-studio"),
+        ("Safelight", "Darkroom", "precision-studio"),
+        ("Hourlight-dawn", "Dawn", "watercolour-wash"),
+        ("Hourlight-noon", "Noon", "watercolour-wash"),
+        ("Hourlight-dusk", "Dusk", "watercolour-wash"),
+        ("Hourlight-night", "Hearthlight", "watercolour-wash"),
     ] {
         let theme = resolve(&provider, &worn(json!({"seed":seed})));
         assert_eq!(theme.public.variant, variant);
-        let expected = if seed.starts_with("Hourlight") {
-            "watercolour-wash"
-        } else {
-            "precision-studio"
-        };
-        assert_eq!(theme.public.components.chart.as_deref(), Some(expected));
+        assert_eq!(theme.public.components.chart.as_deref(), Some(renderer));
     }
     let mut custom = worn(json!({
         "vault":{"components":{"card":"paper-cut","chart":"archival-folio"}},
@@ -193,7 +174,7 @@ fn pins_override_milestones_and_calendar_without_resetting_a_drag() {
 }
 
 fn about() -> RenderArgs {
-    crate::set_up::render_slot(Slot {
+    render_slot(Slot {
         pack: pack_lens::PACK,
         view: pack_lens::builtin::VIEW_ABOUT.into(),
     })
@@ -236,10 +217,9 @@ fn private_theme_and_etag_stay_with_the_viewer() {
     let mut vault = Vault::open(Build::default());
     let owner = vault.owner_person();
     let mut provider = ThemeProvider::default();
-    let avatar = serde_json::from_value(json!({"cast":"override-cast","variant":"local"})).unwrap();
     let viewer = ViewerOverride {
         nickname: Some("nickname-sentinel".into()),
-        avatar: Some(avatar),
+        avatar: Some(fixture(json!({"cast":"override-cast","variant":"local"}))),
     };
     provider
         .viewers
@@ -275,7 +255,8 @@ fn private_theme_and_etag_stay_with_the_viewer() {
     assert!(public.not_modified.is_none() && !public.render.is_empty());
     assert_ne!(public.etag, private.etag);
     assert!(!public.render.contains("privateTheme"));
-    let isolated = serde_json::to_string(&private.isolated_theme().unwrap()).unwrap();
+    let theme = private.isolated_theme().unwrap();
+    let isolated = serde_json::to_string(&theme).unwrap();
     for marker in [
         "cast-sentinel",
         "nickname-sentinel",
@@ -288,20 +269,12 @@ fn private_theme_and_etag_stay_with_the_viewer() {
         assert!(!public.render.contains(marker), "{marker}");
         assert!(!isolated.contains(marker));
     }
-    assert_eq!(
-        public.isolated_theme().unwrap(),
-        private.isolated_theme().unwrap()
-    );
+    assert_eq!(public.isolated_theme().unwrap(), theme);
     assert_eq!(public.fingerprint, private.fingerprint);
     let details: Value = serde_json::from_str(&private.render).unwrap();
     assert_eq!(details["privateTheme"]["style"]["brush"], "private-brush");
-    assert_eq!(
-        details["privateTheme"]["avatars"]["paper"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    let avatars = &details["privateTheme"]["avatars"]["paper"];
+    assert_eq!(avatars.as_array().unwrap().len(), 2);
     assert!(GeneratedUiRender::decode_json(&public.render).is_ok());
 }
 
@@ -331,15 +304,14 @@ fn quiet_or_reduced_motion_freezes_the_drawing_and_preserves_the_chart() {
         <animate attributeName="opacity" from="0" to="1" dur="1s"/>
         </circle></svg>"#;
     let drawing = lower_svg_to_drawing(svg, "Cloud", &LensLimits::SEED).unwrap();
-    let motion: GeneratedUiComponentAtom = serde_json::from_value(json!({
+    let motion = fixture(json!({
         "catalog":"lens_atom_kit","name":"Motion","props":{
             "label":"Cloud","color":"token:accent","width":80,"height":40,"drawing":drawing
         }
-    }))
-    .unwrap();
+    }));
     let base = worn(json!({}));
     let solve = |settings: &SettingsInForce| provider.resolve(settings, APRIL).unwrap();
-    let mut mounted = chart().with_theme(solve(&base));
+    let mut mounted = weather().with_theme(solve(&base));
     let normal = mounted.theme.tokens.clone();
     let moving = mounted.component_inputs(&surface, &motion).unwrap();
     assert_eq!(moving["drawing"]["motion"].as_array().unwrap().len(), 1);
@@ -354,14 +326,9 @@ fn quiet_or_reduced_motion_freezes_the_drawing_and_preserves_the_chart() {
         let LensAtom::Component(chart) = &mounted.render.nodes[0].atom else {
             panic!("chart lowered")
         };
-        assert_eq!(
-            mounted.component_inputs(&surface, chart).unwrap()["values"],
-            json!([5, 3])
-        );
-        assert_eq!(
-            mounted.render.fallback_text,
-            LensText::new("Rain: 5, 3").unwrap()
-        );
+        let chart = mounted.component_inputs(&surface, chart).unwrap();
+        assert_eq!(chart["values"], json!([5, 3]));
+        assert_eq!(mounted.render.fallback_text, text("Rain: 5, 3"));
         for token in [
             "--oi-focus",
             "--oi-selection",
@@ -374,21 +341,12 @@ fn quiet_or_reduced_motion_freezes_the_drawing_and_preserves_the_chart() {
     }
     let dark = json!({"look":{"text":"#FFF9EE"}});
     let broken = worn(json!({"device_accessibility":dark}));
-    assert!(
-        provider
-            .resolve(&broken, APRIL)
-            .unwrap_err()
-            .to_string()
-            .contains("WCAG")
-    );
+    rejects(provider.resolve(&broken, APRIL), "WCAG");
     let fixed = worn(json!({"world":dark,"variation":{"look":{"text":"#000000"}}}));
     assert_eq!(solve(&fixed).public.tokens["--oi-text"], "#000000");
     provider.overlays.insert(
         "Flat".into(),
-        serde_json::from_value(json!({
-            "look":{"series":{"markers":["dot","dot","dot"]}}
-        }))
-        .unwrap(),
+        fixture(json!({"look":{"series":{"markers":["dot","dot","dot"]}}})),
     );
     let invalid = [
         (keys::THEME_SEASONAL_MODE, Text("pin".into())),
@@ -396,8 +354,7 @@ fn quiet_or_reduced_motion_freezes_the_drawing_and_preserves_the_chart() {
         (keys::THEME_CONTRAST_PROFILE, Text("colorblind_safe".into())),
     ]
     .into();
-    let error = provider.resolve(&invalid, APRIL).unwrap_err();
-    assert!(error.to_string().contains("color-blind"));
+    rejects(provider.resolve(&invalid, APRIL), "color-blind");
 }
 
 #[test]
@@ -467,21 +424,17 @@ fn only_authorized_changes_reach_the_viewer_and_revocation_masks_the_next_read()
     assert!(prefs.ornaments.is_empty());
     assert!(!masked.render.contains("secret-"));
     let power = core_pack_api::act_power_name(verbs::RENDER.as_str()).unwrap();
-    assert!(
-        !vault
-            .act_power_judgement(&verbs::RENDER, holder, place)
-            .is_allowed()
-    );
+    let judgement = |vault: &mut Vault| vault.act_power_judgement(&verbs::RENDER, holder, place);
+    assert!(!judgement(&mut vault).is_allowed());
     let grant = vault.grant(holder, None, std::slice::from_ref(&power), Reach::At(place));
-    let allowed = vault
-        .act_power_judgement(&verbs::RENDER, holder, place)
-        .into_result()
-        .unwrap();
+    let allowed = judgement(&mut vault).into_result().unwrap();
     assert_eq!(allowed.power, power);
     let unmasked = draw(&mut vault);
     assert!(unmasked.render.contains("secret-ink"));
     assert!(unmasked.render.contains("secret-cast"));
     assert_eq!(unmasked.isolated_theme().unwrap(), prefs);
     vault.take_back(grant);
-    assert!(!draw(&mut vault).render.contains("secret-"));
+    let revoked = draw(&mut vault);
+    assert!(!revoked.render.contains("secret-"));
+    assert_eq!(revoked.isolated_theme().unwrap(), prefs);
 }

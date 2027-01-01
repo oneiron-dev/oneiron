@@ -1,5 +1,7 @@
 //! Negotiating kit and app catalogs through their published descriptors.
-use crate::set_up::{component, file, home, propose, render_version, text, vault};
+use crate::set_up::{
+    component, file, fixture, home, propose, rejects, render_version, text, vault,
+};
 use GeneratedUiCatalog as Catalog;
 use GeneratedUiCatalogVersion as Version;
 use GeneratedUiPrimitive as Primitive;
@@ -66,17 +68,10 @@ fn catalog_names_are_bounded_tokens_and_versions_follow_semver() {
         "1.2.3-a..b",
         "v1.2.3",
     ] {
-        let error = Version::new(version).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("must be a semver MAJOR.MINOR.PATCH"),
-            "{version}"
-        );
+        rejects(Version::new(version), "must be a semver MAJOR.MINOR.PATCH");
     }
     let catalog = "app_catalog_over_limit";
-    let app: Surface =
-        serde_json::from_value(json!({"catalog":catalog,"catalogVersion":"1.0.0"})).unwrap();
+    let app: Surface = fixture(json!({"catalog":catalog,"catalogVersion":"1.0.0"}));
     assert_eq!(serde_json::to_value(&app.catalog).unwrap(), catalog);
     assert_eq!(
         serde_json::to_value(Catalog::LensAtomKit).unwrap(),
@@ -91,8 +86,7 @@ fn catalog_names_are_bounded_tokens_and_versions_follow_semver() {
             },
         )
     };
-    let error = check(&app, catalog.len() - 1).unwrap_err();
-    assert!(error.to_string().contains("lens.token_max"), "{error}");
+    rejects(check(&app, catalog.len() - 1), "lens.token_max");
     check(&app, catalog.len()).unwrap();
     check(&Surface::text_only(), LENS_ATOM_KIT_CATALOG_VERSION.len()).unwrap();
 }
@@ -105,10 +99,9 @@ fn architecture_diagrams_keep_their_content_or_lower_to_the_authored_fallback() 
         .iter()
         .find(|c| c.name.as_str() == "architecture_diagram")
         .unwrap();
-    let app: Surface = serde_json::from_value(json!({
+    let app: Surface = fixture(json!({
         "catalog":"oneiron_web", "catalogVersion":"1.0.0", "components":[diagram]
-    }))
-    .unwrap();
+    }));
     let props = json!({
         "title": "Request path", "subtitle": "界".repeat(160), "layout": "grid",
         "groups": [{
@@ -134,12 +127,11 @@ fn architecture_diagrams_keep_their_content_or_lower_to_the_authored_fallback() 
             props,
         );
         root.fallback_text = text("API to store");
-        serde_json::from_value(json!({
+        fixture(json!({
             "protocolVersion":GENERATED_UI_WIRE_VERSION,
             "catalog":surface.catalog,"catalogVersion":surface.catalog_version,
             "cardId":"deployment", "tree":GeneratedLens::new(root).unwrap()
         }))
-        .unwrap()
     };
     let fallback = |render: &GeneratedUiRender| {
         let [node] = &render.nodes[..] else {

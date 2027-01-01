@@ -653,37 +653,28 @@ mod tests {
 
     #[test]
     fn a_card_at_its_ceiling_of_rows_or_bytes_takes_no_row_more_and_the_refusal_names_the_ceiling() {
-        let part = |bytes: usize| CardChange::Part { segment: "x".repeat(bytes), last: false };
+        let part = |bytes: usize| CardChange::Part {
+            segment: "x".repeat(bytes),
+            last: false,
+        };
+        let add = |rows: &[Stored], change| {
+            under_the_card_ceiling(rows, Some(&change), super::LensLimits::SEED)
+        };
         let full = stored((0..CARD_CEILING_ROWS).map(|_| part(0)));
-        assert!(
-            under_the_card_ceiling(&full[1..], Some(&part(1)), super::LensLimits::SEED).is_ok()
-        );
-        let refusal = under_the_card_ceiling(&full, Some(&part(1)), super::LensLimits::SEED)
-            .expect_err("a card at its ceiling of rows");
-        assert_eq!(refusal.word, crate::words::OVER_BOUND);
-        assert!(
-            refusal.why.contains("lens.card.rows_max"),
-            "{}",
-            refusal.why
-        );
         let heavy = stored([part(CARD_CEILING_BYTES)]);
-        assert!(
-            under_the_card_ceiling(
-                &heavy,
-                Some(&CardChange::Patch {
-                    patch: String::new()
-                }),
-                super::LensLimits::SEED
-            )
-            .is_ok()
-        );
-        let refusal = under_the_card_ceiling(&heavy, Some(&part(1)), super::LensLimits::SEED)
-            .expect_err("a card at its ceiling of bytes");
-        assert!(
-            refusal.why.contains("lens.card.bytes_max"),
-            "{}",
-            refusal.why
-        );
+        let empty = CardChange::Patch {
+            patch: String::new(),
+        };
+        add(&full[1..], part(1)).unwrap();
+        add(&heavy, empty).unwrap();
+        for (rows, key) in [
+            (&full, "lens.card.rows_max"),
+            (&heavy, "lens.card.bytes_max"),
+        ] {
+            let refusal = add(rows, part(1)).unwrap_err();
+            assert_eq!(refusal.word, crate::words::OVER_BOUND);
+            assert!(refusal.why.contains(key), "{}", refusal.why);
+        }
     }
 
     #[test]

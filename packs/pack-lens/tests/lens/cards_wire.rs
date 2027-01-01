@@ -1,7 +1,7 @@
 //! Card manifests, state and fallback behavior on surfaces with different kits.
 
-use crate::set_up::text;
-use pack_lens::wire::atom::{LensAtom, LensNode};
+use crate::set_up::{check_render_json, fixture, node, read_segments, rejects};
+use pack_lens::wire::atom::{LensAtom, LensNode, QuickFilterAtom, TextBlockAtom};
 use pack_lens::wire::generated_ui::*;
 use pack_lens::wire::wire_ids::{LensAtomId, LensRenderId};
 use serde_json::{Value, json};
@@ -12,21 +12,16 @@ fn stores(
     actions: Value,
     state: Value,
 ) -> pack_lens::Result<GeneratedUiCard> {
-    let filter = LensNode::with_fallback_text(
-        LensAtomId::new(id).unwrap(),
-        serde_json::from_value(atom).map_err(|e| pack_lens::Error::InvalidConfig(e.to_string()))?,
-        text("component unavailable"),
-    );
-    let sheet =
-        serde_json::from_value(json!({"kind":"sheet","props":{"title":"Stores","rows":[]}}))
-            .unwrap();
+    let atom =
+        serde_json::from_value(atom).map_err(|e| pack_lens::Error::InvalidConfig(e.to_string()))?;
+    let sheet = fixture(json!({"kind":"sheet","props":{"title":"Stores","rows":[]}}));
     let mut root = LensNode::new(LensAtomId::new("stores").unwrap(), sheet);
-    root.children.push(filter);
+    root.children.push(node(id, atom, "component unavailable"));
     GeneratedUiCard::interactive(
         LensRenderId::new("stores-card").unwrap(),
         GeneratedLens::new(root)?,
-        serde_json::from_value(actions).unwrap(),
-        serde_json::from_value(state).unwrap(),
+        fixture(actions),
+        fixture(state),
     )
 }
 
@@ -40,21 +35,17 @@ fn quick_filter_keeps_its_action_only_on_surfaces_that_draw_it() {
     let filter = |selected: Value| {
         let mut props = atom["props"].clone();
         props["selected"] = selected;
-        serde_json::from_value::<pack_lens::wire::atom::QuickFilterAtom>(props)
+        serde_json::from_value::<QuickFilterAtom>(props)
     };
     filter(json!(["open", "closed"])).unwrap();
-    for (selected, why) in [
-        (
-            json!(["open", "open"]),
-            "quick filter selected values must not contain duplicates",
-        ),
-        (
-            json!(["other"]),
-            "quick filter selected value must be present in options",
-        ),
-    ] {
-        assert!(filter(selected).unwrap_err().to_string().contains(why));
-    }
+    rejects(
+        filter(json!(["open", "open"])),
+        "quick filter selected values must not contain duplicates",
+    );
+    rejects(
+        filter(json!(["other"])),
+        "quick filter selected value must be present in options",
+    );
     let manifest =
         json!([{"elementId":"status","actionId":"stores.filter","tier":"local","action":action}]);
     let card = stores(
@@ -67,21 +58,14 @@ fn quick_filter_keeps_its_action_only_on_surfaces_that_draw_it() {
     let render = card.render().unwrap();
     assert_eq!(render.actions, card.actions);
     assert_eq!(render.actions[0].element_id.as_str(), "status");
-    let wire = serde_json::to_vec(&render).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<GeneratedUiRender>(&wire).unwrap(),
-        render
-    );
+    check_render_json(&render);
 
     let surface = GeneratedUiSurfaceCapabilities::text_only();
     let render = card.render_for_surface(&surface).unwrap();
     assert!(render.actions.is_empty());
-    assert!(
-        render
-            .nodes
-            .iter()
-            .all(|node| matches!(node.atom, LensAtom::TextBlock(_)))
-    );
+    for node in &render.nodes {
+        assert!(matches!(node.atom, LensAtom::TextBlock(_)));
+    }
     let [root, child] = &render.nodes[..] else {
         panic!("two nodes")
     };
@@ -91,11 +75,8 @@ fn quick_filter_keeps_its_action_only_on_surfaces_that_draw_it() {
         child.atom.default_fallback_text().as_str(),
         "component unavailable"
     );
-    let mut stream = GeneratedUiStream::new();
-    for segment in card.segments_for_surface(&surface).unwrap() {
-        stream.push(segment).unwrap();
-    }
-    assert_eq!(stream.into_render().unwrap(), render);
+    let segments = card.segments_for_surface(&surface).unwrap();
+    assert_eq!(read_segments(segments).unwrap(), render);
 }
 
 fn badge(label: Value) -> pack_lens::Result<GeneratedUiCard> {
@@ -109,19 +90,22 @@ fn badge(label: Value) -> pack_lens::Result<GeneratedUiCard> {
     stores("badge", atom, json!([]), state)
 }
 
-fn badge_surface(label: &str) -> GeneratedUiSurfaceCapabilities {
-    serde_json::from_value(json!({
+fn badge_matches(expression: Value, label: &str) -> bool {
+    let surface = fixture(json!({
         "catalog":"stores", "catalogVersion":"1.0.0", "primitives":["sheet","text_block"],
         "expressions":{"computed":["count"]}, "components":[{"name":"badge","schema":{
             "type":"object","required":["label"],"properties":{"label":{"const":label}}
         }}]
-    }))
-    .unwrap()
+    }));
+    let card = badge(expression).unwrap();
+    let render = card.render_for_surface(&surface).unwrap();
+    let badge = &render.nodes[1];
+    assert_eq!(badge.id.as_str(), "badge");
+    matches!(badge.atom, LensAtom::Component(_))
 }
 
 #[test]
 fn predicate_algebra_controls_schema_lowering() {
-    let surface = badge_surface("yes");
     let count = |op: &str, literal: f64| json!({ "$state": "/count", op: literal });
     let reading = |op: &str, literal: &str| json!({ "$state": "/reading", op: literal });
     let cases = [
@@ -148,15 +132,7 @@ fn predicate_algebra_controls_schema_lowering() {
     ];
     for (predicate, expected) in cases {
         let label = json!({"$cond":predicate,"$then":"yes","$else":"no"});
-        let card = badge(label).unwrap();
-        let render = card.render_for_surface(&surface).unwrap();
-        let badge = &render.nodes[1];
-        assert_eq!(badge.id.as_str(), "badge");
-        assert_eq!(
-            matches!(badge.atom, LensAtom::Component(_)),
-            expected,
-            "{predicate}"
-        );
+        assert_eq!(badge_matches(label, "yes"), expected, "{predicate}");
     }
 }
 
@@ -210,12 +186,8 @@ fn a_template_reads_at_most_one_declared_key() {
         ("reading ${/reading}", "reading units"),
         ("no read at all", "no read at all"),
     ] {
-        let card = badge(json!({"$template": template})).unwrap();
-        let rendered = card.render_for_surface(&badge_surface(label)).unwrap();
-        assert!(
-            matches!(rendered.nodes[1].atom, LensAtom::Component(_)),
-            "{template}"
-        );
+        let expression = json!({"$template":template});
+        assert!(badge_matches(expression, label), "{template}");
     }
     for template in [
         json!({ "$template": "${/name} reads ${/reading}" }),
@@ -250,9 +222,7 @@ fn interpolation_requires_declared_text_number_or_token_state() {
         ),
     ] {
         let props = json!({"spans":spans});
-        let err =
-            serde_json::from_value::<pack_lens::wire::atom::TextBlockAtom>(props).unwrap_err();
-        assert!(err.to_string().contains(why), "{err}");
+        rejects(serde_json::from_value::<TextBlockAtom>(props), why);
     }
     let card = |state| stores("foot", atom.clone(), json!([]), state);
     for value in [
@@ -280,10 +250,10 @@ fn interpolation_requires_declared_text_number_or_token_state() {
 fn state_patches_preserve_the_schema_and_the_bare_pointer() {
     let number = json!({"type":"number","value":13.0});
     let boolean = json!({"type":"bool","value":false});
-    let declared = serde_json::from_value(json!({"picked":number})).unwrap();
+    let declared = fixture(json!({"picked":number}));
     let path = "/$state/picked";
     let read = |wire: Value| {
-        let op: GeneratedUiStatePatch = serde_json::from_value(wire.clone()).unwrap();
+        let op: GeneratedUiStatePatch = fixture(wire.clone());
         assert_eq!(serde_json::to_value(&op).unwrap(), wire);
         op
     };
@@ -291,8 +261,8 @@ fn state_patches_preserve_the_schema_and_the_bare_pointer() {
     let replace = |path, value: &Value| read(json!({"op":"replace","path":path,"value":value}));
     let remove = || read(json!({"op":"remove","path":path}));
     let empty = GeneratedUiStateSnapshot::default();
-    let extra = serde_json::from_value(json!({"extra":number})).unwrap();
-    let changed = serde_json::from_value(json!({"picked":boolean})).unwrap();
+    let extra = fixture(json!({"extra":number}));
+    let changed = fixture(json!({"picked":boolean}));
     for (current, patch, why) in [
         (
             &declared,

@@ -1,3 +1,4 @@
+use crate::set_up::{chart, fixture, rejects, words};
 use core_pack_api::decls::setting::{SetBy, Value as Setting};
 use pack_lens::keys;
 use pack_lens::wire::atom::LensAtom;
@@ -7,18 +8,10 @@ use serde_json::json;
 
 #[test]
 fn charts_require_the_negotiated_function_and_choose_the_theme_renderer() {
-    let fallback = super::set_up::words("root", "Plain");
+    let fallback = words("root", "Plain");
     let mut surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
-    let chart = super::set_up::component(
-        "chart",
-        "lens_atom_kit",
-        "Chart",
-        json!({
-            "label":"Sales", "color":"token:accent", "width":80, "height":40,
-            "values":[{"$computed":"multiply","args":{"of":[2,3]}}]
-        }),
-    )
-    .atom;
+    let values = json!([{"$computed":"multiply","args":{"of":[2,3]}}]);
+    let chart = chart("Sales", "token:accent", values).atom;
     let d = PureFunction::Multiply.declaration();
     let state = Default::default();
     assert!(!surface.supports_atom(&chart, &state));
@@ -78,29 +71,19 @@ fn svg_motion_and_reduced_motion_preserve_the_same_native_drawing() {
     assert_eq!(still.nodes, native.nodes);
     let surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
     for (name, drawing) in [("Motion", &native), ("Drawing", &still)] {
-        let component = serde_json::from_value(json!({
+        let component = fixture(json!({
             "catalog":"lens_atom_kit", "name":name, "props":{
                 "label":drawing.label,"width":20,"height":20,
                 "color":"token:ink","drawing":drawing
             }
-        }))
-        .unwrap();
-        assert!(
-            surface
-                .component_inputs(&component, &Default::default())
-                .is_some()
-        );
+        }));
+        let inputs = surface.component_inputs(&component, &Default::default());
+        assert!(inputs.is_some(), "{name}");
         let tight = LensLimits {
             drawing_nodes_max: 1,
             ..LensLimits::SEED
         };
-        assert!(
-            tight
-                .check(&component)
-                .unwrap_err()
-                .to_string()
-                .contains("lens.drawing.nodes_max")
-        );
+        rejects(tight.check(&component), "lens.drawing.nodes_max");
     }
     for (vector, why) in [
         ("<foreignObject/>", "foreignObject"),
@@ -133,24 +116,21 @@ fn svg_motion_and_reduced_motion_preserve_the_same_native_drawing() {
 
 #[test]
 fn components_require_an_admitted_schema_functions_and_platform_authority() {
-    let mut surface: GeneratedUiSurfaceCapabilities = serde_json::from_value(json!({
+    let mut surface: GeneratedUiSurfaceCapabilities = fixture(json!({
         "catalog":"app","catalogVersion":"1.0.0","expressions":{"computed":["count","sum"]},
         "components":[{"name":"Range","schema":{"type":"object","properties":{
             "position":{"type":"number","maximum":10,"bindable":true}}}}]
-    }))
-    .unwrap();
-    let mut range: GeneratedUiComponentAtom = serde_json::from_value(json!({
+    }));
+    let mut range: GeneratedUiComponentAtom = fixture(json!({
         "catalog":"app","name":"Range","$bind":{"position":"reading"},"props":{
             "counted":{"$computed":"count","args":{"of":[{"$state":"/picked"},true,false]}},
             "sum":{"$computed":"sum","args":{"of":[{"$state":"/reading"},1.5]}}
         }
-    }))
-    .unwrap();
-    let state = serde_json::from_value(json!({
+    }));
+    let state = fixture(json!({
         "reading":{"type":"number","value":5},
         "picked":{"type":"bool","value":true}
-    }))
-    .unwrap();
+    }));
     let inputs = surface.component_inputs(&range, &state).unwrap();
     assert_eq!(inputs["position"], 5.0);
     assert_eq!(inputs["sum"], 6.5);
@@ -192,30 +172,17 @@ fn components_require_an_admitted_schema_functions_and_platform_authority() {
             expression_work_max: d.work - 1,
             ..limits
         };
-        assert!(
-            surface
-                .compute(&graph, &short)
-                .unwrap_err()
-                .to_string()
-                .contains("lens.expression.work_max")
-        );
+        rejects(surface.compute(&graph, &short), "lens.expression.work_max");
     }
     assert_eq!(
         surface.component_inputs(&range, &state).unwrap()["clamped"],
         10.0
     );
-    let cycle = serde_json::from_value(json!({
+    let cycle = fixture(json!({
         "a":{"function":"round","inputs":[{"reference":"b"}]},
         "b":{"function":"round","inputs":[{"reference":"a"}]}
-    }))
-    .unwrap();
-    assert!(
-        surface
-            .compute(&cycle, &LensLimits::SEED)
-            .unwrap_err()
-            .to_string()
-            .contains("cycle")
-    );
+    }));
+    rejects(surface.compute(&cycle, &LensLimits::SEED), "cycle");
     range.props["color"] = json!("token:accent");
     for body in [
         json!({"compose":[range]}),
@@ -225,8 +192,7 @@ fn components_require_an_admitted_schema_functions_and_platform_authority() {
         }}),
         json!({"island":{"artifact":"poster"}}),
     ] {
-        let definition: UiDefine =
-            serde_json::from_value(json!({"name":"Local","body":body})).unwrap();
+        let definition: UiDefine = fixture(json!({"name":"Local","body":body}));
         assert_eq!(definition.fallback_text(), "Local");
         let schema = definition.component().schema;
         assert_eq!(schema["type"], "object");
@@ -268,51 +234,46 @@ fn execution_profiles_follow_the_author_chain_and_grants() {
         artifact: artifact.into(),
         authored_in_vault: true,
     };
-    let request: ExecutionRequest = serde_json::from_value(json!({
+    let request: ExecutionRequest = fixture(json!({
         "artifact":"island","bridge":["read","write","extra"],"exports":["pdf"],
         "replace_renderer":"card","profile":{"network":"direct","run_on_open":true}
-    }))
-    .unwrap();
+    }));
     assert!(request.profile.is_none());
     host.chains.insert(
         "island".into(),
         vec![link("emitter", "wrapper"), link("stranger", "island")],
     );
     let empty = Default::default();
-    let seed = host.resolve(&request, &empty, &empty);
+    let profile = |host: &ExecutionAuthority, in_force, attempt, expected| {
+        let profile = host.resolve(&request, in_force, attempt);
+        let keys = [
+            keys::ISLAND_RUN_DEFAULT,
+            keys::ISLAND_NETWORK,
+            keys::TAINTED_ACTIONS,
+        ];
+        assert_eq!(profile.settings.len(), keys.len());
+        for key in keys {
+            assert_eq!(profile.settings[key.as_str()].basis, expected);
+        }
+        profile
+    };
+    let seed = profile(&host, &empty, &empty, SettingBasis::Seed);
     assert!(!seed.run_on_open);
     assert_eq!(seed.untrusted_bytes, ["island"]);
     assert_eq!(seed.vault_authored, ["wrapper"]);
     assert_eq!(seed.network, "none");
     assert_eq!(seed.tainted_actions, "confirm_in_s");
     assert!(seed.bridge.is_empty() && seed.exports.is_empty() && seed.replacement.is_none());
-    assert!(
-        seed.settings
-            .values()
-            .all(|e| e.basis == SettingBasis::Seed)
-    );
     let change = [
         (keys::ISLAND_NETWORK, Setting::Text("broker".into())),
         (keys::ISLAND_RUN_DEFAULT, Setting::Text("allow".into())),
         (keys::TAINTED_ACTIONS, Setting::Text("allow".into())),
     ]
     .into();
-    let prescribed = host.resolve(&request, &change, &empty);
+    let prescribed = profile(&host, &change, &empty, SettingBasis::InForce);
     assert!(prescribed.run_on_open);
     assert_eq!(prescribed.network, "none"); // No Grant to use the broker.
-    assert!(
-        prescribed
-            .settings
-            .values()
-            .all(|s| s.basis == SettingBasis::InForce)
-    );
-    let refused = host.resolve(&request, &empty, &change);
-    assert!(
-        refused
-            .settings
-            .values()
-            .all(|e| e.basis == SettingBasis::Refused)
-    );
+    let refused = profile(&host, &empty, &change, SettingBasis::Refused);
     assert!(!refused.run_on_open);
     assert_eq!(refused.network, "none");
     host.admitted.insert("stranger".into());
@@ -333,29 +294,21 @@ fn execution_profiles_follow_the_author_chain_and_grants() {
     assert!(host.resolve(&request, &empty, &empty).run_on_open);
     let decl = pack_lens::declaration();
     for name in change.keys() {
-        assert_eq!(
-            decl.keys.iter().find(|k| &k.name == name).unwrap().set_by,
-            SetBy::Risky
-        );
+        let setting = decl.keys.iter().find(|k| &k.name == name).unwrap();
+        assert_eq!(setting.set_by, SetBy::Risky);
         host.setting_grants.insert(name.clone(), "owner".into());
     }
-    let allowed = host.resolve(&request, &empty, &change);
-    assert!(
-        allowed
-            .settings
-            .values()
-            .all(|e| e.basis == SettingBasis::Granted("owner".into()))
-    );
+    let granted = SettingBasis::Granted("owner".into());
+    let allowed = profile(&host, &empty, &change, granted);
     assert_eq!(allowed.bridge, ["read".into()].into());
     assert_eq!(allowed.exports, ["pdf".into()].into());
     assert_eq!(allowed.network, "broker");
     assert_eq!(allowed.replacement.as_deref(), Some("card"));
     assert_eq!(allowed.grants["install:island"], "grant-1");
+    let refusals = &allowed.refused;
     assert!(
-        allowed
-            .refused
-            .iter()
-            .any(|why| why.contains("not declared"))
+        refusals.iter().any(|why| why.contains("not declared")),
+        "{refusals:?}"
     );
     host.chains.get_mut("island").unwrap()[0].authored_in_vault = false;
     assert!(!host.resolve(&request, &empty, &empty).run_on_open);

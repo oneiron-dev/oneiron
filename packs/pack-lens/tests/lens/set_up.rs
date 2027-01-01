@@ -13,14 +13,49 @@ use pack_lens::forms::{
 use pack_lens::wire::atom::{
     LensAtom, LensNode, LensText, LensTextSpan, SectionAtom, TextBlockAtom,
 };
-use pack_lens::wire::generated_ui::GeneratedLens;
+use pack_lens::wire::generated_ui::{
+    GeneratedLens, GeneratedUiRender, GeneratedUiSegment, GeneratedUiStream,
+};
 use pack_lens::wire::wire_ids::{LensAtomId, LensHandleName, LensHandleRef, LensHandleRole};
 use proofs_host::models::encode;
 use proofs_host::{Build, Vault};
 use proofs_test_client::forms::{PutArgs, PutOutput};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::fmt::{Debug, Display};
 
 const TEST: Purpose = Purpose::new("lens.test");
+
+#[track_caller]
+pub fn fixture<T: DeserializeOwned>(value: Value) -> T {
+    match serde_json::from_value(value) {
+        Ok(item) => item,
+        Err(error) => panic!("invalid {} fixture: {error}", std::any::type_name::<T>()),
+    }
+}
+
+#[track_caller]
+pub fn rejects(result: Result<impl Debug, impl Display>, reason: &str) {
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains(reason), "expected {reason:?} in {error:?}");
+}
+
+pub fn read_segments(parts: Vec<GeneratedUiSegment>) -> pack_lens::Result<GeneratedUiRender> {
+    let mut stream = GeneratedUiStream::new();
+    for segment in parts {
+        stream.push(segment)?;
+    }
+    stream.into_render()
+}
+
+#[track_caller]
+pub fn check_render_json(render: &GeneratedUiRender) {
+    let wire = serde_json::to_vec(render).unwrap();
+    assert_eq!(
+        &serde_json::from_slice::<GeneratedUiRender>(&wire).unwrap(),
+        render
+    );
+}
 
 pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
@@ -94,35 +129,39 @@ pub fn text(words: &str) -> LensText {
     LensText::new(words).expect("a text within the ceiling")
 }
 
+pub fn node(id: &str, atom: LensAtom, fallback: &str) -> LensNode {
+    LensNode::with_fallback_text(LensAtomId::new(id).unwrap(), atom, text(fallback))
+}
+
 pub fn section(id: &str, title: &str, children: Vec<LensNode>) -> LensNode {
-    let mut node = LensNode::with_fallback_text(
-        LensAtomId::new(id).expect("an id"),
-        LensAtom::DossierSection(SectionAtom {
-            title: text(title),
-            lines: Vec::new(),
-        }),
-        text(title),
-    );
-    node.children = children;
-    node
+    let section = SectionAtom {
+        title: text(title),
+        lines: Vec::new(),
+    };
+    let mut root = node(id, LensAtom::DossierSection(section), title);
+    root.children = children;
+    root
 }
 
 pub fn words(id: &str, words: &str) -> LensNode {
-    LensNode::with_fallback_text(
-        LensAtomId::new(id).expect("an id"),
-        LensAtom::TextBlock(TextBlockAtom {
-            spans: vec![LensTextSpan::Literal(text(words))],
-        }),
-        text(words),
-    )
+    let block = TextBlockAtom {
+        spans: vec![LensTextSpan::Literal(text(words))],
+    };
+    node(id, LensAtom::TextBlock(block), words)
 }
 
 pub fn component(id: &str, catalog: &str, name: &str, props: Value) -> LensNode {
-    let atom = serde_json::from_value(json!({"kind":"component","props":{
+    let atom = fixture(json!({"kind":"component","props":{
         "catalog":catalog,"name":name,"props":props
-    }}))
-    .unwrap();
-    LensNode::with_fallback_text(LensAtomId::new(id).unwrap(), atom, text("Sales"))
+    }}));
+    node(id, atom, "Sales")
+}
+
+pub fn chart(label: &str, color: &str, values: Value) -> LensNode {
+    let props = json!({
+        "label":label,"color":color,"width":80,"height":40,"values":values
+    });
+    component("chart", "lens_atom_kit", "Chart", props)
 }
 
 pub fn bound(mut node: LensNode, handle: &str) -> LensNode {
