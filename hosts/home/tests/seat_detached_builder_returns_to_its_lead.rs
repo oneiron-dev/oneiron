@@ -1,13 +1,14 @@
 //! Detached selection, authorization and result delivery through the keyed carrier.
 #[path = "local_job/delivery.rs"]
 mod delivery;
+use crate::seat_window_support::chat::offer;
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use delivery::JobEnd;
 use host_home::linked::linked;
 use host_node::detached::Selection;
-use pack_model_routing::forms::{CallKind, OfferRow, PaidBy};
+use pack_model_routing::forms::PaidBy;
 use pack_model_routing::keys;
 use proofs_host::program::{now_ms, read, text, with, world};
 use proofs_host::seats::{Company, id, key_of, raw, shows};
@@ -27,19 +28,14 @@ fn company() -> (Company, Value) {
     ] {
         c.offers(name, paid, account);
     }
-    let outside = OfferRow {
-        name: "outside".into(),
-        model: "fam/outside-1".into(),
-        provider: "prov-outside".into(),
-        wire_model: "outside".into(),
-        kinds: vec![CallKind::Generate],
-        paid: PaidBy::Plan,
-        outside_agent: true,
-        question_prefix: String::new(),
-        document_prefix: String::new(),
-        question_fields: BTreeMap::new(),
-        document_fields: BTreeMap::new(),
-    };
+    let mut outside = offer(
+        "outside",
+        "fam/outside-1",
+        "prov-outside",
+        "outside",
+        PaidBy::Plan,
+    );
+    outside.outside_agent = true;
     let put = c.ask(
         "call",
         json!({"verb": "model.offer.put", "place": c.place, "args_raw": raw(&outside)}),

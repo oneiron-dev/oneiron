@@ -102,11 +102,30 @@ fn line_seen(v: &mut Vault, line: LineId) -> LineSeen {
     v.owner(LINE_READ, &LineArgs { line }, log_place())
 }
 
-fn read_meter(v: &mut Vault, effect: Id) -> Reading {
-    v.host()
-        .read_metered(effect)
+#[track_caller]
+fn meter_at(v: &mut Vault, key: IntentKey, stage: MeterStage) -> Reading {
+    let reading = v
+        .host()
+        .read_metered(key.sent_under())
         .unwrap()
-        .expect("effect has a meter reading")
+        .expect("effect has a meter reading");
+    assert_eq!(reading.stage, stage, "{key:?}");
+    reading
+}
+
+#[track_caller]
+fn failed_before_send(v: &mut Vault, key: IntentKey) -> Name {
+    let intent = read_intent(&v.host().gate().store_snapshot(), &key)
+        .unwrap()
+        .expect("intent written");
+    match intent.outcome {
+        Some(IntentOutcome::Failed {
+            before_send: true,
+            word,
+            ..
+        }) => word,
+        other => panic!("expected failure before send: {other:?}"),
+    }
 }
 
 fn open_decisions(v: &mut Vault, effect: Id) -> Vec<EgressDecision> {
@@ -451,8 +470,7 @@ fn charge_frame(line: LineId, amount: u64) -> ActInput {
     ActInput {
         payer: Some(line.0),
         amount: Some(amount),
-        args: postcard::to_allocvec(&args).unwrap(),
-        ..Default::default()
+        ..plain(&args)
     }
 }
 
@@ -725,26 +743,52 @@ fn model(v: &mut Vault, place: Place, prices: Prices, offers: &[(&str, &Provider
     register(v, place, MODEL_NAME, prices, &offers);
 }
 
-fn drive_generate(
-    v: &mut Vault,
-    who: Option<KeyHandle>,
-    call_id: CallId,
-    role: &str,
-    prompt: &str,
+struct Generation {
+    call: CallId,
+    frame: ActInput,
     place: Place,
-) -> CallAnswer {
-    let frame = role_call(role, prompt);
-    let invoke =
-        |v: &mut Vault| v.call_with_id(who, call_id, model_verbs::GENERATE, frame.clone(), place);
-    let mut answer = invoke(v);
-    for _ in 0..16 {
-        if !matches!(answer, CallAnswer::Held { .. }) {
-            break;
-        }
-        v.ticks_and_refusals(1);
-        answer = invoke(v);
+}
+
+fn generate(place: Place, tag: &str, role: &str, prompt: &str) -> Generation {
+    Generation {
+        call: CallId(id(tag)),
+        frame: role_call(role, prompt),
+        place,
     }
-    answer
+}
+
+impl Generation {
+    fn tell(&self, v: &mut Vault, who: Option<KeyHandle>) -> CallAnswer {
+        v.call_with_id(
+            who,
+            self.call,
+            model_verbs::GENERATE,
+            self.frame.clone(),
+            self.place,
+        )
+    }
+
+    #[track_caller]
+    fn start_held(&self, v: &mut Vault) {
+        let answer = self.tell(v, None);
+        assert!(
+            matches!(answer, CallAnswer::Held { .. }),
+            "{:?}: {answer:?}",
+            self.call
+        );
+    }
+
+    fn drive(&self, v: &mut Vault, who: Option<KeyHandle>) -> CallAnswer {
+        let mut answer = self.tell(v, who);
+        for _ in 0..16 {
+            if !matches!(answer, CallAnswer::Held { .. }) {
+                break;
+            }
+            v.ticks_and_refusals(1);
+            answer = self.tell(v, who);
+        }
+        answer
+    }
 }
 
 static ENCODED: LazyLock<[String; 2]> = LazyLock::new(|| {
@@ -826,13 +870,11 @@ fn free_and_plan_calls_run_with_no_allowance_and_hold_when_allowance_is_used_up(
         ("legacy-free", legacy_line),
     ] {
         port.push_reply(ScriptedReply::ChatSse(format!("{role}-reply")));
-        let call = CallId(id(&format!("{role}-1")));
-        let answer = drive_generate(&mut v, None, call, role, "hello", place);
+        let answer = generate(place, &format!("{role}-1"), role, "hello").drive(&mut v, None);
         let out: CallAnswered = decode(&done(answer, &model_verbs::GENERATE).0);
         assert_eq!(out.parts, [text_part(&format!("{role}-reply"))]);
         assert_eq!(out.served.cost, None);
-        let reading = read_meter(&mut v, port.last_quoted().sent_under());
-        assert_eq!(reading.stage, MeterStage::Settled);
+        let reading = meter_at(&mut v, port.last_quoted(), MeterStage::Settled);
         assert_eq!(reading.hold.charged, TAKE);
         assert_eq!(balance(&mut v, line), (0, TAKE));
     }
@@ -848,21 +890,13 @@ fn free_and_plan_calls_run_with_no_allowance_and_hold_when_allowance_is_used_up(
     assert_eq!(lim.change.revision, 1);
 
     port.push_reply(ScriptedReply::ChatSse("plan-2-ok".into()));
-    let plan2 = drive_generate(
-        &mut v,
-        None,
-        CallId(id("plan-2")),
-        "plan",
-        "use last",
-        place,
-    );
+    let plan2 = generate(place, "plan-2", "plan", "use last").drive(&mut v, None);
     done(plan2, &model_verbs::GENERATE);
     assert_eq!(port.send_count(), 4);
     assert_eq!(line_seen(&mut v, plan_line).spent, 2 * TAKE);
 
     let asks_before = v.open_asks().len();
-    let call = CallId(id("plan-3-short"));
-    let answer = drive_generate(&mut v, None, call, "plan", "over cap", place);
+    let answer = generate(place, "plan-3-short", "plan", "over cap").drive(&mut v, None);
     assert_eq!(port.held(&mut v, answer, 0).policy_version, 1);
     assert_eq!(
         port.send_count(),
@@ -978,14 +1012,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
     );
     attempt(&mut v, model_words::QUOTE_BELOW_COST.as_str());
     assert_eq!(balance(&mut v, model_cash_line), (0, 0));
-    let walk_paid = refused(drive_generate(
-        &mut v,
-        None,
-        CallId(id("exit1-walk")),
-        "paid-use",
-        "buy",
-        place,
-    ));
+    let walk_paid = refused(generate(place, "exit1-walk", "paid-use", "buy").drive(&mut v, None));
     assert_eq!(walk_paid.word, model_words::UNPAID);
     let direct_free_on_paid =
         refused(v.owner_answer(model_verbs::ATTEMPT_FREE, &attempt_args, place));
@@ -997,20 +1024,19 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
     );
 
     for role in ["cash-named", "cash-legacy"] {
-        let held = drive_generate(&mut v, None, CallId(id(role)), role, "cash", place);
+        let held = generate(place, role, role, "cash").drive(&mut v, None);
         assert!(matches!(held, CallAnswer::Held { .. }), "{role}: {held:?}");
         v.confirm_every_open_ask();
         assert_eq!(port.send_count(), 0, "{role}: no authority");
     }
     port.script().meter_legacy_send = false;
-    let exit2_paid_login = drive_generate(
-        &mut v,
-        None,
-        CallId(id("exit2-paid-login")),
+    let exit2_paid_login = generate(
+        place,
+        "exit2-paid-login",
         "openai-paid",
         "paid login no hold",
-        place,
-    );
+    )
+    .drive(&mut v, None);
     let err2c = refused(exit2_paid_login);
     assert_eq!(err2c.word, FailureClass::NotSent.word());
     assert_eq!(
@@ -1022,16 +1048,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
     let blocked = |v: &mut Vault, call: CallId, expected: &str| {
         v.ticks_and_refusals(4);
         let key = IntentKey { call, number: 0 };
-        let intent = read_intent(&v.host().gate().store_snapshot(), &key)
-            .unwrap()
-            .unwrap();
-        assert!(
-            matches!(&intent.outcome,
-                Some(IntentOutcome::Failed{before_send:true,word,..}) if word.as_str()==expected
-            ),
-            "expected {expected}: {:?}",
-            intent.outcome
-        );
+        assert_eq!(failed_before_send(v, key).as_str(), expected);
         assert_eq!(port.send_count(), 0, "{expected}");
     };
     for paid in [false, true] {
@@ -1148,7 +1165,7 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
 
     port.push_reply(ScriptedReply::ChatSse("direct-ok".into()));
     let direct = |v: &mut Vault| {
-        let sent = drive_generate(v, None, CallId(id("direct-call")), "chat", "direct", place);
+        let sent = generate(place, "direct-call", "chat", "direct").drive(v, None);
         let (bytes, receipt) = done(sent, &model_verbs::GENERATE);
         assert_eq!(port.send_count(), 1);
         assert_eq!(balance(v, credit_line), (0, TAKE));
@@ -1221,8 +1238,7 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
     ));
     assert_eq!(compact_out.parts, [text_part("compacted-summary")]);
     let compact_key = port.last_quoted();
-    let compact_meter = read_meter(&mut v, compact_key.sent_under());
-    assert_eq!(compact_meter.stage, MeterStage::Settled);
+    let compact_meter = meter_at(&mut v, compact_key, MeterStage::Settled);
     assert_eq!(compact_meter.hold.charged, TAKE);
 
     port.push_reply(ScriptedReply::ChatSse(
@@ -1252,12 +1268,11 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
         headers: vec![("content-type".into(), "application/json".into())],
         body: r#"{"error":{"message":"transient overload"}}"#.into(),
     });
-    let retry1 = drive_generate(&mut v, None, CallId(id("retry-1")), "chat", "try 1", place);
+    let retry1 = generate(place, "retry-1", "chat", "try 1").drive(&mut v, None);
     let err_r1 = refused(retry1);
     assert_eq!(err_r1.word, FailureClass::ServerError.word());
     let key_r1 = port.last_quoted();
-    let m_r1 = read_meter(&mut v, key_r1.sent_under());
-    assert_eq!(m_r1.stage, MeterStage::Settled);
+    meter_at(&mut v, key_r1, MeterStage::Settled);
     let _: RowsChanged = v.owner(
         model_verbs::COOLDOWN_CLEAR,
         &pack_model_routing::forms::Named {
@@ -1266,7 +1281,7 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
         place,
     );
     port.push_reply(ScriptedReply::ChatSse("retry-2-ok".into()));
-    let retry2 = drive_generate(&mut v, None, CallId(id("retry-2")), "chat", "try 2", place);
+    let retry2 = generate(place, "retry-2", "chat", "try 2").drive(&mut v, None);
     done(retry2, &model_verbs::GENERATE);
     let key_r2 = port.last_quoted();
     assert_ne!(
@@ -1274,21 +1289,11 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
         key_r2.sent_under(),
         "authorized retry takes a distinct fresh booking"
     );
-    let m_r2 = read_meter(&mut v, key_r2.sent_under());
-    assert_eq!(m_r2.stage, MeterStage::Settled);
+    meter_at(&mut v, key_r2, MeterStage::Settled);
 
     port.push_reply(ScriptedReply::CutAfterDelta("partial-before-crash".into()));
-    let crash_id = CallId(id("crash-inflight"));
-
-    let crash_frame = role_call("chat", "crash");
-    let held = v.call_with_id(
-        None,
-        crash_id,
-        model_verbs::GENERATE,
-        crash_frame.clone(),
-        place,
-    );
-    assert!(matches!(held, CallAnswer::Held { .. }));
+    let crash = generate(place, "crash-inflight", "chat", "crash");
+    crash.start_held(&mut v);
     let named_before = port.named_count();
     v.ticks(2);
     let crash_key = port.last_quoted();
@@ -1305,10 +1310,9 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
         named_after_reopen, named_after_launch,
         "never reissue an unmatched intent on restart"
     );
-    let retold = v.call_with_id(None, crash_id, model_verbs::GENERATE, crash_frame, place);
+    let retold = crash.tell(&mut v, None);
     assert_eq!(refused(retold).word, model_words::NOT_CONFIRMED);
-    let crash_meter = read_meter(&mut v, crash_key.sent_under());
-    assert_eq!(crash_meter.stage, MeterStage::Unknown);
+    let crash_meter = meter_at(&mut v, crash_key, MeterStage::Unknown);
     assert_eq!(crash_meter.hold.amount, TAKE);
     assert_eq!(line_seen(&mut v, credit_line).held, TAKE);
 }
@@ -1389,11 +1393,11 @@ fn contention_across_shared_provider_and_shared_person_across_places() {
 
     let success = |v: &mut Vault, key, role, site, tag: &str| {
         port.push_reply(ScriptedReply::ChatSse(format!("{tag}-ok")));
-        let sent = drive_generate(v, Some(key), CallId(id(tag)), role, tag, site);
+        let sent = generate(site, tag, role, tag).drive(v, Some(key));
         done(sent, &model_verbs::GENERATE);
     };
     let held = |v: &mut Vault, key, tag: &str| {
-        let result = drive_generate(v, Some(key), CallId(id(tag)), "shared", tag, place_b);
+        let result = generate(place_b, tag, "shared", tag).drive(v, Some(key));
         port.held(v, result, 3);
     };
     success(&mut v, alice.key, "shared", place_a, "alice-place-a");
@@ -1469,20 +1473,16 @@ fn denial_exact_approval_echoed_error_sealed_decisions_and_last_hop_secret() {
     assert_eq!(rev1.change.revision, 1);
 
     let request = |v: &mut Vault, tag: &str, prompt: &str| {
-        let call = CallId(id(tag));
-        let frame = role_call("sec", prompt);
-        let held = v.call_with_id(None, call, model_verbs::GENERATE, frame.clone(), place);
-        assert!(matches!(held, CallAnswer::Held { .. }), "{held:?}");
-        let asks = v.open_asks();
-        assert_eq!(asks.len(), 1);
-        let ask = asks.into_iter().next().unwrap();
-        (call, frame, port.last_quoted(), ask)
+        let call = generate(place, tag, "sec", prompt);
+        call.start_held(v);
+        let [ask]: [_; 1] = v.open_asks().try_into().expect("one open ask");
+        (call, port.last_quoted(), ask)
     };
-    let (deny_id, deny_frame, deny_key, deny_ask) = request(&mut v, "sec-deny", "denied prompt");
+    let (deny, deny_key, deny_ask) = request(&mut v, "sec-deny", "denied prompt");
     done(v.answer_ask_with(&deny_ask, Reply::Deny), &checkin::ANSWER);
     v.ticks_and_refusals(6);
     assert_eq!(port.send_count(), 0, "denied call sent zero bytes");
-    let deny_final = v.call_with_id(None, deny_id, model_verbs::GENERATE, deny_frame, place);
+    let deny_final = deny.tell(&mut v, None);
     let deny_err = refused(deny_final);
     assert_eq!(deny_err.word.as_str(), "gate.ask_denied");
     assert_no_secret_bytes("denial error", deny_err.why.as_bytes());
@@ -1510,8 +1510,7 @@ fn denial_exact_approval_echoed_error_sealed_decisions_and_last_hop_secret() {
     );
     let d1_digest = deny_decs[0].policy_digest;
 
-    let (appr_id, appr_frame, appr_key, appr_ask) =
-        request(&mut v, "sec-approve", "approved prompt");
+    let (approved, appr_key, appr_ask) = request(&mut v, "sec-approve", "approved prompt");
     let wrong_args = AnswerArgs {
         ask: appr_ask.ask,
         reply: Reply::ApproveOnce,
@@ -1539,19 +1538,12 @@ fn denial_exact_approval_echoed_error_sealed_decisions_and_last_hop_secret() {
         &checkin::ANSWER,
     );
 
-    let mut consume = || {
-        v.ticks(1);
-        let answer = v.call_with_id(
-            None,
-            appr_id,
-            model_verbs::GENERATE,
-            appr_frame.clone(),
-            place,
-        );
-        (!matches!(answer, CallAnswer::Held { .. })).then_some(answer)
-    };
     let appr_final = (0..16)
-        .find_map(|_| consume())
+        .find_map(|_| {
+            v.ticks(1);
+            let answer = approved.tell(&mut v, None);
+            (!matches!(answer, CallAnswer::Held { .. })).then_some(answer)
+        })
         .expect("approved call completes");
     let (appr_bytes, _) = done(appr_final, &model_verbs::GENERATE);
     let appr_out: CallAnswered = decode(&appr_bytes);
@@ -1612,8 +1604,8 @@ fn denial_exact_approval_echoed_error_sealed_decisions_and_last_hop_secret() {
             "{{\"error\":{{\"message\":\"echoed raw={SYNTHETIC_SECRET} b64={b64_secret} pct={pct_secret}\"}}}}"
         ),
     });
-    let err_id = CallId(id("sec-echoed-error"));
-    let err_ans = drive_generate(&mut v, None, err_id, "sec", "trigger echo error", place);
+    let err_ans =
+        generate(place, "sec-echoed-error", "sec", "trigger echo error").drive(&mut v, None);
     let echo_refusal = refused(err_ans);
     assert_no_secret_bytes("echoed refusal word", echo_refusal.word.as_str().as_bytes());
     assert_no_secret_bytes("echoed refusal why", echo_refusal.why.as_bytes());
@@ -1701,15 +1693,9 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
         .collect();
     model(&mut v, place, Prices::default(), &offers);
     let queue_legacy = |v: &mut Vault, tag: &str, role: &str, line: LineId| {
-        let call_id = CallId(id(tag));
-
-        let frame = role_call(role, tag);
+        let call = generate(place, tag, role, tag);
         let asks_before = v.open_asks().len();
-        let ans = v.call_with_id(None, call_id, model_verbs::GENERATE, frame.clone(), place);
-        assert!(
-            matches!(ans, CallAnswer::Held { .. }),
-            "{tag}: expected awaited hold at call time: {ans:?}"
-        );
+        call.start_held(v);
         assert_eq!(
             v.open_asks().len(),
             asks_before,
@@ -1724,39 +1710,25 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
             Some(CHAT.name("provider.send")),
             "{tag}: must take Exit #2 non-named WireBody::send path"
         );
-        assert_eq!(read_meter(v, key.sent_under()).stage, MeterStage::Intended);
+        meter_at(v, key, MeterStage::Intended);
         assert_eq!(line_seen(v, line).held, TAKE);
-        (call_id, frame, key)
+        (call, key, line)
     };
 
-    let finish_blocked =
-        |v: &mut Vault, (call_id, frame, key): (CallId, ActInput, IntentKey), line: LineId| {
-            v.ticks_and_refusals(6);
-            assert_eq!(port.send_count(), 0);
-            assert_eq!(balance(v, line), (0, 0));
-            assert_eq!(read_meter(v, key.sent_under()).stage, MeterStage::Returned);
-            let intent = read_intent(&v.host().gate().store_snapshot(), &key)
-                .unwrap()
-                .unwrap();
-            assert!(
-                matches!(
-                    intent.outcome,
-                    Some(IntentOutcome::Failed {
-                        before_send: true,
-                        ..
-                    })
-                ),
-                "{:?}",
-                intent.outcome
-            );
-            let answer = v.call_with_id(None, call_id, model_verbs::GENERATE, frame, place);
-            assert_eq!(refused(answer).word, FailureClass::NotSent.word());
-            assert_eq!(port.send_count(), 0);
-            let [initial, denied]: [_; 2] = open_decisions(v, key.sent_under()).try_into().unwrap();
-            assert_eq!(initial.outcome, EgressOutcome::Admitted);
-            assert_eq!(denied.outcome, EgressOutcome::Denied);
-            (initial, denied)
-        };
+    let finish_blocked = |v: &mut Vault, (call, key, line): (Generation, IntentKey, LineId)| {
+        v.ticks_and_refusals(6);
+        assert_eq!(port.send_count(), 0);
+        assert_eq!(balance(v, line), (0, 0));
+        meter_at(v, key, MeterStage::Returned);
+        failed_before_send(v, key);
+        let answer = call.tell(v, None);
+        assert_eq!(refused(answer).word, FailureClass::NotSent.word());
+        assert_eq!(port.send_count(), 0);
+        let [initial, denied]: [_; 2] = open_decisions(v, key.sent_under()).try_into().unwrap();
+        assert_eq!(initial.outcome, EgressOutcome::Admitted);
+        assert_eq!(denied.outcome, EgressOutcome::Denied);
+        (initial, denied)
+    };
 
     let revise = |v: &mut Vault, previous: Option<&Entry>, cap, paused: bool| {
         let limit = credit_limit(host_credit, owner.0, place, cap);
@@ -1775,7 +1747,7 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
         let open = revise(&mut v, previous.as_ref(), 30, false);
         let queued = queue_legacy(&mut v, &format!("exit2-{role}"), role, credit_line);
         previous = Some(revise(&mut v, Some(&open), cap, paused));
-        let (initial, denied) = finish_blocked(&mut v, queued, credit_line);
+        let (initial, denied) = finish_blocked(&mut v, queued);
         assert_eq!(initial.policy_version, version - 1);
         assert_eq!(denied.policy_version, version);
         assert_ne!(denied.policy_digest, initial.policy_digest);
@@ -1786,21 +1758,21 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
     set_item_cap(&mut v, credit_line, 100);
     let queued = queue_legacy(&mut v, "exit2-line-cap", "cap", credit_line);
     set_item_cap(&mut v, credit_line, 5);
-    let (initial, denied) = finish_blocked(&mut v, queued, credit_line);
+    let (initial, denied) = finish_blocked(&mut v, queued);
     assert_ne!(denied.policy_digest, initial.policy_digest);
     assert_room(&denied, 5);
 
     set_item_cap(&mut v, credit_line, 100);
     let queued = queue_legacy(&mut v, "exit2-quote-amt", "quote", credit_line);
     port.script().amount = TAKE * 2;
-    let (_, denied) = finish_blocked(&mut v, queued, credit_line);
+    let (_, denied) = finish_blocked(&mut v, queued);
     assert_eq!(denied.word, Some(Name::new("gate.meter_unavailable")));
     assert_eq!(denied.quote_amount, Some(TAKE * 2));
     port.script().amount = TAKE;
 
     let queued = queue_legacy(&mut v, "exit2-quote-err", "qerr", credit_line);
     port.script().fail_quote = true;
-    let (_, denied) = finish_blocked(&mut v, queued, credit_line);
+    let (_, denied) = finish_blocked(&mut v, queued);
     assert_eq!(denied.word, Some(Name::new("gate.meter_unavailable")));
     port.script().fail_quote = false;
 
@@ -1809,7 +1781,7 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
     let cash_rev1 = post_limits(&mut v, "exit2-cash", place, None, vec![cash_auth.clone()]);
     let queued = queue_legacy(&mut v, "exit2-cash-revoke", "cash-rev", cash_line);
     let cash_rev2 = post_limits(&mut v, "exit2-cash", place, Some(&cash_rev1), vec![]);
-    let (initial, denied) = finish_blocked(&mut v, queued, cash_line);
+    let (initial, denied) = finish_blocked(&mut v, queued);
     assert_ne!(denied.policy_digest, initial.policy_digest);
     assert_room(&denied, 0);
     assert_eq!(denied.word, Some(core_line::words::OVER_CAP));
@@ -1822,14 +1794,7 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
         vec![cash_auth],
     );
     port.push_reply(ScriptedReply::ChatSse("cash-admitted".into()));
-    let ok_ans = drive_generate(
-        &mut v,
-        None,
-        CallId(id("exit2-cash-ok")),
-        "cash-ok",
-        "ok cash",
-        place,
-    );
+    let ok_ans = generate(place, "exit2-cash-ok", "cash-ok", "ok cash").drive(&mut v, None);
     let (ok_bytes, _) = done(ok_ans, &model_verbs::GENERATE);
     let ok_out: CallAnswered = decode(&ok_bytes);
     assert_eq!(ok_out.parts, [text_part("cash-admitted")]);
@@ -1892,7 +1857,7 @@ fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_projec
     }
 
     let denied = |v: &mut Vault, role: &str, tag: &str, room| {
-        let result = drive_generate(v, None, CallId(id(tag)), role, tag, place);
+        let result = generate(place, tag, role, tag).drive(v, None);
         port.held(v, result, room);
         let effect = port.last_quoted().sent_under();
         v.confirm_every_open_ask();
@@ -1954,7 +1919,7 @@ fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_projec
     scope(&mut v, &p_rev2, 30);
     for (role, tag) in [("named", "admit-named"), ("leg-credit", "admit-legacy")] {
         port.push_reply(ScriptedReply::ChatSse(format!("{tag}-ok")));
-        let answer = drive_generate(&mut v, None, CallId(id(tag)), role, tag, place);
+        let answer = generate(place, tag, role, tag).drive(&mut v, None);
         done(answer, &model_verbs::GENERATE);
         let rows = open_decisions(&mut v, port.last_quoted().sent_under());
         assert_eq!(rows[0].outcome, EgressOutcome::Admitted);

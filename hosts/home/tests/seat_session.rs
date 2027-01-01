@@ -262,8 +262,8 @@ impl<'v> Seat<'v> {
         kept
     }
 
-    fn both_ways(&self, kept: &Kept, words: &str) -> String {
-        let (turn, _, whole) = self.turn(words);
+    fn both_ways(&self, kept: &Kept, words: &str) -> (String, String, String) {
+        let (turn, end, whole) = self.turn(words);
         let names: Vec<_> = whole
             .lines()
             .filter(|l| l.starts_with(TRANSCRIPT))
@@ -273,7 +273,7 @@ impl<'v> Seat<'v> {
             kept.links.contains(&(self.room.clone(), turn.clone())),
             "{kept:?}"
         );
-        turn
+        (turn, end, whole)
     }
 }
 
@@ -478,9 +478,8 @@ fn a_stop_hands_over_the_whole_session(vault: &Home, key: &Path) {
             assert!(sent.bytes == first.as_bytes(), "{name}: not the file");
         }
         let kept = seat.door.kept("claude-code", A);
-        let turn = seat.both_ways(&kept, "and the apples");
+        let (turn, end, said) = seat.both_ways(&kept, "and the apples");
         assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
-        let (_, end, said) = seat.turn("and the apples");
         assert_eq!((seat.turns().len(), &*end), (1, "Complete"));
         assert!(said.contains("nine") && !said.contains("eight"), "{said}");
         assert_eq!((&sent[0].room, &sent[0].turn), (&None, &None));
@@ -496,7 +495,7 @@ fn a_stop_hands_over_the_whole_session(vault: &Home, key: &Path) {
         seat.stop(A, Some(&log));
         let grown = seat.imported(A, more);
         assert_eq!(grown.id, kept.id);
-        let second = seat.both_ways(&grown, "and the plums");
+        let (second, _, _) = seat.both_ways(&grown, "and the plums");
         assert_eq!(grown.links.len(), 2, "links are added, none is replaced");
         assert_ne!(turn, second);
         for (_, mark) in seat.folder.iter().flat_map(|_| seat.marks()) {
@@ -690,8 +689,7 @@ fn the_log_goes_whatever_the_room_shows(vault: &Home, key: &Path) {
     let ran = seat.hook("end", &event);
     assert!(ran.err.contains(TRANSCRIPT_UNREAD), "{ran:?}");
     let kept = seat.imported(B, b"not JSON\n\xff\xfe\n");
-    assert_eq!(seat.turn("read the bark").1, "Incomplete");
-    seat.both_ways(&kept, "read the bark");
+    assert_eq!(seat.both_ways(&kept, "read the bark").1, "Incomplete");
 
     let log = seat.log(C);
     fs::write(&log, exchange(C, "read the wind", "west")).unwrap();
@@ -707,8 +705,7 @@ fn the_log_goes_whatever_the_room_shows(vault: &Home, key: &Path) {
         &[],
     );
     let kept = seat.imported(C, fs::read(&log).unwrap());
-    seat.both_ways(&kept, "read the wind");
-    let (_, end, whole) = seat.turn("read the wind");
+    let (_, end, whole) = seat.both_ways(&kept, "read the wind");
     assert_eq!(end, "Incomplete");
     assert!(!whole.contains("private to") && !whole.contains("no reply"));
 
@@ -975,7 +972,7 @@ fn a_far_kit_sends_the_bytes(vault: &Home, key: &Path) {
     .unwrap();
     let ran = far.at(A, None, &log, ALL);
     let kept = seat.imported(A, whole);
-    let turn = seat.both_ways(&kept, "salt the cheese");
+    let (turn, _, text) = seat.both_ways(&kept, "salt the cheese");
     assert_eq!(
         ran.clean(),
         format!("kept turn {turn} in room {}\n", seat.room)
@@ -984,11 +981,7 @@ fn a_far_kit_sends_the_bytes(vault: &Home, key: &Path) {
         seat.door.kept("claude-code", "agent-9").parent.as_deref(),
         Some(A)
     );
-    assert!(
-        seat.turn("salt the cheese")
-            .2
-            .contains("salted on both sides")
-    );
+    assert!(text.contains("salted on both sides"), "{text}");
 
     let killed = folder.join(format!("{B}.jsonl"));
     far.at(B, Some("turn the cheese"), &killed, ALL);
