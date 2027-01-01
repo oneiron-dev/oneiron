@@ -48,35 +48,31 @@ impl<'a> AtPlace<'a> {
             return AtPlace::Nothing;
         }
         let exact = place_key(place);
-        let is_read = |key: &str| key == exact || exact.strip_suffix(WHOLE_WORLD) == Some(key);
-        let mut naming = map.iter().filter(|(key, _)| names(key, &exact));
+        let bare_world = exact.strip_suffix(WHOLE_WORLD);
+        let mut naming = map.iter().filter_map(|(key, value)| {
+            let spelling = if key.contains(':') { exact.as_str() } else { bare_world? };
+            if key == spelling {
+                Some(Self::One(key, value))
+            } else {
+                names(key, spelling).then_some(Self::Misspelled)
+            }
+        });
         match (naming.next(), naming.next()) {
-            (None, _) => AtPlace::Nothing,
-            (Some(_), Some(_)) => AtPlace::Twice,
-            (Some((key, entry)), None) if is_read(key) => AtPlace::One(key, entry),
-            (Some(_), None) => AtPlace::Misspelled,
+            (None, _) => Self::Nothing,
+            (Some(one), None) => one,
+            (Some(_), Some(_)) => Self::Twice,
         }
     }
 }
 
-/// True when `key` names the place whose key is `exact`, however it is spelled.
-fn names(key: &str, exact: &str) -> bool {
-    let meant = if key.contains(':') {
-        exact
-    } else if let Some(world) = exact.strip_suffix(WHOLE_WORLD) {
-        world
-    } else {
-        return false;
-    };
-    let same = |(said, meant): (&str, &str)| {
-        said.eq_ignore_ascii_case(meant) || meant == "*" && said.eq_ignore_ascii_case("whole")
-    };
-    key.split(':').count() == meant.split(':').count()
-        && key
-            .split(':')
-            .map(str::trim)
-            .zip(meant.split(':'))
-            .all(same)
+// A noncanonical alias still conflicts with a valid key for the same place.
+fn names(key: &str, spelling: &str) -> bool {
+    let mut parts = key.split(':').map(str::trim);
+    spelling.split(':').all(|axis| {
+        parts.next().is_some_and(|said| {
+            said.eq_ignore_ascii_case(axis) || axis == "*" && said.eq_ignore_ascii_case("whole")
+        })
+    }) && parts.next().is_none()
 }
 
 #[cfg(test)]
