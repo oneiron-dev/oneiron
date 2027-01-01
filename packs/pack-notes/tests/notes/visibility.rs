@@ -152,6 +152,31 @@ fn writer_only_is_consistent_across_reads_and_filtering_precedes_pagination() {
     check(&tagged, &public[..2]);
 }
 
+/// The words of private notes are summed once per reader: each write must be seen by the next search, and no other
+/// reader may be told by the sum.
+#[test]
+fn a_private_note_is_found_by_the_words_it_has_now_and_by_its_writer_alone() {
+    let mut n = Notes::open();
+    let (bea, cal) = (Some(n.member("Bea")), Some(n.member("Cal")));
+    let kept = n.write(bea, &locked("diary", "Private 1", "quince by the gate"));
+    for _ in 0..2 {
+        assert_eq!(n.found(bea, "quince"), [kept]);
+        assert!(n.found(bea, "medlar").is_empty());
+        assert!(n.found(cal, "quince").is_empty());
+    }
+    n.edit(bea, kept, "medlar by the gate");
+    for _ in 0..2 {
+        assert_eq!(n.found(bea, "medlar"), [kept]);
+        assert!(n.found(bea, "quince").is_empty());
+        assert!(n.found(cal, "medlar").is_empty());
+    }
+    let more = n.write(bea, &locked("diary", "Private 2", "medlar jam"));
+    let found = n.found(bea, "medlar");
+    assert_eq!(BTreeSet::from_iter(found), BTreeSet::from([kept, more]));
+    n.status(bea, verbs::ARCHIVE, kept);
+    assert_eq!(n.found(bea, "medlar"), [more]);
+}
+
 #[test]
 fn include_above_respects_the_writer_only_filter_at_each_level() {
     let mut n = Notes::open();

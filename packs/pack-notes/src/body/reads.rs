@@ -17,9 +17,11 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Newest, Query, TABLE_ENTITY, claim_key};
 use core_pack_api::rows::scope::{Moment, Window};
-use core_pack_api::rows::store::{Row, RowIndex, View};
+use core_pack_api::rows::store::{Row, RowIndex, RowKey, View};
 use core_pack_api::{ActInput, Answer, InnerCall, ReadLogged};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 mod listing;
 pub use listing::list;
@@ -281,13 +283,15 @@ fn writer_facet(act: &Act) -> String {
 pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
     // A note put for its writer alone has no entry in the shared index (the core writes none of a row only its
     // holders read): the body matches the words itself, over the notes of that kind the view gives this reader.
+    if args.count == Some(0) {
+        return read(&Vec::<NoteFound>::new());
+    }
     let asked = words_of(&args.words);
     let mut held: Vec<NoteFound> = Vec::new();
     let mut matched: HashSet<&str> = HashSet::with_capacity(asked.len());
     let mut word_buf = String::new();
-    for note in held_notes(act).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)) {
-        if asked.is_empty()
-            || !act.for_this_reader(&note, args.kind.as_deref())?
+    for note in held_notes_naming(act, &asked) {
+        if !act.for_this_reader(&note, args.kind.as_deref())?
             || args.kind.as_deref().is_some_and(|kind| note.kind() != kind)
         {
             continue;
@@ -334,11 +338,11 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
 /// A found note as the answer gives it, once it made the cut: with the version its text stands at, as a list gives
 /// it, and with its excerpt, for which its text is read: the version and the text by ONE read of its head.
 fn as_given(act: &Act, words: &str, found: NoteFound) -> NoteFound {
-    let mut note = act.with_edited(found.note);
-    let head = DocumentId::head(EntityId(note.note));
-    let read = act.core.memory().read_at(act.view, head, None);
-    note.pin = read.as_ref().and_then(|read| read.version.pin());
-    let (version, text) = read.map(|read| (read.version, read.text)).unzip();
+    let mut note = found.note;
+    let (read, edited) = act.core.memory().head_text_edited(act.view, EntityId(note.note));
+    note.record_edit(edited);
+    let (version, text) = read.unzip();
+    note.pin = version.as_ref().and_then(|version| version.pin());
     note.version = version;
     let text = text.unwrap_or_default();
     let excerpt = excerpt_of(&note, &text, words);
@@ -433,6 +437,56 @@ fn found_first(
         searched < count
     });
     refusal.map_or(Ok(found), Err)
+}
+
+/// The mark of a word in [`HeldWords`]: two words may share one, so a mark found only says which note to read.
+fn mark_of(word: &str) -> u32 {
+    let mut hasher = DefaultHasher::new();
+    word.hash(&mut hasher);
+    hasher.finish() as u32
+}
+
+/// The key of a held note and the marks of the words of its title, its tags and its text. No word of it is kept.
+type HeldWords = (Vec<u8>, Vec<u32>);
+
+/// The held notes that may hold a word asked for, each read now through the act's view. Which those are is
+/// told by the marks of every held note's words, a sum the view keeps for this reader until a table it was read from
+/// changes ([`View::kept`]). What the sum gives is no answer: [`find`] matches the words of each note it names.
+fn held_notes_naming(act: &Act, asked: &HashSet<String>) -> Vec<Note> {
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let memory = act.core.memory();
+    let what = postcard::to_allocvec(&("notes.held_words.v1", act.cx.actor.id, act.cx.place))
+        .expect("a name, an id and a place are plain data");
+    let marks = act.view.kept(&what).unwrap_or_else(|| {
+        let marks: Vec<HeldWords> = held_notes(act)
+            .into_iter()
+            .filter_map(|seen| {
+                let note = act.note_from(&seen.key, seen.row)?;
+                let mut text = act.text_of(note.id).unwrap_or_default();
+                for more in std::iter::once(note.body.label.as_str()).chain(note.tag_names()) {
+                    text.push('\n');
+                    text.push_str(more);
+                }
+                let mut marks: Vec<u32> = words_of(&text).iter().map(|word| mark_of(word)).collect();
+                marks.sort_unstable();
+                Some((seen.key.key, marks))
+            })
+            .collect();
+        let marks = postcard::to_allocvec(&marks).expect("keys and numbers are plain data");
+        act.view.keep(&what, &marks);
+        marks
+    });
+    let held: Vec<HeldWords> = postcard::from_bytes(&marks).expect("the marks were encoded here");
+    let asked: Vec<u32> = asked.iter().map(|word| mark_of(word)).collect();
+    held.into_iter()
+        .filter(|(_, marks)| asked.iter().any(|mark| marks.binary_search(mark).is_ok()))
+        .filter_map(|(key, _)| {
+            let key = RowKey::new(TABLE_ENTITY, key);
+            act.note_from(&key, memory.read_row(act.view, &key)?)
+        })
+        .collect()
 }
 
 // The writer facet only narrows the search. The reader's view still judges each row.
