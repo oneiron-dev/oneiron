@@ -107,8 +107,7 @@ mod tests {
     use super::*;
     use core_pack_api::base::fingerprint::Purpose;
     use core_pack_api::base::register::Name;
-    use core_pack_api::rows::scope::Moment;
-    use core_pack_api::rows::store::Stamp;
+    use proofs_host::models::stamp;
     use proptest::prelude::*;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -156,25 +155,14 @@ mod tests {
     impl Rows {
         /// Writes the registration `n` (its body) made at a home.
         fn put(&mut self, key: RowKey, at: At, n: u8) {
-            let stamp = Stamp {
-                who: id(b"who"),
-                when: Moment(0),
-                basis: id(b"basis"),
-                machine: id(b"machine"),
-            };
-            let row = Row::new(kinds::KIND, place(at), stamp, vec![n]);
+            let row = Row::new(kinds::KIND, place(at), stamp("registration"), vec![n]);
             self.0.insert(key, row);
-        }
-
-        fn number(&self, at: At) -> Option<u8> {
-            registration_for(self, KIND, &place(at)).map(|(_, row)| row.body[0])
         }
     }
 
     proptest! {
-        /// From any rows of a vault from before a project was in a key (`first` under the name alone, one more in
-        /// each other world), through any registrations since: every home reads its own, last as it was registered;
-        /// one that made none reads its world's; else an older one, and never another project's own.
+        #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases.saturating_mul(2)))]
+
         #[test]
         fn a_home_reads_its_own_registration_whoever_else_made_one(
             first in proptest::option::of((0..3u8, a_project())),
@@ -200,13 +188,36 @@ mod tests {
             }
             prop_assert_eq!(rows.0.len(), made.len(), "no home wrote over another's row");
             for at in homes() {
+                let p = place(at);
+                let head = registration_for(&rows, KIND, &p);
+                let all = registrations_for(&rows, KIND, &p);
+                prop_assert_eq!(all.first(), head.as_ref());
+                let unique: BTreeSet<&RowKey> = all.iter().map(|(k, _)| k).collect();
+                prop_assert_eq!(unique.len(), all.len(), "no duplicate registration keys");
+                if at.1.is_some()
+                    && let (Some(&own_n), Some(&world_n)) = (made.get(&at), made.get(&(at.0, None)))
+                {
+                    let bodies: Vec<u8> = all.iter().map(|(_, r)| r.body[0]).collect();
+                    let own_pos = bodies.iter().position(|&b| b == own_n);
+                    let world_pos = bodies.iter().position(|&b| b == world_n);
+                    prop_assert!(
+                        own_pos == Some(0) && world_pos.is_some_and(|pos| pos > 0),
+                        "expected own ({own_n}) before world ({world_n}) in {bodies:?}"
+                    );
+                }
+                for (key, _) in &all {
+                    let home = Home::of(&p);
+                    prop_assert!(key == &home.key(KIND)
+                        || key == &Home::of(&place((at.0,None))).key(KIND)
+                        || home.older_keys(KIND).contains(key));
+                }
                 let nearest = made.get(&at).or_else(|| made.get(&(at.0, None))).copied();
                 match nearest {
-                    Some(n) => prop_assert_eq!(rows.number(at), Some(n)),
+                    Some(n) => prop_assert_eq!(head.unwrap().1.body[0], n),
                     None => {
                         let older = Home::of(&place(at)).older_keys(KIND);
                         let stands = older.iter().find(|key| rows.0.contains_key(key));
-                        let read = registration_for(&rows, KIND, &place(at)).map(|(key, _)| key);
+                        let read = head.map(|(key, _)| key);
                         prop_assert_eq!(read.as_ref(), stands);
                     }
                 }
@@ -235,54 +246,6 @@ mod tests {
                     at == (0, None),
                     "the name alone is one key"
                 );
-            }
-        }
-    }
-
-    proptest! {
-        /// `registrations_for` starts with `registration_for`, returns distinct keys, never
-        /// includes another project's modern key, and orders a project's own row ahead of its
-        /// world's outside row when both exist.
-        #[test]
-        fn registrations_for_starts_with_registration_for_and_walks_home_before_world(
-            first in proptest::option::of((0..3u8, a_project())),
-            others in proptest::collection::btree_map(0..3u8, a_project(), 0..3),
-            since in proptest::collection::vec((0..3u8, a_project()), 0..16),
-        ) {
-            let (mut rows, mut made) = (Rows::default(), BTreeMap::<At, u8>::new());
-            if let Some(first) = first {
-                let [_, by_name] = Home::of(&place(first)).older_keys(KIND);
-                let elsewhere = others.into_iter().filter(|(world, _)| *world != first.0);
-                let by_world = |at| (Home::of(&place(at)).older_keys(KIND)[0].clone(), at);
-                for (key, at) in std::iter::once((by_name, first)).chain(elsewhere.map(by_world)) {
-                    made.insert(at, 100 + at.0);
-                    rows.put(key, at, 100 + at.0);
-                }
-            }
-            for (n, at) in (0..).zip(since) {
-                let here = registration_here(&rows, KIND, &place(at)).map(|(key, _)| key);
-                let key = here.unwrap_or_else(|| new_key(&rows, KIND, &place(at)));
-                rows.put(key, at, n);
-                made.insert(at, n);
-            }
-            for at in homes() {
-                let p = place(at);
-                let all = registrations_for(&rows, KIND, &p);
-                let head = registration_for(&rows, KIND, &p);
-                prop_assert_eq!(all.first(), head.as_ref());
-                let unique: BTreeSet<&RowKey> = all.iter().map(|(k, _)| k).collect();
-                prop_assert_eq!(unique.len(), all.len(), "no duplicate registration keys");
-                if at.1.is_some()
-                    && let (Some(&own_n), Some(&world_n)) = (made.get(&at), made.get(&(at.0, None)))
-                {
-                    let bodies: Vec<u8> = all.iter().map(|(_, r)| r.body[0]).collect();
-                    let own_pos = bodies.iter().position(|&b| b == own_n);
-                    let world_pos = bodies.iter().position(|&b| b == world_n);
-                    prop_assert!(
-                        own_pos == Some(0) && world_pos.is_some_and(|pos| pos > 0),
-                        "expected own ({own_n}) before world ({world_n}) in {bodies:?}"
-                    );
-                }
             }
         }
     }

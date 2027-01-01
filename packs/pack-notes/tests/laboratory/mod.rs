@@ -1,16 +1,22 @@
 //! Notes in a rooted vault: written, listed, found and opened at a place by the Owner or a member.
 #![allow(dead_code)]
 
-use core_pack_api::Declaration;
+use core_gate::{
+    core_body::part_a::memory::{PUT_RECORD, PutRecordInput},
+    core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW},
+    types::CallAnswer,
+};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_notes::forms::*;
 use pack_notes::note_kinds::{Extraction, Level, Retention};
 use pack_notes::{body, declaration, verbs};
-use proofs_host::{Build, LetIn, Vault, refused};
+use proofs_host::{Build, LetIn, Vault, openings::plain, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -30,7 +36,6 @@ pub fn named(note: Id) -> NoteNamed {
     NoteNamed { note }
 }
 
-/// A plain note of `kind`.
 pub fn note(kind: &str, title: &str, text: &str) -> CreateArgs {
     CreateArgs {
         kind: kind.into(),
@@ -45,14 +50,9 @@ pub fn note(kind: &str, title: &str, text: &str) -> CreateArgs {
     }
 }
 
-/// The same with a level of its own; `WriterOnly` locks it for whoever writes it.
-pub fn at_level(level: Level, note: CreateArgs) -> CreateArgs {
-    let level = Some(level);
-    let overrides = Overrides {
-        level,
-        ..note.overrides
-    };
-    CreateArgs { overrides, ..note }
+pub fn at_level(level: Level, mut note: CreateArgs) -> CreateArgs {
+    note.overrides.level = Some(level);
+    note
 }
 
 pub fn locked(kind: &str, title: &str, text: &str) -> CreateArgs {
@@ -72,11 +72,9 @@ pub fn kind(kind: &str, level: Level) -> KindArgs {
 
 pub struct Notes {
     pub v: Vault,
-    /// Where the calls are made.
     pub at: Place,
 }
 
-/// Who calls: the Owner (`None`) or a member.
 pub type Who = Option<LetIn>;
 
 impl Notes {
@@ -84,7 +82,6 @@ impl Notes {
         Notes::beside(Build::default())
     }
 
-    /// The same with the packs of `others`, installed after it.
     pub fn beside(others: Build) -> Notes {
         Self::with_body(others, body())
     }
@@ -93,7 +90,7 @@ impl Notes {
         others: Build,
         notes: impl core_pack_api::CompiledBody + Send + Sync + 'static,
     ) -> Notes {
-        let more: Vec<Declaration> = others.compiled.clone();
+        let more = others.compiled.clone();
         let mut v = Vault::open(others.with_pack(declaration(), notes));
         for pack in [declaration()].iter().chain(&more) {
             v.install(pack);
@@ -101,7 +98,6 @@ impl Notes {
         Notes { v, at: home() }
     }
 
-    /// Calls forwarded to notes in a Gate-proved run, with a step inside the called body.
     pub fn with_runs(
         others: Build,
     ) -> (
@@ -110,7 +106,6 @@ impl Notes {
         proofs_host::running_pack::Runs,
         LetIn,
     ) {
-        use core_pack_api::decls::grant::{Holder, Reach};
         use proofs_host::running_pack::{Runs, START};
         use proofs_host::{Steered, Steps};
 
@@ -121,12 +116,7 @@ impl Notes {
         notes.v.never_ask_for_reversible_work();
         let agent = notes.v.let_in_agent("Robin", Some(notes.at));
         notes.v.name_agent(agent.person);
-        notes.v.give(
-            Holder::person(agent.person),
-            None,
-            &[START],
-            Reach::At(notes.at),
-        );
+        notes.grant(agent, &[START]);
         (notes, steps, runs, agent)
     }
 
@@ -139,14 +129,48 @@ impl Notes {
         self.v.done_by(key, verb, args, self.at)
     }
 
-    /// The word a call is refused with.
-    #[track_caller]
-    pub fn no<T: Serialize>(&mut self, who: Who, verb: Name, args: &T) -> Name {
-        let answer = match who {
-            Some(who) => self.v.call_as(&who.key, verb, args, self.at),
-            None => self.v.owner_answer(verb, args, self.at),
+    pub fn set_kind(&mut self, row: &RowKey, key: Name, value: Value) -> CallAnswer {
+        let at = RowSlot {
+            key,
+            kind: pack_notes::kinds::KIND,
+            row: row.clone(),
+            person: None,
         };
-        refused(answer).word
+        self.v
+            .owner_answer(SET_AT_ROW, &RowSlotValue { at, value }, self.at)
+    }
+
+    pub fn grant(&mut self, person: LetIn, powers: &[Name]) {
+        self.v.give(
+            Holder::person(person.person),
+            None,
+            powers,
+            Reach::At(self.at),
+        );
+    }
+
+    pub fn answer(&mut self, who: Who, verb: Name, args: &impl Serialize) -> CallAnswer {
+        self.v
+            .call(who.map(|who| who.key), verb, plain(args), self.at)
+    }
+
+    #[track_caller]
+    pub fn no(&mut self, who: Who, verb: Name, args: &impl Serialize) -> Name {
+        refused(self.answer(who, verb, args)).word
+    }
+
+    pub fn source(&mut self, text: &str, level: u8, origin: &[u8]) -> RowKey {
+        let put = PutRecordInput {
+            kind: Name::new("memory.record"),
+            text: text.into(),
+            fields: Default::default(),
+            source: Source::UserStated,
+            level,
+            written_from: vec![],
+            origin: origin.to_vec(),
+            occurred: None,
+        };
+        self.v.owner_at(PUT_RECORD, &put, self.at)
     }
 
     pub fn write(&mut self, who: Who, note: &CreateArgs) -> Id {
@@ -154,16 +178,42 @@ impl Notes {
         made.note
     }
 
-    /// A move of a note's life: its state after it.
     pub fn status(&mut self, who: Who, verb: Name, note: Id) -> Status {
         let state: NoteState = self.call(who, verb, &named(note));
         state.status
     }
 
-    /// The notes of the plain list, the newest first.
+    pub fn diary(&mut self, who: Who, note: Id, reason: &str) -> DiaryRead {
+        let args = DiaryReadArgs {
+            note,
+            reason: reason.into(),
+        };
+        self.call(who, verbs::DIARY_READ, &args)
+    }
+
+    pub fn records(&mut self, who: Who, note: Id) -> Vec<ReadRecord> {
+        self.call(who, verbs::DIARY_READS, &named(note))
+    }
+
+    pub fn clear_reads(&mut self, who: Who, note: Id, cleared: u64) {
+        let answer: DiaryReadsCleared = self.call(who, verbs::DIARY_CLEAR_READS, &named(note));
+        assert_eq!(answer, DiaryReadsCleared { note, cleared });
+        assert!(self.records(who, note).is_empty());
+    }
+
+    pub fn for_review(&mut self) -> Vec<NoteForReview> {
+        self.call(None, verbs::REVIEW_NEXT, &ReviewNextArgs::default())
+    }
+
+    pub fn list(&mut self, who: Who, args: &ListArgs) -> Vec<NoteSeen> {
+        self.call(who, verbs::LIST, args)
+    }
+
     pub fn listed(&mut self, who: Who) -> Vec<Id> {
-        let seen: Vec<NoteSeen> = self.call(who, verbs::LIST, &ListArgs::default());
-        seen.into_iter().map(|note| note.note).collect()
+        self.list(who, &ListArgs::default())
+            .into_iter()
+            .map(|note| note.note)
+            .collect()
     }
 
     pub fn found(&mut self, who: Who, words: &str) -> Vec<Id> {
@@ -177,20 +227,17 @@ impl Notes {
         self.call(who, verbs::BRIEF_VIEW, &named(note))
     }
 
-    /// How many rows a table holds.
     pub fn rows(&mut self, table: Name) -> usize {
         let rows = self.v.rows_and_reopen().into_iter();
         rows.filter(|(key, _)| key.table == table).count()
     }
 
-    /// The tables whose rows hold these words.
     pub fn holding(&mut self, words: &str) -> Vec<String> {
         let tables = self.v.tables_holding(words.as_bytes());
         self.v.reopen();
         tables
     }
 
-    /// So many days pass, and the jobs that are due run.
     pub fn days(&mut self, days: u64) {
         self.v
             .tick_after(days * core_pack_api::decls::schedule::DAY_MS);

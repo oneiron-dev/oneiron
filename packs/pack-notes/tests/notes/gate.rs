@@ -1,16 +1,16 @@
 //! The life of a note, a pad and an archive, and who is shown what of them.
 
+use super::archive::{aging, proposals, reviewer};
+use super::fillers::{line, with_artifacts, with_board};
 use crate::laboratory::*;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::BlobHash;
-use pack_context_board::forms::{BuildArgs, Frame, Part};
 use pack_context_board::verbs::FRAME_PEEK;
 use pack_notes::forms::*;
-use pack_notes::note_kinds::{Level, Retention};
+use pack_notes::note_kinds::Level;
 use pack_notes::{PACK, jobs, keys, kinds, verbs, words};
-use proofs_host::{Build, done, refused};
+use proofs_host::{Build, done, models::encode, openings::plain, refused};
 
 const TEXT: &str = "water the seedlings before noon";
 
@@ -35,7 +35,7 @@ fn an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_rest
     }
     assert_eq!(n.status(None, verbs::ARCHIVE, id), Status::Archived);
     assert!(n.listed(None).is_empty() && n.found(None, "seedlings").is_empty());
-    let archived = refused(n.v.owner_answer(verbs::BRIEF_VIEW, &named(id), home()));
+    let archived = refused(n.answer(None, verbs::BRIEF_VIEW, &named(id)));
     assert_eq!(archived.word, words::ARCHIVED);
     assert!(archived.why.contains(verbs::ARCHIVED_VIEW.as_str()));
     let view: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(id));
@@ -53,7 +53,7 @@ fn restore_returns_active_and_sealed_notes_to_every_list_before_tick() {
     let active = n.write(None, &locked("diary", "Morning", TEXT));
     let sealed = n.write(None, &note("diary", "Evening", TEXT));
     n.status(None, verbs::SEAL, sealed);
-    let before: Vec<NoteSeen> = n.call(None, verbs::LIST, &ListArgs::default());
+    let before = n.list(None, &ListArgs::default());
     assert_eq!(before.len(), 2);
     for id in [active, sealed] {
         n.status(None, verbs::ARCHIVE, id);
@@ -73,7 +73,7 @@ fn restore_returns_active_and_sealed_notes_to_every_list_before_tick() {
             ..ListArgs::default()
         },
     ] {
-        let after: Vec<NoteSeen> = n.call(None, verbs::LIST, &args);
+        let after = n.list(None, &args);
         assert_eq!(after, before);
     }
 }
@@ -125,7 +125,7 @@ fn default_and_approved_lists_match_a_full_scan_without_reading_the_vault() {
             count: Some(64),
             ..args.clone()
         };
-        let expected: Vec<NoteSeen> = n.call(None, verbs::LIST, &scan);
+        let expected = n.list(None, &scan);
         if args.approved_only {
             let ids: Vec<_> = expected.iter().map(|item| item.note).collect();
             assert_eq!(ids, approved.iter().rev().copied().collect::<Vec<_>>());
@@ -141,7 +141,7 @@ fn default_and_approved_lists_match_a_full_scan_without_reading_the_vault() {
         for _ in 0..5 {
             let before = rows_read();
             let start = Instant::now();
-            let page: Vec<NoteSeen> = n.call(None, verbs::LIST, &args);
+            let page = n.list(None, &args);
             elapsed = elapsed.min(start.elapsed());
             rows = rows.min(rows_read() - before);
             assert_eq!(page, expected);
@@ -187,12 +187,7 @@ fn own_pad_refuses_when_document_read_is_unavailable_while_allowing_empty_pad() 
     let writer = Some(n.member("Bea"));
     let opened: PadState = n.call(writer, verbs::PAD_OPEN, &PadOpenArgs { run: id("run") });
     let pad = opened.pad;
-    let line = PadLineArgs {
-        pad,
-        text: TEXT.into(),
-        mark: None,
-        pin: false,
-    };
+    let line = line(pad, TEXT, None);
     let written: PadState = n.call(writer, verbs::PAD_LINE, &line);
     assert_eq!(written.lines, 1);
 
@@ -211,28 +206,16 @@ fn own_pad_refuses_when_document_read_is_unavailable_while_allowing_empty_pad() 
     assert_eq!(n.no(writer, verbs::PAD_MARK, &mark), words::NO_SUCH_NOTE);
 }
 
-/// A pad's lines are marked in place, shown on the board with the newest whole, and handed to a review once it is
-/// sealed without its scratch. A locked pad is its writer's alone, on the board and off it.
 #[test]
 fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_section_answers_the_newest_lines_whole_and_after_its_seal_notes_review_next_gives_the_keep_line_and_the_unmarked_line_and_not_the_scratch_line()
  {
     const KEEP: &str = "remember the frost date in april";
     const SCRATCH: &str = "maybe ask about mulch";
     const PLAIN: &str = "the beans need a taller fence";
-    let board = pack_context_board::declaration();
-    let mut n = Notes::beside(Build::default().with_pack(board, pack_context_board::body()));
+    let mut n = Notes::beside(with_board());
     let (bea, cal) = (n.member("Bea"), n.member("Cal"));
     let open = |n: &mut Notes, who, run: &str| -> PadState {
         n.call(who, verbs::PAD_OPEN, &PadOpenArgs { run: id(run) })
-    };
-    let line = |pad, text: &str, mark| {
-        let (text, pin) = (text.into(), false);
-        PadLineArgs {
-            pad,
-            text,
-            mark,
-            pin,
-        }
     };
     let pad = open(&mut n, None, "run").pad;
     assert_eq!(open(&mut n, None, "run").pad, pad, "one pad a run");
@@ -264,22 +247,7 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     n.v.put_setting(keys::PAD_NEWEST_WHOLE, Value::Int(2));
     n.v.put_setting(keys::PAD_FOLD_WORDS, Value::Int(3));
     let shown = |n: &mut Notes, who, run: &str| -> Vec<String> {
-        let build = BuildArgs {
-            run: id(run),
-            step: id("step"),
-            turn: None,
-            part: Part::State,
-            message: None,
-            budget_tokens: None,
-            base: None,
-            filler: Some(PACK),
-        };
-        let frame: Frame = n.call(who, FRAME_PEEK, &build);
-        let own = frame
-            .sections
-            .into_iter()
-            .filter(|section| section.key == PACK.as_str());
-        own.flat_map(|section| section.lines)
+        n.board_lines(who, FRAME_PEEK, id(run), id("step"))
             .map(|line| line.text)
             .collect()
     };
@@ -308,9 +276,6 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
         );
     }
 
-    let next = |n: &mut Notes| -> Vec<NoteForReview> {
-        n.call(None, verbs::REVIEW_NEXT, &ReviewNextArgs::default())
-    };
     let review = |text_read, verdict| {
         let (note, importance, topic) = (pad, 3, None);
         ReviewArgs {
@@ -321,7 +286,7 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
             topic,
         }
     };
-    assert!(next(&mut n).is_empty());
+    assert!(n.for_review().is_empty());
     let unread = review(id("a text nobody was given"), Verdict::Extract);
     assert_eq!(
         n.no(None, verbs::REVIEW_RECORD, &unread),
@@ -332,7 +297,7 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
         n.no(None, verbs::PAD_LINE, &line(pad, "one more", None)),
         words::SEALED
     );
-    let [given] = &next(&mut n)[..] else {
+    let [given] = &n.for_review()[..] else {
         panic!("the sealed pad alone")
     };
     let text = given.parts.concat();
@@ -353,39 +318,24 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
             verbs::REVIEW_RECORD,
             &review(given.text_read, verdict),
         );
-        assert!(next(&mut n).is_empty() && n.rows(kinds::REVIEW) == 1);
+        assert!(n.for_review().is_empty() && n.rows(kinds::REVIEW) == 1);
     }
 }
 
-/// Past its kind's days a note is archived, once; long after that it is proposed for deletion, unless somebody read
-/// it from the archive since. A proposal names a title only to who would be shown it, and no job deletes.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_once_and_it_is_out_of_notes_find_and_back_in_the_lists_after_notes_restore_and_notes_tombstone_review_marks_its_proposal_once_and_deletes_nothing()
  {
     let mut n = Notes::open();
-    let bea = n.member("Bea");
-    let proposed = verbs::TOMBSTONE_PROPOSED;
-    n.v.give(
-        Holder::person(bea.person),
-        None,
-        &[proposed.clone()],
-        Reach::At(home()),
-    );
+    let bea = reviewer(&mut n, "Bea");
     let lasting = n.write(None, &note("observation", "Garden", TEXT));
     let forgotten = n.write(None, &note("handoff", "Shift", TEXT));
     let read = n.write(None, &note("handoff", "Keys", "the shed key"));
-    let aging = |note: CreateArgs| {
-        let (retention, archive_after_days) = (Some(Retention::ArchiveAfterDays), Some(60));
-        let overrides = Overrides {
-            retention,
-            archive_after_days,
-            ..note.overrides
-        };
-        CreateArgs { overrides, ..note }
-    };
-    let hers = n.write(Some(bea), &aging(locked("diary", "Tuesday", "i doubt it")));
-    let by_name = note("observation", "By name", "the cellar key");
-    let by_name = n.write(None, &aging(at_level(Level::ExplicitOnly, by_name)));
+    let hers = n.write(
+        Some(bea),
+        &aging(locked("diary", "Tuesday", "i doubt it"), 60),
+    );
+    let explicit = note("observation", "By name", "the cellar key");
+    let by_name = n.write(None, &aging(at_level(Level::ExplicitOnly, explicit), 60));
     let not_archived = n.no(None, verbs::ARCHIVED_VIEW, &named(read));
     assert_eq!(not_archived, words::REFUSED_BY_RULE);
 
@@ -406,20 +356,9 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     let _: u64 = n.call(None, jobs::TOMBSTONE_REVIEW, &Nothing {});
     let again: u64 = n.call(None, jobs::TOMBSTONE_REVIEW, &Nothing {});
     assert_eq!(again, 0);
-    let mut titles = |who| {
-        let all: Vec<Proposed> = n.call(who, proposed.clone(), &Nothing {});
-        let mut all: Vec<_> = all.into_iter().map(|one| (one.note, one.title)).collect();
-        all.sort();
-        all
-    };
-    let mut the_owners = vec![
-        (forgotten, Some("Shift".to_string())),
-        (hers, None),
-        (by_name, None),
-    ];
-    the_owners.sort();
-    assert_eq!(titles(None), the_owners);
-    assert!(titles(Some(bea)).contains(&(hers, Some("Tuesday".into()))));
+    let visible = (forgotten, Some("Shift"));
+    proposals(&mut n, None, &[visible, (hers, None), (by_name, None)]);
+    proposals(&mut n, Some(bea), &[visible, (hers, Some("Tuesday"))]);
     assert!(n.v.open_asks().is_empty());
     let view: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(forgotten));
     assert_eq!(view.text, TEXT, "no job deletes");
@@ -432,22 +371,11 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     );
 }
 
-/// The artifacts pack reads a note through this pack's entries: its one version, and its lines as units.
 #[test]
 fn the_artifacts_pack_reads_a_note_as_an_artifact_through_this_packs_entries_its_one_version_and_its_lines_as_units()
  {
     use pack_artifacts::forms::{ArtifactAsked, Unit, VersionAsked, VersionSeen};
-    let artifacts = pack_artifacts::declaration();
-    let mut n = Notes::beside(Build::default().with_pack(artifacts, pack_artifacts::body()));
-    let filler = |kind: Name, pack| (kind.to_string(), Value::Name(pack));
-    let fillers = [
-        filler(pack_artifacts::kinds::FILE, pack_artifacts::PACK),
-        filler(kinds::NOTE, PACK),
-    ];
-    n.v.put_setting(
-        pack_artifacts::keys::KIND_FILLERS,
-        Value::Map(fillers.into()),
-    );
+    let mut n = with_artifacts();
     let text = "compost warms the beds\nmulch keeps them damp";
     let artifact = key(n.write(None, &note("research", "Soil", text)));
     let asked = ArtifactAsked {
@@ -470,34 +398,26 @@ fn the_artifacts_pack_reads_a_note_as_an_artifact_through_this_packs_entries_its
     assert_eq!(units, text.lines().collect::<Vec<_>>());
 }
 
-/// The erase takes a locked note's words, seal and review with the pack switched off; no read of it, not the
-/// Owner's either, is kept, and a member with the power to read diaries is not given it.
 #[test]
 fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_its_review_from_every_stored_row_and_no_kept_answer_of_a_read_holds_its_words()
  {
     let mut n = Notes::open();
     n.v.never_ask_for_reversible_work();
     let (bea, cal) = (n.member("Bea"), n.member("Cal"));
-    n.v.give(
-        Holder::person(cal.person),
-        None,
-        &[verbs::DIARY_READ],
-        Reach::At(home()),
-    );
+    n.grant(cal, &[verbs::DIARY_READ]);
     let id = n.write(
         Some(bea),
         &locked("reflection", "Pantry", "quince marmalade"),
     );
     n.status(Some(bea), verbs::SEAL, id);
-    let owed: Vec<NoteForReview> = n.call(None, verbs::REVIEW_NEXT, &ReviewNextArgs::default());
+    let owed = n.for_review();
     let text_read = owed.iter().find(|one| one.note == id).unwrap().text_read;
-    let (verdict, importance, topic) = (Verdict::Skip, 1, None);
     let review = ReviewArgs {
         note: id,
         text_read,
-        verdict,
-        importance,
-        topic,
+        verdict: Verdict::Skip,
+        importance: 1,
+        topic: None,
     };
     let _: NoteNamed = n.call(None, verbs::REVIEW_RECORD, &review);
     assert_eq!(n.found(Some(bea), "marmalade"), [id]);
@@ -530,32 +450,17 @@ fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_it
     assert_eq!(rows(&mut n), [0; 3]);
 }
 
-/// Good defaults B9 (28 Dec 2026): a `notes.list` that names no count gives `notes.list.count_default` notes (64 as
-/// it ships), the newest first, and no list gives more than `notes.list.count_max` (512 as it ships), whatever count
-/// it names; a list by `since` that names no count is cut at the most. Here both keys are set small, as an Owner may.
 #[test]
 fn a_list_with_no_count_is_cut_at_the_default_and_no_list_passes_the_most() {
-    use core_pack_api::base::fingerprint::Id;
-    let mut n = Notes::open();
+    use core_pack_api::rows::scope::Moment;
     let declared = pack_notes::declaration();
-    let default_of = |key: &Name| {
-        declared
-            .keys
-            .iter()
-            .find(|k| &k.name == key)
-            .map(|k| k.default.clone())
-    };
-    assert_eq!(
-        default_of(&keys::LIST_COUNT_DEFAULT),
-        Some(Value::Int(64)),
-        "64 as it ships"
-    );
-    assert_eq!(
-        default_of(&keys::LIST_COUNT_MAX),
-        Some(Value::Int(512)),
-        "512 as it ships"
-    );
-    let ids: Vec<Id> = (0..7)
+    for (name, value) in [(keys::LIST_COUNT_DEFAULT, 64), (keys::LIST_COUNT_MAX, 512)] {
+        let key = declared.keys.iter().find(|k| k.name == name).unwrap();
+        assert_eq!(key.default, Value::Int(value));
+    }
+
+    let mut n = Notes::open();
+    let mut newest: Vec<_> = (0..7)
         .map(|i| {
             n.write(
                 None,
@@ -563,72 +468,30 @@ fn a_list_with_no_count_is_cut_at_the_default_and_no_list_passes_the_most() {
             )
         })
         .collect();
-    assert_eq!(
-        n.listed(None).len(),
-        7,
-        "seven notes are under the default of 64"
-    );
-
+    newest.reverse();
+    assert_eq!(n.listed(None), newest);
     n.v.put_setting(keys::LIST_COUNT_DEFAULT, Value::Int(3));
     n.v.put_setting(keys::LIST_COUNT_MAX, Value::Int(5));
-    let listed = n.listed(None);
-    assert_eq!(listed.len(), 3, "no count: the default");
-    assert!(
-        listed.iter().all(|note| ids.contains(note)),
-        "the cut keeps notes of the place: {listed:?}"
-    );
-    let distinct: std::collections::BTreeSet<Id> = listed.iter().cloned().collect();
-    assert_eq!(distinct.len(), 3, "each note once");
-    let asked = |n: &mut Notes, args: ListArgs| -> usize {
-        let seen: Vec<NoteSeen> = n.call(None, verbs::LIST, &args);
-        seen.len()
-    };
-    assert_eq!(
-        asked(
-            &mut n,
-            ListArgs {
-                count: Some(2),
-                ..ListArgs::default()
+    for order in [None, Some(ListOrder::Written), Some(ListOrder::Edited)] {
+        for kind in [None, Some("observation".to_owned())] {
+            for (since, count, limit) in [
+                (None, None, 3),
+                (None, Some(2), 2),
+                (None, Some(500), 5),
+                (Some(Moment(0)), None, 5),
+            ] {
+                let args = ListArgs {
+                    order,
+                    kind: kind.clone(),
+                    since,
+                    count,
+                    ..Default::default()
+                };
+                let shown: Vec<_> = n.list(None, &args).iter().map(|note| note.note).collect();
+                assert_eq!(shown, newest[..limit], "{args:?}");
             }
-        ),
-        2,
-        "a count under the most is kept"
-    );
-    assert_eq!(
-        asked(
-            &mut n,
-            ListArgs {
-                count: Some(500),
-                ..ListArgs::default()
-            }
-        ),
-        5,
-        "a count past the most is cut at it"
-    );
-    let since = ListArgs {
-        since: Some(core_pack_api::rows::scope::Moment(0)),
-        order: Some(ListOrder::Edited),
-        ..ListArgs::default()
-    };
-    assert_eq!(
-        asked(&mut n, since),
-        5,
-        "a list by since that names no count is cut at the most"
-    );
-    let since_written = ListArgs {
-        since: Some(core_pack_api::rows::scope::Moment(0)),
-        ..ListArgs::default()
-    };
-    assert_eq!(asked(&mut n, since_written), 5, "in either order");
-    let kind = ListArgs {
-        kind: Some("observation".into()),
-        ..ListArgs::default()
-    };
-    assert_eq!(
-        asked(&mut n, kind),
-        3,
-        "a list of one kind takes the default too"
-    );
+        }
+    }
 }
 
 #[test]
@@ -685,7 +548,7 @@ fn list_reads_heads_not_the_operations_and_skips_bookkeeping_before_kind_setting
                 .unwrap();
             Some(Ok(Answer {
                 batch,
-                output: postcard::to_allocvec(&version).unwrap(),
+                output: encode(&version),
                 ..Answer::default()
             }))
         },
@@ -736,7 +599,7 @@ fn list_reads_heads_not_the_operations_and_skips_bookkeeping_before_kind_setting
         verb: verbs::LIST,
         place: home(),
         for_whom: None,
-        input: proofs_host::frame(postcard::to_allocvec(&ListArgs::default()).unwrap()),
+        input: plain(&ListArgs::default()).encode(),
         presented: n.v.host().gate().present_signing_key(call, times).unwrap(),
     };
     let trace = Arc::new(Mutex::new(Default::default()));
@@ -749,10 +612,7 @@ fn list_reads_heads_not_the_operations_and_skips_bookkeeping_before_kind_setting
         panic!("{result:?}")
     };
     let page: Vec<NoteSeen> = proofs_host::decode(&output);
-    assert_eq!(page.len(), expected.len());
-    for (listed, full) in page.iter().zip(&expected) {
-        assert_eq!(listed, full);
-    }
+    assert_eq!(page, expected);
     let trace = trace.lock().unwrap();
     let heads = Name::new("memory.index.doc_head");
     assert!(

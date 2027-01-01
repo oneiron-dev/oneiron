@@ -21,8 +21,9 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::document::{DocumentId, OpId};
 use core_pack_api::rows::memory::{EntityBody, EntityId};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Row, RowKey, Stamp, View};
-use core_pack_api::{ActInput, HookOutcome, HookPoint, Phase, ReadLogged};
+use core_pack_api::rows::store::{Row, Stamp};
+use proofs_host::{frame, models::{Rows, encode}};
+use core_pack_api::{HookOutcome, HookPoint, Phase, ReadLogged};
 use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("notes.unit_test");
@@ -49,29 +50,18 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     for job in &d.jobs {
         assert!(d.verbs.iter().any(|v| v.name == job.name) && d.grant_asked.powers.contains(&job.name), "the job {} is a verb and a power the pack asks for", job.name);
     }
-    // Every key is NORMAL (the brief's ruling).
     assert!(d.keys.iter().all(|key| key.set_by.is_normal()));
-    // `notes.create` calls no model and no other pack: it declares no port its body may call, and the Gate lets a
-    // body call no port its verb does not declare. The pack declares none at all, and offers none.
     assert!(d.verbs.iter().all(|verb| verb.ports.is_empty()), "no verb of the pack calls a port");
-    // The Gate records EVERY call of a verb it logs, so the reads that open notes are none of them: it logs the view of
-    // an archived note, and the one verb this pack's own body calls where the log of opens is on. Into the pack's own table.
-    let logged: Vec<&Name> = d.verbs.iter().filter(|verb| verb.logged_in.is_some()).map(|verb| &verb.name).collect();
-    assert_eq!(
-        logged,
-        vec![
-            &crate::verbs::ARCHIVED_VIEW,
-            &crate::verbs::LOCKED_ACCESS_RECORD,
-        ]
-    );
-    assert!(d.verbs.iter().all(|verb| verb.logged_in.as_ref().is_none_or(|kind| kind == &kinds::READ_RECORD)));
-    // No job deletes: the pack asks for no power to delete or erase a row of Memory's.
+    let logged = d.verbs.iter().filter_map(|verb| Some((&verb.name, verb.logged_in.as_ref()?)));
+    let opens = [crate::verbs::ARCHIVED_VIEW, crate::verbs::LOCKED_ACCESS_RECORD];
+    let records = kinds::READ_RECORD;
+    assert!(logged.eq(opens.iter().map(|name| (name, &records))));
     assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);
 }
 
 /// A row of `notes.read_record` as the Gate leaves it: `reader` called `verb` with `asked` at `at`.
 fn a_recorded_read<T: serde::Serialize>(verb: Name, reader: Id, at: u64, asked: &T) -> Row {
-    let asked = postcard::to_allocvec(asked).expect("plain data");
+    let asked = encode(asked);
     let (actor, at) = (Holder::person(reader), Moment(at));
     let logged = ReadLogged { verb, actor, for_whom: actor, at, asked };
     let body = core_pack_api::rows::form::encode(&logged).expect("a stored form");
@@ -111,30 +101,13 @@ fn a_writer_is_told_of_each_record_of_her_note_with_or_without_a_reason_and_of_t
     assert_eq!(told(&a_row(kinds::READ_RECORD, vec![0xff; 5])), None);
 }
 
-/// A view of one row, for the hook: the seal's row of one note, or nothing.
-struct Rows(Vec<(RowKey, Row)>);
-
-impl View for Rows {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, row)| row.clone())
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.0.iter().filter(|(k, _)| &k.table == table && k.key.starts_with(prefix)).map(|(k, row)| (k.key.clone(), row.clone())).collect()
-    }
-    fn seq(&self) -> u64 {
-        0
-    }
-}
-
-/// The hook `notes.sealed_head` reads the Gate's frame, then the LEADING id of the call's arguments and nothing
-/// after it (its calls through the real Gate are `tests/notes/sealed_head.rs`). So whatever bytes follow the id (a
-/// field `document-editing` adds, as it added `sources` and `proposal`) an edit of an entity with no seal continues
-/// and an edit of a sealed head is stopped; only a frame or an id that does not read is stopped as unreadable.
+// The hook reads the entity id before document-editing's evolving fields.
 #[test]
 fn the_hook_reads_the_frame_and_the_leading_id_alone_so_no_later_byte_stops_an_edit_of_an_unsealed_entity_or_lets_a_sealed_head_move() {
     let (sealed, open) = (id(10), id(11));
-    let view = Rows(vec![(hangs_on(kinds::SEAL, sealed, "/seal"), a_row(kinds::SEAL, Vec::new()))]);
-    let framed = |verb: &Name, args: Vec<u8>| HookPoint { verb: verb.clone(), phase: Phase::Before, args: ActInput { args, ..ActInput::default() }.encode(), result: None };
+    let seal = hangs_on(kinds::SEAL, sealed, "/seal");
+    let view = Rows([(seal, a_row(kinds::SEAL, Vec::new()))].into());
+    let framed = |verb: &Name, args: Vec<u8>| HookPoint { verb: verb.clone(), phase: Phase::Before, args: frame(args), result: None };
     let answer = |verb: &Name, args: Vec<u8>| match sealed_head(&view, &framed(verb, args)) {
         HookOutcome::Continue => "continue",
         HookOutcome::Skip { reason } if reason.starts_with(crate::words::SEALED.as_str()) => "sealed",
@@ -144,17 +117,19 @@ fn the_hook_reads_the_frame_and_the_leading_id_alone_so_no_later_byte_stops_an_e
     let fork = DocumentId { entity: EntityId(sealed), fork: Some(OpId::of(&[b"a fork"])) };
     for rest in [Vec::new(), vec![0u8], vec![0xff; 40]] {
         let with = |lead: Vec<u8>| [lead, rest.clone()].concat();
-        let document = |document: DocumentId| with(postcard::to_allocvec(&document).expect("plain data"));
-        let entity = |entity| with(postcard::to_allocvec(&EntityId(entity)).expect("plain data"));
-        assert_eq!((answer(&leans_on::DOCUMENTS_EDIT, document(DocumentId::head(EntityId(open)))), answer(&leans_on::DOCUMENTS_WRITE_WHOLE, entity(open))), ("continue", "continue"), "after the id: {rest:?}");
-        assert_eq!((answer(&leans_on::DOCUMENTS_EDIT, document(DocumentId::head(EntityId(sealed)))), answer(&leans_on::DOCUMENTS_WRITE_WHOLE, entity(sealed))), ("sealed", "sealed"), "after the id: {rest:?}");
-        assert_eq!(answer(&leans_on::DOCUMENTS_EDIT, document(fork)), "continue", "a fork of a sealed note is edited");
+        let document = |id| with(encode(&DocumentId::head(EntityId(id))));
+        for (id, expect) in [(open, "continue"), (sealed, "sealed")] {
+            let entity = with(encode(&EntityId(id)));
+            assert_eq!(answer(&leans_on::DOCUMENTS_EDIT, document(id)), expect, "{rest:?}");
+            assert_eq!(answer(&leans_on::DOCUMENTS_WRITE_WHOLE, entity), expect, "{rest:?}");
+        }
+        assert_eq!(answer(&leans_on::DOCUMENTS_EDIT, with(encode(&fork))), "continue");
     }
     for verb in [leans_on::DOCUMENTS_EDIT, leans_on::DOCUMENTS_WRITE_WHOLE] {
         assert_eq!(answer(&verb, vec![0xff; 3]), "unreadable", "no id reads");
         assert_eq!(answer(&verb, Vec::new()), "unreadable", "no id at all");
         // The bare form with no frame around it, as no real call carries it: never read as an edit.
-        let bare = HookPoint { verb: verb.clone(), phase: Phase::Before, args: postcard::to_allocvec(&DocumentId::head(EntityId(open))).expect("plain data"), result: None };
+        let bare = HookPoint { verb: verb.clone(), phase: Phase::Before, args: encode(&DocumentId::head(EntityId(open))), result: None };
         assert!(matches!(sealed_head(&view, &bare), HookOutcome::Skip { .. }), "{verb}: bytes that are no frame are stopped");
     }
     // A verb the hook is not declared before is none of its business, whatever its bytes.
@@ -332,9 +307,13 @@ fn list_args_decodes_older_six_field_postcard_and_empty_json() {
     assert_eq!(parsed.tag.as_deref(), Some("charter"));
     assert_eq!(parsed.count, Some(4));
     assert!(!parsed.approved_only && !parsed.include_above);
+    assert_eq!(parsed.exclude_writer_only, None);
 
     let from_json: crate::forms::ListArgs = serde_json::from_str("{}").expect("empty json");
     assert_eq!(from_json, crate::forms::ListArgs::default());
+    assert_eq!(from_json.exclude_writer_only, None);
+    let public: crate::forms::ListArgs = serde_json::from_str(r#"{"exclude_writer_only":true}"#).unwrap();
+    assert_eq!(public.exclude_writer_only, Some(true));
 
     let both = crate::forms::ListArgs {
         approved_only: true,
@@ -351,9 +330,9 @@ fn list_args_decodes_older_six_field_postcard_and_empty_json() {
 #[test]
 fn approve_is_made_on_its_note_entity() {
     use core_pack_api::CompiledBody;
-    let body = crate::body::NotesBody::new();
-    let note_id = Id::of(Purpose::new("test.notes.made_on"), &[b"conduct-1"]);
-    let bytes = postcard::to_allocvec(&NoteNamed { note: note_id }).unwrap();
+    let body = crate::body();
+    let note_id = id(42);
+    let bytes = encode(&NoteNamed { note: note_id });
     let on = body
         .made_on(&crate::verbs::APPROVE, &bytes)
         .expect("notes.approve is made on its note");

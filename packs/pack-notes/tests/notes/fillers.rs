@@ -1,7 +1,9 @@
 //! Note history and scratchpads through the artifact and board ports.
 
-use crate::laboratory::{Notes, id, key, note};
+use crate::laboratory::{Notes, Who, id, key, note};
 use core_pack_api::CompiledBody;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
 use core_pack_api::carry::RunCut;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::BlobHash;
@@ -14,12 +16,11 @@ use pack_context_board::forms::{
     ActorClass, BuildArgs, Frame, LayoutEdit, LayoutEdits, LayoutStaged, Part, WhoFilter,
 };
 use pack_context_board::verbs as board;
-use pack_notes::forms::{EditArgs, Edited, PadLineArgs, PadOpenArgs, PadState};
+use pack_notes::forms::{EditArgs, Edited, Mark, PadLineArgs, PadOpenArgs, PadState};
 use pack_notes::{PACK, body, kinds, verbs, words};
-use proofs_host::{Build, decode, frame};
+use proofs_host::{Build, decode, models::encode, openings::plain};
 
-#[test]
-fn notes_artifact_versions_lists_real_edits_and_carry_remaps_spans() {
+pub(super) fn with_artifacts() -> Notes {
     let files = Build::default().with_pack(pack_artifacts::declaration(), pack_artifacts::body());
     let mut n = Notes::beside(files);
     let fillers = [
@@ -34,6 +35,55 @@ fn notes_artifact_versions_lists_real_edits_and_carry_remaps_spans() {
         Value::Map(fillers.into()),
     );
 
+    n
+}
+
+pub(super) fn with_board() -> Build {
+    Build::default().with_pack(
+        pack_context_board::declaration(),
+        pack_context_board::body(),
+    )
+}
+
+pub(super) fn line(pad: Id, text: &str, mark: Option<Mark>) -> PadLineArgs {
+    PadLineArgs {
+        pad,
+        text: text.into(),
+        mark,
+        pin: false,
+    }
+}
+
+impl Notes {
+    pub(super) fn board_lines(
+        &mut self,
+        who: Who,
+        mode: Name,
+        run: Id,
+        step: Id,
+    ) -> impl Iterator<Item = forms_board::FrameLine> + use<> {
+        let args = BuildArgs {
+            run,
+            step,
+            turn: None,
+            part: Part::State,
+            message: None,
+            budget_tokens: None,
+            base: None,
+            filler: Some(PACK),
+        };
+        let frame: Frame = self.call(who, mode, &args);
+        frame
+            .sections
+            .into_iter()
+            .filter(|section| section.key == PACK.as_str())
+            .flat_map(|section| section.lines)
+    }
+}
+
+#[test]
+fn notes_artifact_versions_lists_real_edits_and_carry_remaps_spans() {
+    let mut n = with_artifacts();
     let texts = [
         "frost\nsoil",
         "é\nfrost\nsoil",
@@ -73,7 +123,7 @@ fn notes_artifact_versions_lists_real_edits_and_carry_remaps_spans() {
     let read: BytesRead = n.call(None, artifacts::READ, &older);
     assert_eq!(read.bytes, texts[1].as_bytes());
 
-    let locator = postcard::to_allocvec(&TextSpan { start: 0, end: 5 }).unwrap();
+    let locator = encode(&TextSpan { start: 0, end: 5 });
     let comment = CommentAsked {
         artifact: artifact.clone(),
         on: CommentOn::NewThread {
@@ -105,11 +155,7 @@ fn notes_artifact_versions_lists_real_edits_and_carry_remaps_spans() {
 
 #[test]
 fn notes_pad_open_checks_agent_run_and_board_section_honors_who_filter() {
-    let board = Build::default().with_pack(
-        pack_context_board::declaration(),
-        pack_context_board::body(),
-    );
-    let (mut n, steps, runs, agent) = Notes::with_runs(board);
+    let (mut n, steps, runs, agent) = Notes::with_runs(with_board());
     let explicit = PadOpenArgs {
         run: id("owner's run"),
     };
@@ -120,14 +166,8 @@ fn notes_pad_open_checks_agent_run_and_board_section_honors_who_filter() {
     steps.next(verbs::PAD_OPEN, |call| {
         let live = call.core.agent_run().expect("forwarded in an agent run");
         assert_eq!(call.answer().unwrap_err().word, words::REFUSED_BY_RULE);
-        let args = postcard::to_allocvec(&PadOpenArgs { run: live.id }).unwrap();
-        body().call(
-            &verbs::PAD_OPEN,
-            call.cx,
-            call.view,
-            &frame(args),
-            call.core,
-        )
+        let input = plain(&PadOpenArgs { run: live.id }).encode();
+        body().call(&verbs::PAD_OPEN, call.cx, call.view, &input, call.core)
     });
     let theirs: PadState = runs.answer(
         &mut n.v,
@@ -141,13 +181,7 @@ fn notes_pad_open_checks_agent_run_and_board_section_honors_who_filter() {
         (None, mine.pad, "mulch"),
         (Some(agent), theirs.pad, "water"),
     ] {
-        let line = PadLineArgs {
-            pad,
-            text: text.into(),
-            mark: None,
-            pin: false,
-        };
-        let _: PadState = n.call(who, verbs::PAD_LINE, &line);
+        let _: PadState = n.call(who, verbs::PAD_LINE, &line(pad, text, None));
     }
 
     let mut shown = |step, who| {
@@ -160,22 +194,7 @@ fn notes_pad_open_checks_agent_run_and_board_section_honors_who_filter() {
             edits: vec![filter],
         };
         let _: LayoutStaged = n.call(None, board::LAYOUT_SET, &edits);
-        let build = BuildArgs {
-            run: explicit.run,
-            step: id(step),
-            turn: None,
-            part: Part::State,
-            message: None,
-            budget_tokens: None,
-            base: None,
-            filler: Some(PACK),
-        };
-        let frame: Frame = n.call(None, board::FRAME_BUILD, &build);
-        frame
-            .sections
-            .into_iter()
-            .filter(|section| section.key == PACK.as_str())
-            .flat_map(|section| section.lines)
+        n.board_lines(None, board::FRAME_BUILD, explicit.run, id(step))
             .filter_map(|line| line.row)
             .collect::<Vec<_>>()
     };

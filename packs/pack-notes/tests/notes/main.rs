@@ -4,11 +4,16 @@
 #[path = "../laboratory/mod.rs"]
 mod laboratory;
 
+mod archive;
 mod ergonomics;
 mod fillers;
 mod gate;
+mod kinds;
+mod lineage;
 mod locks;
 mod notes_read_row_key;
 mod private_tag_match;
 mod sealed_head;
 mod vectors;
+mod versions;
+mod visibility;
