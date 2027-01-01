@@ -511,11 +511,6 @@ impl CoreCalls for GateCalls<'_> {
         let caller = match self.program_caller(verb) {
             Ok(caller) => caller,
             Err(refusal) if refusal.word == carry::words::DIRECT_ONLY => {
-                if let Some(answer) =
-                    crate::call::setting_proposal::try_call_as_caller(self, verb, input)
-                {
-                    return answer;
-                }
                 return opening::call_direct_only(self, verb, input);
             }
             Err(refusal) => return InnerCall::Refused(refusal),

@@ -9,12 +9,10 @@
 
 use super::hands::{self, plain};
 use super::held::HeldAct;
-use super::nested::GateCalls;
 use super::{
     AskedToRead, BodyOut, Flight, FromOuter, Stage, go_on, refuse, run_cut, sign, unstored,
 };
 use crate::Gate;
-use crate::commit;
 use crate::core_body::part_a::setting as setting_verbs;
 use crate::core_body::part_b::checkin::AnswerArgs;
 use crate::judge::setting_proposal::{
@@ -23,7 +21,7 @@ use crate::judge::setting_proposal::{
 };
 use crate::judge::{self, Judged, ProvedActor};
 use crate::life::{ActMove, ActState, GATE_LIFE};
-use crate::types::{CallAnswer, CallId, CallReq, CoreFacts, HeldId, Origin, ReadState, Times};
+use crate::types::{CallAnswer, CallId, CoreFacts, HeldId, Origin, ReadState, Times};
 use crate::verbs::VerbRow;
 use crate::view::NarrowedView;
 use core_base::fingerprint::{Fingerprinter, Id};
@@ -34,9 +32,8 @@ use core_checkin::{
 };
 use core_decls::grant::Holder;
 use core_decls::setting::{SetBy, SettingPlace, Sync, Value};
-use core_grant::HolderPerson;
-use core_pack_api::{ActContext, ActInput, InnerCall};
-use core_people::{KeyState, PersonId, PersonKind, Presented, ProofKind, Proved};
+use core_pack_api::{ActContext, ActInput};
+use core_people::{KeyState, PersonId, PersonKind, ProofKind, Proved};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, Marker, RowKey, View};
 use core_scope::ParentChain;
@@ -338,91 +335,6 @@ pub(super) fn prepare_binding(
     let bound_effect = setting_proposal_effect(base_effect, record.binding_digest());
     record.effect = bound_effect;
     Ok((record, bound_effect))
-}
-
-/// Code Mode (`CoreCalls::call_as_caller`) bridge for the four core Setting value-edit verbs on
-/// recognized claim-setting keys.
-///
-/// Only admits calls that actually take the proposal path (or replay an existing call of that
-/// inner id); never lets Code Mode execute a direct Setting write or touch unrelated keys.
-#[inline(never)]
-pub(super) fn try_call_as_caller(
-    calls: &GateCalls<'_>,
-    verb: &Name,
-    input: &[u8],
-) -> Option<InnerCall> {
-    let holders = calls.caller_program_holders()?;
-    let (placed_input, at) = match calls.placed_for_proposal(verb, input) {
-        Ok(pair) => pair,
-        Err(_) => return None,
-    };
-
-    // Peek with a shared borrow to check whether this targets a recognized claim-setting key
-    // and whether it takes the proposal path (or replays an already-kept inner call).
-    let action = {
-        let Ok(gate) = calls.borrow_gate() else {
-            return Some(InnerCall::Refused(Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )));
-        };
-        let read = gate.read_state(calls.proposal_times());
-        let verb_row = read.verbs.get(verb)?;
-        let act_input = postcard::from_bytes::<ActInput>(&placed_input).ok()?;
-        recognize_call(&read, &verb_row.entry.decl, &act_input.args)?;
-
-        let next_call = calls.peek_next_inner_call(verb, &placed_input);
-        let next_held = judge::held_of(next_call);
-        let is_replay = calls.is_dropped_held(&next_held)
-            || commit::find_call(&read.snapshot, &next_call).is_some();
-        if is_replay {
-            Ok(true)
-        } else if holders.len() == 1
-            && holders[0]
-                .as_person()
-                .is_some_and(|p| core_grant::is_owner(p, &read.folded.grant, &read.folded.people))
-        {
-            Ok(false)
-        } else {
-            let place = at.unwrap_or_else(|| calls.proposal_place());
-            let req = CallReq {
-                call: next_call,
-                verb: verb.clone(),
-                input: placed_input.clone(),
-                presented: Presented::OneMachine,
-                for_whom: calls.proposal_for_whom(),
-                place,
-            };
-            let input_read = match judge::read_input(&verb_row.entry.decl, &req) {
-                Ok(ir) => ir,
-                Err(r) => return Some(InnerCall::Refused(r)),
-            };
-            let carried = ProvedActor::Carried {
-                outer: calls.proposal_outer(),
-                first: holders[0],
-                chain: holders.to_vec(),
-                owner_grade: false,
-                sign_in_alone: calls.proposal_sign_in_alone(),
-            };
-            match judge::judge_power_of_call(
-                &read,
-                &verb_row.entry.decl,
-                &carried,
-                calls.proposal_for_whom(),
-                &input_read,
-            ) {
-                Ok(power) if power.is_setting_proposal() => Ok(true),
-                Ok(_) => Ok(false),
-                Err(r) => Err(r),
-            }
-        }
-    };
-
-    match action {
-        Ok(true) => Some(calls.inner_act_as_program(verb, placed_input, holders.to_vec(), at)),
-        Ok(false) => None,
-        Err(r) => Some(InnerCall::Refused(r)),
-    }
 }
 
 /// Non-inlined preflight for `body_would_answer` on `checkin.answer`: keeps `SettingProposalRecord`
@@ -1112,6 +1024,7 @@ mod tests {
         at, done, encode, held_of, refused,
         rooted::{Device, Vault, enrol_args, open_args},
     };
+    use crate::commit;
     use crate::core_body::part_a::setting::{
         CLEAR, Change, MOVE_MARK, MarkMove, READ, RowSlot, RowSlotValue, SET, Slot, ValueInForce,
     };
