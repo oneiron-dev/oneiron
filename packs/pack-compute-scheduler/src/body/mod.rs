@@ -4,9 +4,14 @@
 //! An entry whose body is not written yet refuses with `compute.not_built`. While `compute.enabled` is off the loops
 //! find nothing to do, and say nothing.
 
+mod book;
 mod catalog;
+mod offers;
+mod orders;
+mod place;
 mod settings;
 
+pub use orders::{lease_id, order_id};
 pub use settings::Settings;
 
 use crate::forms::seen::Written;
@@ -91,6 +96,10 @@ impl CompiledBody for ComputeBody {
             n if n == &verbs::POLICY_REVOKE => entry.revoke_policy(),
             n if n == &verbs::DRAW_RULE_PUT => entry.put_draw_rule(),
             n if n == &verbs::PROVIDER_DRAIN => entry.drain_provider(),
+            n if n == &verbs::ORDER_SUBMIT => entry.submit_order(),
+            n if n == &verbs::ORDER_CANCEL => entry.cancel_order(),
+            n if n == &verbs::ORDER_STATUS => entry.order_status(),
+            n if n == &verbs::LOOP_PLACE => entry.place_pass(),
             _ => Err(refuse(
                 words::NOT_BUILT,
                 format!("{name} is declared and its body is not written yet"),

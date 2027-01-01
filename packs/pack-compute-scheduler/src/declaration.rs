@@ -128,6 +128,11 @@ fn renting(verb: VerbDecl, operations: &[Name]) -> VerbDecl {
     operations.iter().fold(verb, call)
 }
 
+/// The verb, allowed to ask the Gate how the money of one effect stands.
+fn money_seen(verb: VerbDecl) -> VerbDecl {
+    verb.calling(gate_facts::PORT, gate_facts::EFFECT_MONEY)
+}
+
 fn by(verb: Name) -> Undo {
     Undo::ByVerb { verb }
 }
@@ -195,7 +200,7 @@ fn orders() -> Vec<VerbDecl> {
 /// on that line before the body runs, and the body reads it back from the Gate before it asks the provider.
 fn paid() -> Vec<VerbDecl> {
     let paid = |verb: VerbDecl, unit: Name| {
-        let mut verb = renting(verb, &[op::UP]).calling(gate_facts::PORT, gate_facts::EFFECT_MONEY);
+        let mut verb = money_seen(renting(verb, &[op::UP]));
         verb.losses = vec![Loss::MoneyLeaving];
         verb.money = Some(MoneyOut {
             quote: Quote::Input { unit },
@@ -304,9 +309,12 @@ fn jobs() -> Vec<VerbDecl> {
         &[effect::ROWS, effect::RELEASE],
     );
     vec![
-        renting(pass(verb::LOOP_PLACE, form::NOTHING), &[op::QUOTE]),
+        money_seen(renting(pass(verb::LOOP_PLACE, form::NOTHING), &[op::QUOTE])),
         pass(verb::LOOP_METER, form::NOTHING),
-        renting(pass(verb::LOOP_SWEEP, form::NOTHING), &[op::LOOK_UP]),
+        money_seen(renting(
+            pass(verb::LOOP_SWEEP, form::NOTHING),
+            &[op::LOOK_UP],
+        )),
         // One account a firing: what one provider fails at stops no other account.
         renting(pass(verb::METER_ACCOUNT, form::ARMED), &[op::METER]),
         deleting(expire),

@@ -156,6 +156,13 @@ impl Standing {
         chain::headroom(&self.chain, self.debits)
     }
 
+    /// The tranche a new draw reaches first: the first one that what is owed does not use up.
+    pub fn marginal(&self) -> Option<usize> {
+        let has: Vec<u64> = self.chain.iter().map(|t| t.has).collect();
+        let (owed, _) = chain::drain(&has, u128::from(self.debits));
+        has.iter().zip(&owed).position(|(has, owed)| has > owed)
+    }
+
     /// What a new draw could take.
     pub fn free(&self) -> u64 {
         u64::try_from((self.headroom() - i128::from(self.stop_new)).max(0)).unwrap_or(u64::MAX)
@@ -214,7 +221,7 @@ impl Purse<'_> {
             .all(|(bucket, _)| bucket.meter == MeterSource::Attested)
     }
 
-    fn is_cash(&self) -> bool {
+    pub fn is_cash(&self) -> bool {
         let cash = |(b, _): &(&CreditBucketRow, &FundingPolicyRow)| {
             matches!(b.tier, FundingTier::OnDemandCash { .. })
         };
@@ -246,9 +253,11 @@ impl Purse<'_> {
         policy: &FundingPolicyRow,
         now: Moment,
     ) -> Result<Tranche, Blocked> {
+        let open = bucket.opens_at <= now && now < bucket.closes_at;
         let mut has = bucket.granted;
         let mut ends_at = bucket.closes_at;
-        if bucket.meter != MeterSource::Attested {
+        // A reading says nothing of a tranche that is over, or not open yet: it has nothing.
+        if open && bucket.meter != MeterSource::Attested {
             let unit = bucket.pay.as_ref().map(|pay| &pay.unit);
             let of_unit = self
                 .reading
@@ -270,7 +279,7 @@ impl Purse<'_> {
                 .ok_or_else(|| blocked(words::PARTIAL_READING))?;
             ends_at = ends_at.min(fund.ends_at.unwrap_or(ends_at));
         }
-        if now < bucket.opens_at || now >= ends_at {
+        if !open || now >= ends_at {
             has = 0;
         }
         Ok(Tranche {

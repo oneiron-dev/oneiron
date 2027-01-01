@@ -11,6 +11,8 @@ mod declaration_pin;
 mod chain;
 mod fold;
 mod made_up;
+mod offer;
+mod permit;
 mod rank;
 mod spec;
 
@@ -18,7 +20,7 @@ mod spec;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.2.0 c2b82c3f66a7ecf89c21cc8f437e200f32e1b4d742e9e35174a26c3b01ea7986",
+        "0.2.0 067e3ae1e891fa95d3a42205bc9783ad1a0f22865bd89480784d449625f75c95",
     );
 }
 

@@ -231,3 +231,27 @@ pub fn offer(maximum: u64) -> ComputeOffer {
 pub fn ids(prefix: &str, n: u8) -> Id {
     id(&format!("{prefix}-{n}"))
 }
+
+pub fn account() -> AccountRow {
+    AccountRow {
+        provider: provider::STANDIN,
+        provider_pin: id("pin"),
+        account: id("acct-promo"),
+        workspace: id("ws-a"),
+        project: id("example-project-1"),
+        label: "ws-a".into(),
+        billing_domain: id("billing"),
+        storage_domain: id("storage"),
+        quota_domain: id("quota"),
+        provider_binding_commit: id("binding"),
+        trust: FillerTrust::Linked,
+        data_classes: vec![data::PUBLIC],
+        egress: vec![NetworkEgress::None],
+        regions: Vec::new(),
+        max_open: 4,
+        exclusive: true,
+        termination_optin: Vec::new(),
+        enabled_for_create: true,
+        epoch: 1,
+    }
+}

@@ -5,7 +5,7 @@
 //! and a provider's pack fills. The money is the core's: a bucket here names a line, and no row here holds a balance.
 //!
 //! Where to look: [`declaration`] is everything the core carries the pack by; [`forms`] the forms of its verbs;
-//! [`spec`], [`ledger`], [`rank`], [`plan`], [`permit`] and [`leak`] the pure rules; [`body`] the entries.
+//! [`spec`], [`ledger`], [`offer`], [`rank`], [`plan`], [`permit`] and [`leak`] the pure rules; [`body`] the entries.
 //! The names are the crate `forms-compute`'s ([`names`]).
 
 pub mod body;
@@ -13,6 +13,7 @@ pub mod declaration;
 pub mod forms;
 pub mod leak;
 pub mod ledger;
+pub mod offer;
 pub mod permit;
 pub mod plan;
 pub mod rank;

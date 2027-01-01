@@ -10,13 +10,15 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_secret::broker::{Binding, Placement};
+use pack_compute_scheduler::body::order_id;
 use pack_compute_scheduler::forms::seen::*;
 use pack_compute_scheduler::forms::stored::{self, ANY_SKU, Kept};
 use pack_compute_scheduler::forms::{
-    BillUnit, BillUnitClass, FillerTrust, FundingTier, MeterSource, NetworkEgress, OwnerAttests,
-    PayerBinding, Revision, SettleBasis, V1, encode, kit::idem,
+    Arch, BillUnit, BillUnitClass, ComputeSpec, FillerTrust, FundingTier, IsolationTier, Limits,
+    MeterSource, NetworkEgress, OrderClass, Os, OwnerAttests, PayerBinding, Preemptible, Request,
+    Revision, SettleBasis, SpecExt, V1, WorkloadKind, encode, kit::idem,
 };
-use pack_compute_scheduler::names::{data, key, unit, verb};
+use pack_compute_scheduler::names::{data, key, unit, verb, words};
 use pack_provider_standin::forms::{AccountSeen, ConnectArgs};
 use pack_provider_standin::{verbs as far_verbs, wire};
 use proofs_host::models::id;
@@ -318,13 +320,23 @@ impl Bench {
 
     /// Both accounts enrolled, each with its bucket, and the Owner's own rule to draw on both.
     pub fn enrolled() -> Bench {
+        Bench::enrolled_as(|_| {})
+    }
+
+    /// The same, with balances on the Owner's word: no meter is read for them.
+    pub fn attested() -> Bench {
+        Bench::enrolled_as(|bucket| bucket.meter = MeterSource::Attested)
+    }
+
+    pub fn enrolled_as(change: impl Fn(&mut BucketEnrollArgs)) -> Bench {
         let mut b = Bench::bare();
         let put = b.policy_args();
         b.owner(verb::POLICY_PUT, &put);
         for n in 0..b.accounts.len() {
             let args = b.account_args(n);
             b.owner(verb::ACCOUNT_BIND, &args);
-            let args = b.bucket_args(n);
+            let mut args = b.bucket_args(n);
+            change(&mut args);
             b.owner(verb::BUCKET_ENROLL, &args);
         }
         let owner = b.v.owner_person().0;
@@ -332,6 +344,61 @@ impl Bench {
         b.owner(verb::DRAW_RULE_PUT, &args);
         b.let_the_provider_in();
         b
+    }
+
+    // ---- Orders ----
+
+    pub fn order_args(&mut self, name: &str) -> OrderSubmitArgs {
+        OrderSubmitArgs {
+            v: V1,
+            order_key: name.into(),
+            workload_pin: id("workload"),
+            spec: ComputeSpec {
+                resources: Request {
+                    threads: 2,
+                    memory_mib: 2_048,
+                    disk_mib: 4_096,
+                    ..Request::default()
+                },
+                ext: SpecExt {
+                    isolation_tier: IsolationTier::MicroVm,
+                    preemptible: Preemptible::Forbidden,
+                    cold_start_ms_max: None,
+                    network_egress: NetworkEgress::None,
+                    workload_kind: WorkloadKind::BatchJob,
+                    arch: Arch::X86_64,
+                    os: Os::Linux,
+                    image: String::new(),
+                    volume_mounts: Vec::new(),
+                    scratch_mib: 1_024,
+                    data_class: data::PUBLIC,
+                    run_ms: 600_000,
+                    keep_ms: 0,
+                    ready_by: None,
+                    deadline: Moment(self.v.now() + 10 * HOUR),
+                },
+            },
+            limits: Limits::default(),
+            class: OrderClass::Normal,
+            draw_rule: id("rule"),
+            purpose: "a made-up job".into(),
+            output_to: None,
+        }
+    }
+
+    /// The id of an order the Owner placed under this key.
+    pub fn order_of(&mut self, name: &str) -> Id {
+        order_id(&home(), &self.v.owner_person().0, name.as_bytes())
+    }
+
+    /// One pass of each loop that is due, and whatever it starts. Only what is not built yet may be refused.
+    pub fn pass(&mut self) {
+        self.v.machine.later(15_000);
+        self.together();
+        let refused = self.v.ticks_and_refusals(2).1;
+        let fault = refused.iter().find(|no| no.word != words::NOT_BUILT);
+        assert_eq!(fault, None);
+        self.together();
     }
 }
 

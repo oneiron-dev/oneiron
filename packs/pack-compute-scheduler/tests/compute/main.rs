@@ -2,5 +2,7 @@
 
 mod bench;
 mod far;
+mod pay;
 
 mod catalog;
+mod orders;
