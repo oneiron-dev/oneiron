@@ -6,15 +6,21 @@
 
 mod book;
 mod catalog;
+mod end;
+mod exec;
 mod lease;
+mod leased;
+mod meter;
 mod offers;
 mod orders;
 mod place;
 mod settings;
+mod sweep;
 mod told;
 
+pub use exec::exec_id;
 pub use orders::{lease_id, order_id};
-pub use settings::Settings;
+pub use settings::{METER_EVERY_MS, Settings};
 
 use crate::forms::seen::Written;
 use crate::forms::stored::Kept;
@@ -56,6 +62,8 @@ pub(crate) struct Entry<'a> {
     pub view: &'a dyn View,
     pub core: &'a dyn CoreCalls,
     pub input: InputRead,
+    /// The bytes as they came: the firing of an armed job names its row in them.
+    pub raw: &'a [u8],
 }
 
 impl CompiledBody for ComputeBody {
@@ -86,12 +94,14 @@ impl CompiledBody for ComputeBody {
             Some(_) => Some(told_by_a_provider(cx, core)?),
             None => None,
         };
-        let input = read_input(verb, &cx.place, input)?;
+        let raw = input;
+        let input = read_input(verb, &cx.place, raw)?;
         let entry = Entry {
             cx,
             view,
             core,
             input,
+            raw,
         };
         match name {
             n if n == &verbs::ACCOUNT_BIND => entry.bind_account(),
@@ -109,6 +119,17 @@ impl CompiledBody for ComputeBody {
             n if n == &verbs::LEASE_RENT_SECONDS => entry.rent_credit(SECOND),
             n if n == &verbs::RENT_TOLD => entry.rent_told(told_by),
             n if n == &verbs::EXEC_TOLD => entry.exec_told(told_by),
+            n if n == &verbs::LEASE_EXPIRE => entry.expire(),
+            n if n == &verbs::LEASE_DONE => entry.lease_done(true),
+            n if n == &verbs::LEASE_UNDO_DONE => entry.lease_done(false),
+            n if n == &verbs::LEASE_RELEASE => entry.release_lease(),
+            n if n == &verbs::LEASE_EXEC => entry.run_command(),
+            n if n == &verbs::EXEC_READ => entry.read_command(),
+            n if n == &verbs::VOLUME_DESTROY => entry.destroy_volume(),
+            n if n == &verbs::UNKNOWN_LET_GO => entry.let_go(),
+            n if n == &verbs::LOOP_METER => entry.meter_pass(),
+            n if n == &verbs::METER_ACCOUNT => entry.meter_account(),
+            n if n == &verbs::LOOP_SWEEP => entry.sweep_pass(),
             _ => Err(refuse(
                 words::NOT_BUILT,
                 format!("{name} is declared and its body is not written yet"),

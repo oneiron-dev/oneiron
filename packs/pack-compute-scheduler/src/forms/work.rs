@@ -112,13 +112,15 @@ pub struct LeaseStateRow {
     pub ending: Option<Name>,
 }
 
-/// One command of a lease (`compute.exec`, under its lease). Its output is the provider's to keep.
+/// One command of a lease (`compute.exec`, under its lease), by the id its provider knows it by ([`crate::body::exec_id`]). Its output is the provider's to keep.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecRow {
     pub lease: Id,
     pub exec_id: Id,
     pub asked_by: Id,
     pub asked_at: Moment,
+    /// Until when it may run: as long as its end is not told, the box is in use.
+    pub until: Moment,
     pub state: ExecState,
     pub exit: Option<i32>,
     pub took_ms: Option<u64>,
@@ -154,7 +156,20 @@ pub struct BoxUsageRow {
     /// When the provider proved it gone.
     pub gone_at: Option<Moment>,
     pub billed_ms: Option<u64>,
+    /// What the provider asks for it, as far as it said so.
+    pub invoice: Option<Invoice>,
     pub closed: Option<Closed>,
+}
+
+/// What a create comes to by the provider's own word: the sum of what it posted under the lease's label, or its
+/// tariff over the time it billed. The issuer charges the hold with the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invoice {
+    pub amount: u64,
+    /// Nothing more is posted for it: the box is gone, and every charge up to its end is final.
+    pub last: bool,
+    pub as_of: Moment,
+    pub evidence: Id,
 }
 
 /// How the issuer closed the hold of a create.

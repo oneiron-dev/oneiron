@@ -1,5 +1,6 @@
 //! The declaration of the compute pack: everything the core carries it by. Data only.
 
+use crate::body::METER_EVERY_MS;
 use crate::names::{RENT, effect, form, key, kind, op, unit, verb, words};
 use crate::{PACK, VERSION, gpu, purposes};
 use core_pack_api::base::register::Name;
@@ -403,7 +404,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         nobody(key::RENT_FILLED_BY_TRUSTED),
         at_most(key::BURN_WINDOW_MS, 0).risky(),
         every(key::LOOP_PLACE_EVERY, 15_000, verb::LOOP_PLACE),
-        every(key::LOOP_METER_EVERY, 300_000, verb::LOOP_METER),
+        every(key::LOOP_METER_EVERY, METER_EVERY_MS, verb::LOOP_METER),
         every(key::LOOP_SWEEP_EVERY, 60_000, verb::LOOP_SWEEP),
         at_most(key::PLAN_CANDIDATES_MAX, CANDIDATES),
         at_most(key::EXEC_OUT_MAX_BYTES, EXEC_OUT_BYTES),

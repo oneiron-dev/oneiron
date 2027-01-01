@@ -288,6 +288,9 @@ impl Entry<'_> {
             ));
         }
         spec::well_formed(work.spec)?;
+        if !work.spec.ext.volume_mounts.is_empty() {
+            book.stores(account, work.spec, work.permit)?;
+        }
         match purse.status(now) {
             (DomainStatus::Open, _) => Ok(()),
             (_, why) => Err(why.unwrap_or_else(|| blocked(words::STOP_NEW))),

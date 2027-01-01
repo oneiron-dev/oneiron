@@ -7,6 +7,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 
+/// The usual time between two readings of a meter.
+pub const METER_EVERY_MS: u64 = 300_000;
+
 pub struct Settings<'a>(pub &'a ActContext);
 
 impl Settings<'_> {
@@ -61,6 +64,18 @@ impl Settings<'_> {
 
     pub fn burn_window_ms(&self) -> u64 {
         self.number(&key::BURN_WINDOW_MS)
+    }
+
+    /// How often each meter is read. A cadence that is no interval reads as the longest the pack declares by itself.
+    pub fn meter_every_ms(&self) -> u64 {
+        let set = self.0.settings.get(&key::LOOP_METER_EVERY);
+        // A cadence is a number of milliseconds, or a map that holds it.
+        let every = set.and_then(|set| match set.as_map() {
+            Some(map) => map.get("every_ms").and_then(Value::as_int),
+            None => set.as_int(),
+        });
+        let every = every.and_then(|ms| u64::try_from(ms).ok());
+        every.filter(|ms| *ms > 0).unwrap_or(METER_EVERY_MS)
     }
 
     pub fn candidates_max(&self) -> usize {

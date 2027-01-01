@@ -13,7 +13,7 @@ use crate::forms::{
     DrawRuleRow, FundingPolicyRow, FundingTier, MeterSource, Revision, UnknownRow, VolumePhase,
     VolumeUsageRow, kit::whole,
 };
-use crate::names::{unit, words};
+use crate::names::{unit, verb, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -105,7 +105,9 @@ impl Entry<'_> {
         for domain in domains {
             batch = batch.and(self.open_domain(domain)?);
         }
-        Ok(written(row.account, words::RECORDED, batch))
+        // Its meter is read from now on, by a firing that arms the next one.
+        let said = written(row.account, words::RECORDED, batch);
+        Ok(said.arming(verb::METER_ACCOUNT, row.row_key(), self.cx.at))
     }
 
     /// A shared balance, quota or cap that stood closed opens again with the account the Owner binds: nothing else

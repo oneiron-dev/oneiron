@@ -4,7 +4,7 @@
 use super::book::Book;
 use super::offers::Work;
 use super::{Cut, Entry, Settings, answer, not_found, refuse, written};
-use crate::forms::kit::whole;
+use crate::forms::kit::{idem, whole};
 use crate::forms::seen::{
     FundingView, OrderCancelArgs, OrderStatusArgs, OrderStatusSeen, OrderSubmitArgs, Plan,
 };
@@ -238,10 +238,10 @@ impl Entry<'_> {
             }
         }
         // What may stand for it is ended by the lease's own end, now.
-        let lease = permit
+        let made = permit
             .effect
-            .map(|effect| stored::lease(&lease_id(&effect)));
-        let ends = lease.filter(|_| permit::may_stand(permit.phase));
+            .map(|effect| stored::box_usage(&idem::create_key(&effect)));
+        let ends = made.filter(|_| permit::may_stand(permit.phase));
         let end = |about| ArmMove::Arm {
             job: verb::LEASE_EXPIRE,
             about,
@@ -253,7 +253,7 @@ impl Entry<'_> {
 
 /// The lease of an effect.
 pub fn lease_id(effect: &Id) -> Id {
-    let create = crate::forms::kit::idem::create_key(effect);
+    let create = idem::create_key(effect);
     Id::of(purposes::LEASE, &[&create.to_stored()])
 }
 

@@ -7,4 +7,6 @@ mod rent;
 mod spoof;
 
 mod catalog;
+mod ends;
+mod meters;
 mod orders;

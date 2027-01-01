@@ -5,7 +5,7 @@
 //! and a provider's pack fills. The money is the core's: a bucket here names a line, and no row here holds a balance.
 //!
 //! Where to look: [`declaration`] is everything the core carries the pack by; [`forms`] the forms of its verbs;
-//! [`spec`], [`ledger`], [`offer`], [`rank`], [`plan`], [`permit`] and [`leak`] the pure rules; [`body`] the entries.
+//! [`spec`], [`ledger`], [`offer`], [`rank`], [`plan`], [`permit`], [`meter`] and [`leak`] the pure rules; [`body`] the entries.
 //! The names are the crate `forms-compute`'s ([`names`]).
 
 pub mod body;
@@ -13,6 +13,7 @@ pub mod declaration;
 pub mod forms;
 pub mod leak;
 pub mod ledger;
+pub mod meter;
 pub mod offer;
 pub mod permit;
 pub mod plan;
@@ -72,5 +73,9 @@ pub mod purposes {
     pub const LEASE: Purpose = Purpose::new("compute.lease.v1");
     /// What the labels at the providers are made from: the world the accounts stand in.
     pub const SCOPE: Purpose = Purpose::new("compute.scope.v1");
-    pub const ALL: [Purpose; 3] = [ORDER, LEASE, SCOPE];
+    /// The end of one thing at a provider: asked again, it is the same end.
+    pub const END: Purpose = Purpose::new("compute.end.v1");
+    /// A command: its lease and the caller's own id of it.
+    pub const EXEC: Purpose = Purpose::new("compute.exec.v1");
+    pub const ALL: [Purpose; 5] = [ORDER, LEASE, SCOPE, END, EXEC];
 }

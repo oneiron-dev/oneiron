@@ -27,8 +27,6 @@ pub enum Fault {
     Status(u16),
     /// Takes the request, and its reply is lost.
     ReplyLost,
-    /// Closes the connection with no answer, and takes nothing.
-    Dropped,
     Refuses,
     /// A listing or a meter that is not whole, and says so.
     Partial,
@@ -87,7 +85,6 @@ pub struct Book {
 pub struct Far {
     pub now: u64,
     pub books: BTreeMap<String, Book>,
-    pub taken: BTreeMap<(String, On), usize>,
     pub faults: VecDeque<(On, Fault)>,
     replies: BTreeMap<String, String>,
     made: usize,
@@ -199,13 +196,6 @@ impl Far {
         self.faults.push_back((on, fault));
     }
 
-    pub fn took(&self, login: &str, on: On) -> usize {
-        self.taken
-            .get(&(login.to_owned(), on))
-            .copied()
-            .unwrap_or(0)
-    }
-
     fn change(&mut self, login: &str, on: On, seen: &Seen) -> Option<String> {
         let body = String::from_utf8_lossy(&seen.body).into_owned();
         let key = match on {
@@ -259,7 +249,6 @@ impl Far {
                 r#"{"deleted":true}"#.to_owned()
             }
         };
-        *self.taken.entry((login.to_owned(), on)).or_default() += 1;
         self.replies.insert(key, reply.clone());
         Some(reply)
     }
@@ -341,7 +330,6 @@ impl Far {
             .map(|(_, fault)| fault);
         match fault {
             Some(Fault::Status(status)) => return Answer::new(status, "{}"),
-            Some(Fault::Dropped) => return Answer::as_written(vec![]),
             Some(Fault::Refuses) => return Answer::new(200, r#"{"refused":true}"#),
             _ => {}
         }

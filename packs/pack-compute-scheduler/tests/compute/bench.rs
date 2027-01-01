@@ -18,7 +18,7 @@ use pack_compute_scheduler::forms::{
     MeterSource, NetworkEgress, OrderClass, Os, OwnerAttests, PayerBinding, PermitRow, Preemptible,
     Request, Revision, SettleBasis, SpecExt, V1, WorkloadKind, encode, kit::idem,
 };
-use pack_compute_scheduler::names::{data, key, unit, verb, words};
+use pack_compute_scheduler::names::{data, key, unit, verb};
 use pack_provider_standin::forms::{AccountSeen, ConnectArgs};
 use pack_provider_standin::{verbs as far_verbs, wire};
 use proofs_host::models::id;
@@ -58,12 +58,12 @@ pub struct Account {
     pub line: LineId,
 }
 
+#[track_caller]
 pub fn word_of(answer: CallAnswer) -> Name {
     match answer {
         CallAnswer::Done { output, .. } => {
-            postcard::from_bytes::<Written>(&output)
-                .expect("what a write answers")
-                .word
+            let said = postcard::from_bytes::<Written>(&output);
+            said.expect("what a write answers").word
         }
         CallAnswer::Refused { refusal, .. } => refusal.word,
         other => panic!("the call waits: {other:?}"),
@@ -157,10 +157,12 @@ impl Bench {
         self.far.far().now = self.v.now();
     }
 
+    #[track_caller]
     pub fn owner(&mut self, verb: Name, args: &impl Serialize) -> Name {
         word_of(self.v.owner_answer(verb, args, home()))
     }
 
+    #[track_caller]
     pub fn by(&mut self, who: &KeyHandle, verb: Name, args: &impl Serialize) -> Name {
         word_of(self.v.call_as(who, verb, args, home()))
     }
@@ -402,13 +404,17 @@ impl Bench {
         order_id(&home(), &self.v.owner_person().0, name.as_bytes())
     }
 
-    /// One pass of each loop that is due, and whatever it starts. Only what is not built yet may be refused.
+    /// One pass of each loop that is due, and whatever it starts. Nothing of it is refused.
     pub fn pass(&mut self) {
-        self.v.machine.later(15_000);
+        self.later(15_000);
+    }
+
+    /// So much later, each loop runs once, and whatever it starts.
+    pub fn later(&mut self, ms: u64) {
+        self.v.machine.later(ms);
         self.together();
-        let refused = self.v.ticks_and_refusals(2).1;
-        let fault = refused.iter().find(|no| no.word != words::NOT_BUILT);
-        assert_eq!(fault, None);
+        let refused = self.v.ticks_and_refusals(3).1;
+        assert_eq!(refused, Vec::new());
         self.together();
     }
 }

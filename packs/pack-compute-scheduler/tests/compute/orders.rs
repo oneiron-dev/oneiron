@@ -284,7 +284,8 @@ fn an_order_whose_time_is_over_is_ended_and_frees_what_it_locked() {
 /// What the Owner takes back between the order and the pass lets nothing through.
 #[test]
 fn the_loop_holds_each_order_to_what_stands_now() {
-    let blocked = |change: &dyn Fn(&mut Bench), args: &dyn Fn(&mut OrderSubmitArgs)| {
+    type Change<T> = fn(&mut T);
+    let blocked = |change: Change<Bench>, args: Change<OrderSubmitArgs>| {
         let mut b = Bench::attested();
         let mut order = b.order_args("one");
         args(&mut order);
@@ -301,8 +302,9 @@ fn the_loop_holds_each_order_to_what_stands_now() {
         words.dedup();
         (words, b.far.asked(On::Quote))
     };
-    let as_is: &dyn Fn(&mut OrderSubmitArgs) = &|_| {};
-    let nothing: &dyn Fn(&mut Bench) = &|_| {};
+    let as_is: Change<OrderSubmitArgs> = |_| {};
+    let nothing: Change<Bench> = |_| {};
+    let mut cases: Vec<(Change<Bench>, Change<OrderSubmitArgs>, _)> = Vec::new();
     let revoke = |b: &mut Bench| {
         let owner = b.v.owner_person().0;
         let (row, _) = b
@@ -315,14 +317,11 @@ fn the_loop_holds_each_order_to_what_stands_now() {
         };
         b.owner(verb::DRAW_RULE_PUT, &off);
     };
-    assert_eq!(blocked(&revoke, as_is), (vec![words::NO_DRAW_RULE], 0));
+    cases.push((revoke, as_is, words::NO_DRAW_RULE));
     let nobody = |b: &mut Bench| {
         b.v.put_setting(key::PROVIDERS_ALLOWED, Value::List(Vec::new()))
     };
-    assert_eq!(
-        blocked(&nobody, as_is),
-        (vec![words::PROVIDER_NOT_ALLOWED], 0)
-    );
+    cases.push((nobody, as_is, words::PROVIDER_NOT_ALLOWED));
     let drain = |b: &mut Bench| {
         b.owner(
             verb::PROVIDER_DRAIN,
@@ -332,7 +331,7 @@ fn the_loop_holds_each_order_to_what_stands_now() {
             },
         );
     };
-    assert_eq!(blocked(&drain, as_is), (vec![words::ACCOUNT_OFF], 0));
+    cases.push((drain, as_is, words::ACCOUNT_OFF));
     let bound = |a: &mut OrderSubmitArgs| {
         a.limits = Limits {
             machines: vec![id("node-gpu-1")],
@@ -340,9 +339,12 @@ fn the_loop_holds_each_order_to_what_stands_now() {
         };
         a.class = OrderClass::Interactive;
     };
-    assert_eq!(blocked(nothing, &bound), (vec![words::UNSUPPORTED], 0));
+    cases.push((nothing, bound, words::UNSUPPORTED));
     let private = |a: &mut OrderSubmitArgs| {
         a.spec.ext.data_class = pack_compute_scheduler::names::data::PRIVATE
     };
-    assert_eq!(blocked(nothing, &private), (vec![words::DATA_CLASS], 0));
+    cases.push((nothing, private, words::DATA_CLASS));
+    side_by_side(cases, |(change, args, word)| {
+        assert_eq!(blocked(change, args), (vec![word], 0));
+    });
 }

@@ -296,6 +296,7 @@ fn what_is_owed_is_every_thing_once() {
         },
         gone_at: None,
         billed_ms: None,
+        invoice: None,
         closed,
     };
     let boxes = [

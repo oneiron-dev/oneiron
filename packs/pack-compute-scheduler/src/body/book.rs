@@ -2,13 +2,15 @@
 //! pass of the loop writes into it as it goes, so that the second order it places sees what the first one took.
 
 use super::{Cut, Entry};
+use crate::forms::rent::ResourceKind;
+use crate::forms::seen::Blocked;
 use crate::forms::stored::{self, Kept};
 use crate::forms::{
-    AccountRow, AttemptKey, AttemptPhase, BoxUsageRow, BucketSnapshotRow, CreditBucketRow,
-    DomainRow, FundingPolicyRow, PermitRow, RouteRow, UnknownRow,
+    AccountRow, AttemptKey, AttemptPhase, BoxUsageRow, BucketSnapshotRow, ComputeSpec,
+    CreditBucketRow, DomainRow, FundingPolicyRow, PermitRow, RouteRow, UnknownRow, VolumeUsageRow,
 };
 use crate::ledger::{self, Purse};
-use crate::permit;
+use crate::{leak, permit};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -31,6 +33,7 @@ pub(super) struct Book {
     readings: BTreeMap<Id, BucketSnapshotRow>,
     boxes: Vec<(Row, BoxUsageRow)>,
     unknown: Vec<UnknownRow>,
+    volumes: Vec<VolumeUsageRow>,
     domains: BTreeMap<Id, (Row, DomainRow)>,
     permits: Vec<(Row, PermitRow)>,
     changed_domains: BTreeSet<Id>,
@@ -62,6 +65,7 @@ impl Book {
             readings,
             boxes: entry.all(&[], cut),
             unknown: forms(entry.all(&[], cut)),
+            volumes: forms(entry.all(&[], cut)),
             domains: domains.map(|(row, one)| (one.domain, (row, one))).collect(),
             permits: entry.all(&[], cut),
             changed_domains: BTreeSet::new(),
@@ -83,11 +87,22 @@ impl Book {
 
     /// Every chain that is enrolled around the place, with the policy each tranche is held to.
     pub fn chains(&self, place: &Place, now: Moment) -> Vec<Chain<'_>> {
+        self.chains_where(|row| place.is_inside(&row.place), now)
+    }
+
+    /// Every chain that draws on the balance, wherever it is enrolled.
+    pub fn chains_on(&self, balance: &Id, now: Moment) -> Vec<Chain<'_>> {
+        let mut all = self.chains_where(|_| true, now);
+        all.retain(|chain| chain.account.billing_domain == *balance);
+        all
+    }
+
+    fn chains_where(&self, enrolled: impl Fn(&Row) -> bool, now: Moment) -> Vec<Chain<'_>> {
         let mut found: BTreeMap<(Name, Id, Id), Chain<'_>> = BTreeMap::new();
         let here = self
             .buckets
             .iter()
-            .filter(|(row, bucket)| place.is_inside(&row.place) && bucket.pay.is_some());
+            .filter(|(row, bucket)| enrolled(row) && bucket.pay.is_some());
         for (_, bucket) in here {
             let policy = self.policies.iter().map(|(_, policy)| policy);
             let policy = policy
@@ -189,6 +204,77 @@ impl Book {
             self.changed_permits.insert(new.key);
             *one = new;
         }
+    }
+
+    pub fn boxes(&self) -> impl Iterator<Item = &BoxUsageRow> {
+        self.boxes.iter().map(|(_, one)| one)
+    }
+
+    pub fn buckets(&self) -> impl Iterator<Item = &CreditBucketRow> {
+        self.buckets.iter().map(|(_, one)| one)
+    }
+
+    pub fn domains(&self) -> impl Iterator<Item = &DomainRow> {
+        self.domains.values().map(|(_, one)| one)
+    }
+
+    pub fn reading(&self, balance: &Id) -> Option<&BucketSnapshotRow> {
+        self.readings.get(balance)
+    }
+
+    /// A reading that is being written: what is worked out after it rests on it.
+    pub fn put_reading(&mut self, new: BucketSnapshotRow) {
+        self.readings.insert(new.billing_domain, new);
+    }
+
+    /// Whether the volumes of a piece of work may grow as far as it says, beside all that the storage of the account
+    /// holds and all that others under way may still write. What is under way counts in full until it is over.
+    pub fn stores(
+        &self,
+        account: &AccountRow,
+        spec: &ComputeSpec,
+        but: Option<&PermitRow>,
+    ) -> Result<(), Blocked> {
+        let domain = account.storage_domain;
+        let volumes = self
+            .volumes
+            .iter()
+            .filter(|one| one.storage_domain == domain);
+        let strange = self
+            .unknown
+            .iter()
+            .filter(|one| one.storage_domain == domain && one.resource.kind != ResourceKind::Box);
+        let peaks = volumes
+            .map(|one| one.peak_bytes)
+            .chain(strange.map(|one| one.bytes));
+        let others = self.permits.iter().map(|(_, one)| one).filter(|one| {
+            let asks = but.is_some_and(|but| but.key == one.key);
+            let under_way = one.phase == AttemptPhase::Issuing || permit::may_stand(one.phase);
+            let offer = one.plan.as_ref().filter(|_| !asks && under_way);
+            let drawn = offer.and_then(|offer| self.account(&offer.provider, &offer.account));
+            drawn.is_some_and(|drawn| drawn.storage_domain == domain)
+        });
+        let pending = others.map(|one| leak::growth(&one.work.spec));
+        let pending = pending.fold(0u64, u64::saturating_add);
+        leak::storage_fits(
+            peaks,
+            pending,
+            leak::growth(spec),
+            self.storage_cap(account),
+        )
+    }
+
+    /// The strictest cap on storage among the policies of the account.
+    pub fn storage_cap(&self, account: &AccountRow) -> u64 {
+        let of_it = self
+            .buckets()
+            .filter(|one| (&one.provider, &one.account) == (&account.provider, &account.account));
+        let caps = of_it.filter_map(|bucket| {
+            let policy = self.policies.iter().map(|(_, policy)| policy);
+            let mut policy = policy.filter(|policy| policy.row_key() == bucket.policy.row);
+            policy.next().map(|policy| policy.volume_cap_bytes)
+        });
+        caps.min().unwrap_or(0)
     }
 
     /// What one create may have made.

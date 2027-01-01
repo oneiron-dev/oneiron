@@ -149,6 +149,8 @@ pub struct MeterFailRow {
     pub provider: Name,
     pub account: Id,
     pub failed_since: Moment,
+    /// When it was last tried.
+    pub last_at: Moment,
     pub word: Name,
 }
 

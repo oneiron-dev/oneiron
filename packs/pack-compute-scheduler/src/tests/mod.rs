@@ -10,7 +10,9 @@ mod declaration_pin;
 
 mod chain;
 mod fold;
+mod leak;
 mod made_up;
+mod meter;
 mod offer;
 mod permit;
 mod rank;
@@ -20,7 +22,7 @@ mod spec;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.2.0 067e3ae1e891fa95d3a42205bc9783ad1a0f22865bd89480784d449625f75c95",
+        "0.2.0 57f997c0ebdeb37134e011ebbe089def1e1cd419c8c05e605936f546b3fc237d",
     );
 }
 
@@ -138,11 +140,11 @@ mod installed {
         assert_eq!(word(verb::PROVIDERS_LIST, Vec::new()), words::NOT_BUILT);
         assert_eq!(word(verb::LOOP_PLACE, Vec::new()), words::NOT_OWN_ACT);
 
-        // Off, its loops find nothing to do. Let in by the Owner, they say what they are.
+        // Its loops have nothing to do, off and let in by the Owner, and refuse nothing.
         v.tick_after(300_000);
         v.put_setting(key::ENABLED, Value::Bool(true));
         v.machine.later(300_000);
         let said = v.ticks_and_refusals(1).1;
-        assert!(!said.is_empty() && said.iter().all(|no| no.word == words::NOT_BUILT));
+        assert_eq!(said, Vec::new());
     }
 }

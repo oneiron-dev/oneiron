@@ -22,6 +22,7 @@ use crate::{leak, offer};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::gate_facts::{EffectMoney, LeaseSeen};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Row};
 use core_pack_api::{Amount, Answer, BoundEnvelope, LineRead, PortCall};
 
@@ -285,6 +286,10 @@ impl Entry<'_> {
                 permit_round: permit.round,
             },
         };
+        // The offer ends so much after the last moment it can be taken: taken sooner, it ends sooner. What was held pays
+        // for no more.
+        let span = offer.ends_at.0.saturating_sub(offer.latest_accept.0);
+        let stop_by = Moment(now.0.saturating_add(span)).min(offer.ends_at);
         let lease = LeaseRow {
             lease: lease_id(&effect),
             key: permit.key,
@@ -301,7 +306,7 @@ impl Entry<'_> {
             maximum: offer.maximum,
             purpose: permit.work.purpose.clone(),
             made_at: now,
-            stop_by: offer.ends_at,
+            stop_by,
         };
         let state = LeaseStateRow {
             lease: lease.lease,
@@ -329,10 +334,11 @@ impl Entry<'_> {
             resource: None,
             machine: None,
             made_at: now,
-            stop_by: offer.ends_at,
+            stop_by,
             policy: due.bucket.policy.clone(),
             gone_at: None,
             billed_ms: None,
+            invoice: None,
             closed: None,
         };
         batch = batch
@@ -340,11 +346,9 @@ impl Entry<'_> {
             .and(lease.over(place, None))
             .and(state.over(place, None))
             .and(made.over(place, None));
+        // The guard is about what may stand there, which no erase of the lease takes away.
+        let made_key = made.row_key();
         let ends = leak::ends_at(offer.ends_at, now, &due.policy);
-        Ok(written(lease.lease, words::ASKED, batch).arming(
-            verb::LEASE_EXPIRE,
-            lease.row_key(),
-            ends,
-        ))
+        Ok(written(lease.lease, words::ASKED, batch).arming(verb::LEASE_EXPIRE, made_key, ends))
     }
 }
