@@ -17,7 +17,7 @@ use crate::frame::{
     Settled, SettledSection, SettledView, SplitRender,
 };
 use crate::layout::{self, FoldSummary, Layout, SectionFold};
-use crate::{keys, kinds, port, reads};
+use crate::{keys, kinds, outside, port, reads};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::schedule::ArgSource;
@@ -38,6 +38,8 @@ pub const ROWS_DEFAULT: usize = 16;
 /// The most bytes of one text cell in a row: the row ceiling less a kibibyte for the row's other tokens. A longer
 /// text shows as a preview (the old task label's rule, `crates/oneiron/src/context_board/frame.rs`).
 pub const TEXT_CELL_MAX_BYTES: usize = frame::MAX_ROW_BYTES - 1024;
+/// The most bytes of the `you:` line.
+const YOU_MAX_BYTES: usize = 480;
 /// The most times the budget is revised for the line that names its cut.
 const CUT_LINE_ROUNDS: usize = 4;
 
@@ -623,6 +625,30 @@ fn draft(call: &Call<'_>, block: &PlannedBlock, asked: &Asked<'_>, cut: &mut Cut
     }
 }
 
+/// Who the frame is for: the principal, and the forks it runs now as the dispatcher tells that reader. Where it is told
+/// of none (no dispatcher, no power to ask it, no fork), the run the act is made in; outside a run and with no fork
+/// there is no such line.
+fn render_you_line(call: &Call<'_>) -> Option<String> {
+    let principal = call.cx.for_whom.id;
+    // `ForksListArgs` and `ForksListed` of `agent-dispatch`, by their fields in order: this pack names no form of it.
+    let unfiltered = (None::<()>, None::<()>, None::<u32>);
+    let brief = (principal, false, unfiltered, true, None::<(Id, u64)>);
+    let read = sources::asked(call, &outside::DISPATCH_FORKS_LIST, sources::encoded(&brief));
+    let forks = read.ok().and_then(|read| {
+        let listed = postcard::from_bytes::<(Vec<()>, u32, Option<String>)>(&read.output);
+        listed.ok()?.2
+    });
+    let run = || call.core.agent_run().map(|run| run.id).or_else(|| call.child_run());
+    let mut line = match forks {
+        Some(forks) => format!("you: {} · forks: {forks}", principal.short()),
+        None => format!("you: {} (run={})", principal.short(), run()?.short()),
+    };
+    // It is one line whatever its filler says: a line more would stand in the frame as the board's own word.
+    line.retain(|c| !c.is_control());
+    line.truncate(line.floor_char_boundary(YOU_MAX_BYTES));
+    Some(line)
+}
+
 /// One part of a frame, ready to draw once the pinned floor fits or cannot shrink further.
 struct PlannedText {
     plan: frame::FramePlan,
@@ -633,6 +659,7 @@ struct PlannedText {
 impl PlannedText {
     fn new(
         header: &Header,
+        you: Option<&str>,
         sections: &[Section],
         drafted: &[Drafted],
         shares_scaled: bool,
@@ -643,7 +670,7 @@ impl PlannedText {
         let input = FrameInput {
             header,
             sections,
-            you: None,
+            you,
             changes: &[],
         };
         let plan = frame::FramePlan::new(&input, Some(&parts), request, rules);
@@ -695,6 +722,7 @@ impl Texts {
 /// the floor is still over the cap, shorten the longest words, never remove a pin's line.
 fn drawn_to_fit(
     header: &Header,
+    you: Option<&str>,
     drafted: &mut [Drafted],
     sections: &mut [Section],
     shares_scaled: bool,
@@ -713,6 +741,7 @@ fn drawn_to_fit(
         let head = (ahead > 0).then(|| {
             PlannedText::new(
                 header,
+                None, // The prefix stays the same while forks come and go.
                 &sections[..ahead],
                 &drafted[..ahead],
                 false,
@@ -733,6 +762,7 @@ fn drawn_to_fit(
         };
         let tail = PlannedText::new(
             header,
+            you,
             &sections[ahead..],
             &drafted[ahead..],
             shares_scaled,
@@ -933,8 +963,9 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
 
     let mut laid = layout::apply_layout(&sections, &layout, cap, settings.attention_rows, &rules);
     let header = Header { epoch: 0, scope: call.cx.place.world.short() };
+    let you = render_you_line(call);
     let texts = drawn_to_fit(
-        &header, &mut drafted, &mut laid.sections, shares_scaled, request, &rules,
+        &header, you.as_deref(), &mut drafted, &mut laid.sections, shares_scaled, request, &rules,
     );
 
     cut.collapsed = texts

@@ -27,7 +27,8 @@ use pack_agent_definitions::forms::{
 };
 use pack_agent_definitions::verbs as agentdef;
 use pack_agent_dispatch::forms::{
-    SeatDescribed, SeatEnd, SeatEnded, SeatNoted, SeatRun, SpawnArgs, Spawned,
+    CareEffort, ForkSpec, ForksListArgs, ForksListed, HarnessWant, LaneClaimArgs, LaneClaimed, LaneId,
+    LaneKey, SeatDescribed, SeatEnd, SeatEnded, SeatNoted, SeatRun, SpawnArgs, Spawned, this_vault,
 };
 use pack_agent_dispatch::{forms::names as seat_form, ports as seat_port, verbs as dispatch};
 use pack_context_board::forms::{
@@ -457,4 +458,85 @@ fn a_childs_layout_has_a_key_of_that_reader_place_and_child_alone() {
     ] {
         assert_ne!(other, mine);
     }
+}
+
+/// What the `you:` line of a frame says after its name.
+fn you(frame: &Frame) -> Option<&str> {
+    let lines: Vec<_> = frame.state_text.lines().filter_map(|line| line.strip_prefix("you: ")).collect();
+    assert!(lines.len() <= 1, "{lines:?}");
+    lines.first().copied()
+}
+
+/// The board reads the dispatcher's brief answer by its fields: the two stay one form.
+#[test]
+fn the_board_asks_for_the_brief_list_in_the_dispatchers_own_form() {
+    let principal = Id::of(TEST, &[b"principal"]);
+    let args = ForksListArgs {
+        principal,
+        include_ended: false,
+        archetype: None,
+        anchor: None,
+        size: None,
+        brief: true,
+        driven_by: None,
+    };
+    let none = (None::<()>, None::<()>, None::<u32>);
+    let bytes = |value: &dyn Fn() -> Vec<u8>| value();
+    assert_eq!(
+        bytes(&|| postcard::to_allocvec(&args).unwrap()),
+        bytes(&|| postcard::to_allocvec(&(principal, false, none, true, None::<(Id, u64)>)).unwrap())
+    );
+    let listed = ForksListed { forks: Vec::new(), total: 3, line: Some("wood:1[active]".into()) };
+    let read: (Vec<()>, u32, Option<String>) = decode(&postcard::to_allocvec(&listed).unwrap());
+    assert_eq!(read, (Vec::new(), listed.total, listed.line));
+}
+
+#[test]
+fn a_frame_says_who_its_reader_is_and_which_forks_it_runs() {
+    let (mut world, _) = World::open();
+    let look = step("a look", Part::State, Some(SHELF));
+    let peeked = |world: &mut World| -> Frame { world.vault.owner(board::FRAME_PEEK, &look, home()) };
+    assert_eq!(you(&peeked(&mut world)), None, "a person in no run and with no fork");
+
+    // The child may not list the forks of its agent: its line names its run.
+    let args = world.spawn_args("you");
+    let child = world.spawn(args);
+    let frame: Frame = decode(&world.run(child, [peek()]).unwrap());
+    let said = you(&frame).expect("a run's frame");
+    assert!(said.ends_with(&format!("(run={})", child.short())), "{said}");
+
+    let me = world.vault.owner_person().0;
+    let want = HarnessWant {
+        model: Some("muse-ember-1.1".into()),
+        harness: None,
+        effort: Some(CareEffort::Max),
+    };
+    let id = |n: u8| Id::of(TEST, &[b"fork", &[n]]);
+    let claim = |world: &mut World, lane, spec: ForkSpec| {
+        let args = LaneClaimArgs {
+            lane: LaneKey { vault: this_vault(), principal: me, lane },
+            run_id: id(0),
+            home_term: 0,
+            fork_incarnation: 0,
+            ttl_ms: 60_000,
+            spec: Some(spec),
+        };
+        let claimed: LaneClaimed = world.vault.owner(dispatch::LANE_CLAIM, &args, home());
+        assert!(matches!(claimed, LaneClaimed::Claimed(_)));
+    };
+    let wood = ForkSpec::wood_clone(home(), id(1), None, HarnessWant::default());
+    let lane = LaneId::Fork(wood.key(this_vault(), me).0);
+    claim(&mut world, lane, wood);
+    let short = me.short();
+    let room = id(1).short();
+    let frame = peeked(&mut world);
+    assert_eq!(you(&frame), Some(&*format!("{short} · forks: wood:{room}[active]")));
+    for n in 2..8 {
+        claim(&mut world, LaneId::Child(id(n)), ForkSpec::shadow_clone(id(n), None, want.clone()));
+    }
+    let frame = peeked(&mut world);
+    let said = you(&frame).expect("its forks");
+    assert!(said.contains(&format!("shadow:{}[active:muse-ember-1.1/max]", id(7).short())), "{said}");
+    assert!(said.ends_with(" (+3 more)") && said.len() <= 480, "{said}");
+    assert!(frame.rendered_tokens <= frame.budget_tokens);
 }
