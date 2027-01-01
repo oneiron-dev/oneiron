@@ -238,6 +238,39 @@ mod tests {
         }
     }
 
+    fn invite(
+        state: InviteState,
+        version: CausalVersion,
+        changed_at_ms: u64,
+        lineage_projects: BTreeSet<[u8; 32]>,
+    ) -> ReplicatedInvite {
+        ReplicatedInvite {
+            link_hash: [8; 32],
+            place_hash: [3; 16],
+            state,
+            version,
+            changed_at_ms,
+            lineage_projects,
+        }
+    }
+
+    fn link(
+        state: LinkStateSeen,
+        version: CausalVersion,
+        changed_at_ms: u64,
+        lineage_persons: BTreeSet<[u8; 32]>,
+    ) -> ReplicatedLink {
+        ReplicatedLink {
+            here_person: [1; 32],
+            other_vault: [2; 32],
+            there_person: [3; 32],
+            state,
+            version,
+            changed_at_ms,
+            lineage_persons,
+        }
+    }
+
     #[test]
     fn sync_merge_tombstones_dominate_clock_skew_and_preserve_lineage() {
         let mut open = offer(version(1, 50, 9), 160000, 12, &[1, 2]);
@@ -252,82 +285,47 @@ mod tests {
         stale.lineage_projects = ids(&[8]);
 
         assert_eq!(merge_offer(&open, &open), open);
+        let expected =
+            |winner: &ReplicatedOffer, first_opened_lamport, lineage: &[u8]| ReplicatedOffer {
+                first_opened_lamport,
+                lineage_projects: ids(lineage),
+                ..winner.clone()
+            };
         let first = join(merge_offer, &open, &closed, &other);
+        assert_eq!(first, expected(&closed, 7, &[1, 2, 3, 4]));
+        assert_eq!(
+            merge_offer(&first, &other),
+            expected(&closed, 7, &[1, 2, 3, 4, 5])
+        );
+        assert_eq!(
+            join(merge_offer, &open, &other, &later),
+            expected(&open, 9, &[1, 2, 3, 5])
+        );
         let reopened = join(merge_offer, &first, &later, &stale);
-        for (actual, winner, oldest, lineage) in [
-            (&first, &closed, 7, ids(&[1, 2, 3, 4])),
-            (
-                &merge_offer(&first, &other),
-                &closed,
-                7,
-                ids(&[1, 2, 3, 4, 5]),
-            ),
-            (
-                &join(merge_offer, &open, &other, &later),
-                &open,
-                9,
-                ids(&[1, 2, 3, 5]),
-            ),
-            (&reopened, &later, 7, ids(&[1, 2, 3, 4, 6])),
-            (
-                &join(merge_offer, &reopened, &stale, &open),
-                &stale,
-                7,
-                ids(&[1, 2, 3, 4, 6, 7, 8]),
-            ),
-        ] {
-            assert_eq!(actual.state, winner.state);
-            assert_eq!(actual.version, winner.version);
-            assert_eq!(actual.first_opened_lamport, oldest);
-            assert_eq!(actual.lineage_projects, lineage);
-            if winner.state == OfferState::Open {
-                assert_eq!(actual.shows, winner.shows);
-            } else {
-                assert!(actual.shows.is_empty());
-            }
-        }
+        assert_eq!(reopened, expected(&later, 7, &[1, 2, 3, 4, 6]));
+        let withdrawn = join(merge_offer, &reopened, &stale, &open);
+        stale.shows.clear();
+        assert_eq!(withdrawn, expected(&stale, 7, &[1, 2, 3, 4, 6, 7, 8]));
 
-        let invite = |state, version, changed_at_ms, project| ReplicatedInvite {
-            link_hash: [8; 32],
-            place_hash: [3; 16],
-            state,
-            version,
-            changed_at_ms,
-            lineage_projects: ids(&[project]),
-        };
-        let open = invite(InviteState::Open, version(1, 30, 8), 260000, 1);
-        let revoked = invite(InviteState::Revoked, version(1, 3, 1), 200000, 2);
-        let later = invite(InviteState::Open, version(2, 1, 1), 10000, 3);
+        let open = invite(InviteState::Open, version(1, 30, 8), 260000, ids(&[1]));
+        let revoked = invite(InviteState::Revoked, version(1, 3, 1), 200000, ids(&[2]));
+        let later = invite(InviteState::Open, version(2, 1, 1), 10000, ids(&[3]));
         let both = join(merge_invite, &open, &revoked, &later);
         assert_eq!(
             both,
-            ReplicatedInvite {
-                lineage_projects: ids(&[1, 2]),
-                ..revoked
-            }
+            invite(InviteState::Revoked, revoked.version, 200000, ids(&[1, 2]))
         );
+        let renewed = join(merge_invite, &both, &later, &open);
         assert_eq!(
-            join(merge_invite, &both, &later, &open),
-            ReplicatedInvite {
-                lineage_projects: ids(&[1, 2, 3]),
-                ..later
-            }
+            renewed,
+            invite(InviteState::Open, later.version, 10000, ids(&[1, 2, 3]))
         );
 
-        let link = |state, version, changed_at_ms, person| ReplicatedLink {
-            here_person: [1; 32],
-            other_vault: [2; 32],
-            there_person: [3; 32],
-            state,
-            version,
-            changed_at_ms,
-            lineage_persons: ids(&[person]),
-        };
         use LinkStateSeen::{ConfirmedHere, Proposed, Removed};
-        let mut value = link(Proposed, version(1, 80, 9), 360000, 1);
-        let confirmed = link(ConfirmedHere, version(1, 40, 5), 330000, 2);
-        let removed = link(Removed, version(1, 10, 1), 300000, 3);
-        let next = link(Proposed, version(2, 1, 1), 1000, 4);
+        let mut value = link(Proposed, version(1, 80, 9), 360000, ids(&[1]));
+        let confirmed = link(ConfirmedHere, version(1, 40, 5), 330000, ids(&[2]));
+        let removed = link(Removed, version(1, 10, 1), 300000, ids(&[3]));
+        let next = link(Proposed, version(2, 1, 1), 1000, ids(&[4]));
         for (winner, third, lineage_persons) in [
             (&confirmed, &removed, ids(&[1, 2])),
             (&removed, &next, ids(&[1, 2, 3])),
@@ -375,69 +373,50 @@ mod tests {
             .step_by(2)
             .flat_map(|i| [b[i + 1].offer_id, b[i].offer_id])
             .collect();
-        let reconcile = |left: &[ReplicatedOffer], right: &[ReplicatedOffer]| {
-            let mut map: BTreeMap<_, _> = left
-                .iter()
-                .chain(right)
-                .chain([&closed])
-                .map(|o| (o.offer_id, o.clone()))
-                .collect();
-            assert_eq!(reconcile_open_offers_cap(&mut map), expected);
-            assert!(reconcile_open_offers_cap(&mut map).is_empty());
-            assert_eq!(map.len(), 81);
-            let open = map.values().filter(|o| o.state == OfferState::Open).count();
-            assert_eq!(open, OPEN_OFFERS_MAX);
-            assert_eq!(map[&closed.offer_id], closed);
-            for kept in a.iter().chain(&b[..24]) {
-                assert_eq!(&map[&kept.offer_id], kept);
-            }
-            for lost in &b[24..] {
-                let after = &map[&lost.offer_id];
-                assert_eq!(after.state, OfferState::Withdrawn);
-                assert!(after.shows.is_empty());
-                assert_eq!(after.lineage_projects, lost.lineage_projects);
-            }
-            map
-        };
-        assert_eq!(reconcile(&a, &b), reconcile(&b, &a));
+        let mut offers: BTreeMap<_, _> = a
+            .iter()
+            .chain(&b)
+            .chain([&closed])
+            .map(|o| (o.offer_id, o.clone()))
+            .collect();
+        assert_eq!(reconcile_open_offers_cap(&mut offers), expected);
+        assert!(reconcile_open_offers_cap(&mut offers).is_empty());
+        assert_eq!(offers.len(), 81);
+        let open = offers
+            .values()
+            .filter(|entry| entry.state == OfferState::Open)
+            .count();
+        assert_eq!(open, OPEN_OFFERS_MAX);
+        for kept in a.iter().chain(&b[..24]).chain([&closed]) {
+            assert_eq!(&offers[&kept.offer_id], kept);
+        }
+        for mut lost in b.into_iter().skip(24) {
+            lost.state = OfferState::Withdrawn;
+            lost.shows.clear();
+            assert_eq!(offers[&lost.offer_id], lost);
+        }
     }
 
     #[test]
     fn offer_and_invite_ranges_isolate_their_prefix() {
-        let check =
-            |prefix: &[u8], first: &[u8], last: &[u8], a: Vec<u8>, b: Vec<u8>, foreign: Vec<u8>| {
-                assert_eq!(prefix, [first, b"/"].concat());
-                assert_eq!(a, [prefix, last].concat());
-                assert!(b.starts_with(prefix) && !foreign.starts_with(prefix));
-                let index = BTreeMap::from([(a, 1), (b, 2), (foreign, 3)]);
-                let mut end = prefix.to_vec();
-                end.resize(49, 0xff);
-                let hits: Vec<_> = index
-                    .range(prefix.to_vec()..=end)
-                    .map(|(_, v)| *v)
-                    .collect();
-                assert_eq!(hits, [1, 2]);
-            };
-        let [p, q] = [[1; 16], [2; 16]];
-        let [x, y] = [[1; 32], [2; 32]];
-        let key = place_prefixed_offer_key;
-        check(
-            &place_offer_prefix(&p),
-            &p,
-            &x,
-            key(&p, &x),
-            key(&p, &y),
-            key(&q, &x),
-        );
-        let key = link_prefixed_invite_key;
-        check(
-            &link_invite_prefix(&x),
-            &x,
-            &p,
-            key(&x, &p),
-            key(&x, &q),
-            key(&y, &p),
-        );
+        for place in [[1; 16], [2; 16]] {
+            let offers = place_offer_prefix(&place);
+            assert_eq!(&offers[..16], &place);
+            assert_eq!(offers[16], b'/');
+            for link in [[1; 32], [2; 32]] {
+                let invites = link_invite_prefix(&link);
+                assert_eq!(&invites[..32], &link);
+                assert_eq!(invites[32], b'/');
+                assert_eq!(
+                    place_prefixed_offer_key(&place, &link),
+                    [offers.as_slice(), &link].concat()
+                );
+                assert_eq!(
+                    link_prefixed_invite_key(&link, &place),
+                    [invites.as_slice(), &place].concat()
+                );
+            }
+        }
     }
 
     fn arb_version() -> impl Strategy<Value = CausalVersion> {
@@ -450,7 +429,7 @@ mod tests {
 
     fn arb_offer() -> impl Strategy<Value = ReplicatedOffer> {
         (
-            any::<bool>(),
+            prop::sample::select(vec![OfferState::Open, OfferState::Withdrawn]),
             arb_set32(),
             arb_set32(),
             arb_version(),
@@ -458,12 +437,8 @@ mod tests {
             0u64..200000,
         )
             .prop_map(
-                |(open, shows, lineage_projects, v, first, at)| ReplicatedOffer {
-                    state: if open {
-                        OfferState::Open
-                    } else {
-                        OfferState::Withdrawn
-                    },
+                |(state, shows, lineage_projects, v, first, at)| ReplicatedOffer {
+                    state,
                     shows,
                     lineage_projects,
                     ..offer(v, at, first, &[])
@@ -472,20 +447,9 @@ mod tests {
     }
 
     fn arb_invite() -> impl Strategy<Value = ReplicatedInvite> {
-        (any::<bool>(), arb_set32(), arb_version(), 0u64..200000).prop_map(
-            |(open, lineage_projects, version, changed_at_ms)| ReplicatedInvite {
-                link_hash: [8; 32],
-                place_hash: [3; 16],
-                state: if open {
-                    InviteState::Open
-                } else {
-                    InviteState::Revoked
-                },
-                lineage_projects,
-                version,
-                changed_at_ms,
-            },
-        )
+        let state = prop::sample::select(vec![InviteState::Open, InviteState::Revoked]);
+        (state, arb_set32(), arb_version(), 0u64..200000)
+            .prop_map(|(state, projects, version, at)| invite(state, version, at, projects))
     }
 
     fn arb_link() -> impl Strategy<Value = ReplicatedLink> {
@@ -494,17 +458,8 @@ mod tests {
             LinkStateSeen::ConfirmedHere,
             LinkStateSeen::Removed,
         ]);
-        (state, arb_set32(), arb_version(), 0u64..200000).prop_map(
-            |(state, lineage_persons, version, changed_at_ms)| ReplicatedLink {
-                here_person: [1; 32],
-                other_vault: [2; 32],
-                there_person: [3; 32],
-                state,
-                lineage_persons,
-                version,
-                changed_at_ms,
-            },
-        )
+        (state, arb_set32(), arb_version(), 0u64..200000)
+            .prop_map(|(state, persons, version, at)| link(state, version, at, persons))
     }
 
     proptest! {

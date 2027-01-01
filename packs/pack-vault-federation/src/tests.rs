@@ -396,22 +396,6 @@ fn pact_terms_ceiling_index_handles_max_shares_fast_and_enforces_outbound_only_n
     assert!(check_narrow(&wide, &ceiling).is_err());
 }
 
-fn all_permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
-    if items.len() <= 1 {
-        return vec![items.to_vec()];
-    }
-    let mut out = Vec::new();
-    for i in 0..items.len() {
-        let mut rest = items.to_vec();
-        let head = rest.remove(i);
-        for mut tail in all_permutations(&rest) {
-            tail.insert(0, head.clone());
-            out.push(tail);
-        }
-    }
-    out
-}
-
 #[test]
 fn stale_marks_choose_the_same_reason_across_all_pact_and_place_orders() {
     let pact = |state, last_epoch, places| PactPlaces {
@@ -434,14 +418,21 @@ fn stale_marks_choose_the_same_reason_across_all_pact_and_place_orders() {
         };
         (p, StaleMark { reason, epoch: 3 })
     });
-    let orders = all_permutations(&pacts);
-    assert_eq!(orders.len(), 24);
-    for mut order in orders {
-        assert_eq!(marks_due(&order, &marked), expected);
-        for p in &mut order {
-            p.places.reverse();
+    // Choose the first three pacts in turn. The fourth is fixed by those choices.
+    for first in 0..4 {
+        for second in 1..4 {
+            for third in 2..4 {
+                let mut order = pacts.clone();
+                order.swap(0, first);
+                order.swap(1, second);
+                order.swap(2, third);
+                assert_eq!(marks_due(&order, &marked), expected);
+                for p in &mut order {
+                    p.places.reverse();
+                }
+                assert_eq!(marks_due(&order, &marked), expected);
+            }
         }
-        assert_eq!(marks_due(&order, &marked), expected);
     }
 
     let mark = StaleMark {
