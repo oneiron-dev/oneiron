@@ -17,9 +17,9 @@ use pack_budget_presets::{policy, verbs::LIMITS_CHANGE};
 use pack_gpu_jobs::fleet::{
     self,
     admission::Generation,
-    pool::{self, Account, Cash, Period, Reading},
+    pool::{self, Account, Cash, Ended, Ending, Period, Reading},
 };
-use proofs_host::{Vault, done};
+use proofs_host::{Build, Vault, done};
 pub use sample::stamp;
 use std::collections::BTreeMap;
 
@@ -33,6 +33,22 @@ pub const FIRST_BOOT: Generation = Generation {
     boot: 1,
 };
 const UNIT: Name = Name::new("unit");
+
+pub(super) fn vault(extend: impl FnOnce(Build) -> Build) -> Vault {
+    let budget = Build::default().with_pack(
+        pack_budget_presets::declaration(),
+        pack_budget_presets::BudgetBody::new(),
+    );
+    let build = extend(budget).with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body());
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    vault.machine.at(DAWN - 30 * MINUTE);
+    for pack in &packs {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+    vault
+}
 
 pub fn account(name: &str) -> Account {
     Account {
@@ -63,6 +79,15 @@ pub fn grant(name: &str, granted: u64, balance: u64) -> Reading {
         letting_go: vec![],
         ended: vec![],
     }
+}
+
+pub(super) fn ended(mut reading: Reading, key: &str, at: u64, why: Ending) -> Reading {
+    reading.ended.push(Ended {
+        key: key.into(),
+        at: Moment(at),
+        why,
+    });
+    reading
 }
 
 pub fn allow(v: &mut Vault, line: Id, accounts: &[&str]) {

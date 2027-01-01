@@ -1,5 +1,5 @@
 //! Ticket-bound GPU bookings with a real issuer and recording provider and workers.
-use crate::pool_fixture::{self, BIG, DAWN, FIRST_BOOT, MINUTE, SMALL, account};
+use crate::pool_fixture::{self, BIG, DAWN, FIRST_BOOT, MINUTE, SMALL, account, ended};
 use crate::team::Team as Company;
 use core_gate::meter::Stage as Metered;
 use core_grant::{GrantId, Reach};
@@ -19,14 +19,14 @@ use pack_gpu_jobs::fleet::card::{
     Outcome, Stage, Withdraw,
 };
 use pack_gpu_jobs::fleet::disk;
-use pack_gpu_jobs::fleet::pool::{self, Ended, Ending, Pool, PoolAsk, Reading};
+use pack_gpu_jobs::fleet::pool::{self, Ending, Pool, PoolAsk, Reading};
 use pack_gpu_jobs::fleet::window::{self, Authorisation, JobOptions, WindowFact};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::scope_bounds::MINIMUM_CONTRACT;
 use pack_gpu_jobs::{verbs, words};
 use pack_notes as notes;
 use pack_tasks::{self as tasks, forms as task};
-use proofs_host::{Build, LetIn, Vault, refused};
+use proofs_host::{LetIn, Vault, refused};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -119,25 +119,15 @@ impl Home {
         let folder = Folder::default();
         folder.has_room_for(1 << 20);
         let (asked, told, home) = (provider.clone(), workers.clone(), folder.clone());
-        let build = Build::default()
-            .with_pack(
-                pack_budget_presets::declaration(),
-                pack_budget_presets::BudgetBody::new(),
-            )
-            .with_pack(tasks::declaration(), tasks::body())
-            .with_pack(notes::declaration(), notes::body())
-            .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
-            .opening_with(move |opening| {
-                let desk = Desk::new(told.clone(), Box::new(home.clone()));
-                host_node::pool::install_with_desk(opening, FIRST_BOOT, asked.clone(), desk);
-            });
-        let packs = build.compiled.clone();
-        let mut vault = Vault::open(build);
-        vault.machine.at(DAWN - 30 * MINUTE);
-        for pack in &packs {
-            vault.install(pack);
-        }
-        vault.never_ask_for_reversible_work();
+        let vault = pool_fixture::vault(|build| {
+            build
+                .with_pack(tasks::declaration(), tasks::body())
+                .with_pack(notes::declaration(), notes::body())
+                .opening_with(move |opening| {
+                    let desk = Desk::new(told.clone(), Box::new(home.clone()));
+                    host_node::pool::install_with_desk(opening, FIRST_BOOT, asked.clone(), desk);
+                })
+        });
         let mut home = Home {
             vault,
             provider,
@@ -366,13 +356,7 @@ impl Home {
         let order = self.run(us, "no gpu", wait_hours, direct("one"));
         self.pass(after_minutes);
         let seen = self.booked(order);
-        assert!(matches!(
-            seen.standing.stage,
-            Stage::Over {
-                outcome: Outcome::DidNotStart(NotStarted::NoRuntime),
-                ..
-            }
-        ));
+        assert_eq!(not_started(&seen.standing.stage), NotStarted::NoRuntime);
         assert_eq!(seen.standing.missed[0].why, Missed::NoGpu);
         seen
     }
@@ -397,9 +381,12 @@ impl Home {
         blocked.map(|blocker| blocker.word).collect()
     }
 
-    fn missed(&mut self, order: Id) -> Missed {
-        let missed = self.booked(order).standing.missed;
-        missed.into_iter().last().expect("it had a card").why
+    fn held_for(&mut self, order: Id) -> Vec<Name> {
+        let mut missed = self.booked(order).standing.missed;
+        match missed.pop().expect("it had a card").why {
+            Missed::Held(why) => why.into_iter().map(|blocker| blocker.word).collect(),
+            other => panic!("expected a held job: {other:?}"),
+        }
     }
 
     fn state(&mut self, of: Company, order: Id) -> OrderState {
@@ -497,15 +484,21 @@ fn shared(wait_ms: Option<u64>) -> How {
     }
 }
 
-fn held_for(words: &[Name], missed: &Missed) -> bool {
-    matches!(missed, Missed::Held(why) if why.iter().map(|blocker| &blocker.word).eq(words))
-}
-
 fn whole(bytes: &[u8]) -> Option<Files> {
     Some(Files {
         home_bytes: bytes.len() as u64,
         left: Vec::new(),
     })
+}
+
+fn not_started(stage: &Stage) -> NotStarted {
+    match stage {
+        Stage::Over {
+            outcome: Outcome::DidNotStart(reason),
+            ..
+        } => *reason,
+        other => panic!("expected a job that did not start: {other:?}"),
+    }
 }
 
 fn outcome(stage: Stage) -> Outcome {
@@ -662,16 +655,8 @@ fn direct_uses_bound_account() {
     home.pass(1);
     assert_eq!(home.state(us, order), OrderState::Done);
 
-    let end = |runtime: &str, at: u64| Reading {
-        ended: vec![Ended {
-            key: runtime.into(),
-            at: Moment(at),
-            why: Ending::Released,
-        }],
-        ..grant("one", 60)
-    };
-    let gone = end("r1", home.vault.now());
-    home.provider.show(gone);
+    let released = |key: &str, at| ended(grant("one", 60), key, at, Ending::Released);
+    home.provider.show(released("r1", home.vault.now()));
     home.pass(2);
     let (stage, _, charged) = metered(&mut home);
     assert_eq!(stage, Metered::Settled);
@@ -687,8 +672,7 @@ fn direct_uses_bound_account() {
     let idle = home.no_gpu(us, "r2", 0, 2).order;
     assert_eq!(home.workers.let_go().last().map(String::as_str), Some("r2"));
     home.pass(3);
-    let gone = end("r2", home.vault.now());
-    home.provider.show(gone);
+    home.provider.show(released("r2", home.vault.now()));
     home.pass(2);
     let charges = home.booked(idle).standing.charges;
     assert!(charges.len() == 1 && charges[0].charged >= 3, "{charges:?}");
@@ -708,11 +692,8 @@ fn direct_uses_bound_account() {
     assert_eq!(home.blocked(capped), [words::BOUND_MISSING]);
     assert_eq!(home.provider.asks().len(), 4);
     home.pass(30);
-    assert_eq!(
-        outcome(home.stage(capped)),
-        Outcome::DidNotStart(NotStarted::NoRuntime)
-    );
-    assert!(held_for(&[words::BOUND_MISSING], &home.missed(capped)));
+    assert_eq!(not_started(&home.stage(capped)), NotStarted::NoRuntime);
+    assert_eq!(home.held_for(capped), [words::BOUND_MISSING]);
     assert_eq!(home.workers.let_go().last().map(String::as_str), Some("r3"));
     let asks = home.provider.asks();
     assert_eq!(asks.len(), 4);
@@ -783,8 +764,8 @@ fn held_claim_and_wait() {
     home.pass(2);
     let on = |order: Id| ("c1".to_owned(), order);
     assert_eq!(home.started(), [on(ours)]);
-    assert!(held_for(&[card::NOT_ALLOWED], &home.missed(barred)));
-    assert!(held_for(&[words::BOUND_MISSING], &home.missed(capped)));
+    assert_eq!(home.held_for(barred), [card::NOT_ALLOWED]);
+    assert_eq!(home.held_for(capped), [words::BOUND_MISSING]);
     let cards = home.seen(10).cards;
     assert!(cards.len() == 1 && cards[0].held && cards[0].taken);
     let card = cards[0].card;
@@ -836,10 +817,7 @@ fn held_claim_and_wait() {
     }
     assert_eq!(home.withdraw(us, us.lead, &back), Stage::Waiting);
     home.pass(2);
-    assert_eq!(
-        outcome(home.stage(ours_later)),
-        Outcome::DidNotStart(NotStarted::Withdrawn)
-    );
+    assert_eq!(not_started(&home.stage(ours_later)), NotStarted::Withdrawn);
     assert_eq!(home.state(us, ours_later), OrderState::Cancelled);
 
     home.workers.end(theirs, 0, &yes);
@@ -870,10 +848,7 @@ fn held_claim_and_wait() {
     let stood = home.withdraw(us, us.carrier, &back);
     assert_eq!(stood, Stage::Queued { card });
     home.pass(1);
-    assert_eq!(
-        outcome(home.stage(held)),
-        Outcome::DidNotStart(NotStarted::Withdrawn)
-    );
+    assert_eq!(not_started(&home.stage(held)), NotStarted::Withdrawn);
     assert_eq!(home.stage(second), Stage::Queued { card });
 
     let back = named.withdraw(first, "a mistake");
@@ -891,10 +866,7 @@ fn held_claim_and_wait() {
 
     home.workers.end(second, 0, &yes);
     home.pass(30);
-    assert_eq!(
-        outcome(home.stage(shut_out)),
-        Outcome::DidNotStart(NotStarted::TimeOver)
-    );
+    assert_eq!(not_started(&home.stage(shut_out)), NotStarted::TimeOver);
     let state = home.state(them, shut_out);
     assert!(matches!(state, OrderState::GivenUp { why } if why == words::WAIT_OVER));
     assert_eq!(home.started().len(), 4);
@@ -994,10 +966,7 @@ fn a_pooled_job_keeps_its_leads_terms() {
     let unwanted = home.run(us, "unwanted", 8, shared(None));
     home.cancel(us, unwanted, None);
     home.pass(5);
-    assert_eq!(
-        outcome(home.stage(unwanted)),
-        Outcome::DidNotStart(NotStarted::Withdrawn)
-    );
+    assert_eq!(not_started(&home.stage(unwanted)), NotStarted::Withdrawn);
     let asked = Some(StopKind::Graceful);
     assert_eq!(home.cancelled(us, unwanted), (None, asked));
     for (order, how, why) in [
@@ -1008,7 +977,7 @@ fn a_pooled_job_keeps_its_leads_terms() {
         ),
         (short, NotStarted::TimeOver, words::END_PASSED),
     ] {
-        assert_eq!(outcome(home.stage(order)), Outcome::DidNotStart(how));
+        assert_eq!(not_started(&home.stage(order)), how);
         assert_eq!(home.state(us, order), OrderState::GivenUp { why });
     }
 

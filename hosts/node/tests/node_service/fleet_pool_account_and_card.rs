@@ -12,11 +12,11 @@ use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_vault::log::log_place;
-use fixture::{BIG, DAWN, FIRST_BOOT, MINUTE, SMALL, account, day};
+use fixture::{BIG, DAWN, FIRST_BOOT, MINUTE, SMALL, account, day, ended};
 use host_node::outside::pool::{Answer, Exchange, Recording};
 use pack_gpu_jobs::fleet::admission::Generation;
 use pack_gpu_jobs::fleet::pool::{self, *};
-use proofs_host::{Build, LetIn, Vault, decode, done, refused};
+use proofs_host::{LetIn, Vault, decode, done, refused};
 use std::sync::Arc;
 
 fn id(text: &str) -> Id {
@@ -25,11 +25,6 @@ fn id(text: &str) -> Id {
 
 fn grant(name: &str) -> Reading {
     fixture::grant(name, 1_000, 900)
-}
-
-fn ended(at: u64, why: Ending) -> Vec<Ended> {
-    let (key, at) = ("r1".into(), Moment(at));
-    vec![Ended { key, at, why }]
 }
 
 struct Home {
@@ -42,16 +37,7 @@ struct Home {
 
 impl Home {
     fn new(accounts: &[&str], signed: Option<u64>) -> Home {
-        let budget = pack_budget_presets::declaration();
-        let jobs = pack_gpu_jobs::declaration();
-        let build = Build::default()
-            .with_pack(budget.clone(), pack_budget_presets::BudgetBody::new())
-            .with_pack(jobs.clone(), pack_gpu_jobs::body());
-        let mut vault = Vault::open(build);
-        vault.machine.at(DAWN - 30 * MINUTE);
-        vault.install(&budget);
-        vault.install(&jobs);
-        vault.never_ask_for_reversible_work();
+        let mut vault = fixture::vault(|build| build);
         let place = Place::whole_world(id("world"));
         let line = fixture::configure(&mut vault, place, accounts, &[]);
         let mut home = Home {
@@ -127,10 +113,6 @@ impl Home {
         fixture::metered(&mut self.vault, self.provider.asks()[n].key)
     }
 
-    fn assign(&mut self) {
-        self.provider.answer(assigned("r1"));
-    }
-
     fn refuse(&mut self, status: u16) {
         let (why, at) = ("no".into(), Moment(0));
         self.provider.answer(Answer::Refused { status, why, at });
@@ -161,7 +143,7 @@ fn pool_snapshot_with_age() {
         (1_000, 900, Some(2))
     );
 
-    home.assign();
+    home.provider.answer(assigned("r1"));
     home.want(false, &[BIG], None);
     home.ticks(1, 1_000);
     let since = home.vault.now();
@@ -185,11 +167,9 @@ fn pool_snapshot_with_age() {
     home.pass(20);
     let one = home.account("one");
     assert!(one.runtimes[0].seen_at.is_some() && one.slots_used == 1);
-    let ended = ended(since + 20 * MINUTE, Ending::Released);
-    home.provider.show(Reading {
-        ended,
-        ..grant("one")
-    });
+    let at = since + 20 * MINUTE;
+    home.provider
+        .show(ended(grant("one"), "r1", at, Ending::Released));
     home.pass(1);
     assert_eq!(home.metered(0), (Stage::Settled, 180, 60));
     let one = home.account("one");
@@ -317,7 +297,7 @@ fn a_signed_window_and_a_full_account_hold_the_watch() {
         home.provider.show(grant(name));
         home.want(true, &[BIG], None);
     }
-    home.assign();
+    home.provider.answer(assigned("r1"));
     home.pass(12);
     let asked = home.provider.asks();
     assert_eq!((asked.len(), &asked[0].account), (1, &account("one")));
@@ -327,7 +307,7 @@ fn a_signed_window_and_a_full_account_hold_the_watch() {
     for _ in 0..2 {
         full.want(true, &[BIG], None);
     }
-    full.assign();
+    full.provider.answer(assigned("r1"));
     full.refuse(pool::TOO_MANY_HELD);
     full.pass(24);
     let one = full.account("one");
@@ -343,15 +323,12 @@ fn a_lost_runtime_is_asked_for_early_and_a_released_one_waits() {
         let mut home = Home::new(&["two", "one"], FREE);
         home.provider.show(grant("one"));
         home.want(true, &[SMALL, BIG], None);
-        home.assign();
+        home.provider.answer(assigned("r1"));
         home.pass(12);
         assert_eq!(home.provider.asks().len(), 1);
-        let ended = ended(home.vault.now(), why);
+        let at = home.vault.now();
         home.provider.show(grant("two"));
-        home.provider.show(Reading {
-            ended,
-            ..grant("one")
-        });
+        home.provider.show(ended(grant("one"), "r1", at, why));
         home.pass(1);
         assert_eq!(home.provider.asks().len(), at_once);
         home.pass(10 * (2 - at_once));
@@ -364,15 +341,13 @@ fn a_lost_runtime_is_asked_for_early_and_a_released_one_waits() {
 fn a_runtime_that_outlived_its_hold_is_charged_the_hold_and_closes_the_account() {
     let mut home = Home::new(&["one"], FREE);
     home.provider.show(grant("one"));
-    home.assign();
+    home.provider.answer(assigned("r1"));
     home.want(false, &[BIG], None);
     home.pass(1);
-    let ended = ended(home.vault.now() + 70 * MINUTE, Ending::RanOut);
+    let at = home.vault.now() + 70 * MINUTE;
     home.ticks(7, 10 * MINUTE);
-    home.provider.show(Reading {
-        ended,
-        ..grant("one")
-    });
+    home.provider
+        .show(ended(grant("one"), "r1", at, Ending::RanOut));
     home.pass(1);
     assert_eq!(home.metered(0), (Stage::Settled, 180, 180));
     home.want(false, &[BIG], None);
