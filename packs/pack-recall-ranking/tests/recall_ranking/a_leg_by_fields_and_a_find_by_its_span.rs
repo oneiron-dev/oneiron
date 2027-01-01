@@ -28,15 +28,7 @@ const SAID: u64 = TODAY - DAY;
 
 fn opened_with_an_arm() -> (Vault, Steps) {
     let steps = Steps::default();
-    let (links, their_body) = linking();
-    let build = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
-        .with_pack(links.clone(), Steered::new(their_body, steps.clone()));
-    let vault = program_vault(
-        build,
-        &[declaration(), pack_code_mode::declaration(), links],
-    );
+    let vault = opened_with_links_behind(&steps);
     vault.machine.at(TODAY);
     (vault, steps)
 }
@@ -109,8 +101,30 @@ fn conversation(vault: &mut Vault, place: Place) -> [RowKey; 5] {
     [turn, first, second, next, of_the_next]
 }
 
-fn fixed(operations: Value) -> Value {
-    json!({ "Fixed": { "operations": operations, "next": "Return" } })
+fn connect(vault: &mut Vault, from: &RowKey, to: &RowKey, relation: Name, weight: Option<f32>) {
+    let id = |row: &RowKey| EntityId(Id::from_stored(&row.key).expect("entity id"));
+    let edge = PutEdgeInput {
+        from: id(from),
+        to: id(to),
+        relation,
+        weight,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+    };
+    vault.owner_at::<_, RowKey>(PUT_EDGE, &edge, home());
+}
+
+fn gather(leg: &Value) -> AskArgs {
+    by("", once(json!([leg]), json!([])))
+}
+
+fn leg_keys(vault: &mut Vault, leg: &Value) -> Vec<RowKey> {
+    let read = leg["read"].as_str().expect("a name");
+    let reply = ask(vault, &gather(leg));
+    let hits = reply.rows.len() as u32;
+    assert_eq!(ran(&reply).legs, [made(1, read, hits)]);
+    assert!(ran(&reply).not_run.is_empty(), "{reply:?}");
+    reply.rows.into_iter().map(|row| row.key).collect()
 }
 
 fn texts(reply: &Reply) -> Vec<&str> {
@@ -149,7 +163,7 @@ fn a_ranked_leg_by_a_field_answers_as_a_place_that_holds_only_those_turns() {
     let ranked = |leg: Value| AskArgs {
         rows: Some(25),
         reader_tokens: Some(0),
-        ..single("heron count at the weir", leg, fixed(json!([])))
+        ..by("heron count at the weir", once(json!([leg]), json!([])))
     };
     let read = arms::RANKED;
     let of_the_user = json!({
@@ -193,21 +207,12 @@ fn every_arm_narrows_by_fields_before_it_cuts_and_never_answers_a_seed() {
         };
         vault.owner_at(PUT_ENTITY, &new, home())
     });
-    let id = |person: &RowKey| EntityId(Id::from_stored(&person.key).expect("its key is its id"));
     for (from, to, weight) in [
         (&first, &near, Some(10.0)),
         (&first, &other, Some(10.0)),
         (&near, &far, Some(1.0)),
     ] {
-        let new = PutEdgeInput {
-            from: id(from),
-            to: id(to),
-            relation: Name::new("tests.knows"),
-            weight,
-            level: level::PRIVATE,
-            written_from: Vec::new(),
-        };
-        vault.owner_at::<_, RowKey>(PUT_EDGE, &new, home());
+        connect(&mut vault, from, to, Name::new("tests.knows"), weight);
     }
     let of_a_robot = [("speaker", "assistant"), mail];
     let turns = [
@@ -271,13 +276,7 @@ fn every_arm_narrows_by_fields_before_it_cuts_and_never_answers_a_seed() {
                 seeds.push(json!(seed));
                 leg["seeds"] = json!(seeds);
             }
-            let read = leg["read"].as_str().expect("a name").to_owned();
-            let reply = ask(&mut vault, &single("", leg, fixed(json!([]))));
-            let hits = reply.rows.len() as u32;
-            assert_eq!(ran(&reply).legs, [made(1, &read, hits)]);
-            assert!(ran(&reply).not_run.is_empty(), "{reply:?}");
-            let keys = reply.rows.into_iter().map(|row| row.key);
-            keys.collect::<Vec<RowKey>>()
+            leg_keys(&mut vault, &leg)
         };
         let any = asks(&[], None);
         assert!(any.len() == 2 && !any.contains(held), "{leg}: {any:?}");
@@ -303,10 +302,8 @@ fn the_rows_another_pack_finds_are_held_to_the_fields_of_their_leg() {
     let turns = turns.map(|(origin, said)| put_turn(&mut vault, origin, text, said, home()));
     hands_in(&steps, &turns.each_ref().map(|key| (key, None)));
     let leg = json!({ "read": WALK, "fields": owned(&user) });
-    let reply = ask(&mut vault, &single("", leg, fixed(json!([]))));
-    let [first, _, _, last] = &turns;
-    assert_eq!(served(&reply), [first, last], "{reply:?}");
-    assert_eq!(ran(&reply).legs, [made(1, WALK.as_str(), 2)]);
+    let [first, _, _, last] = turns;
+    assert_eq!(leg_keys(&mut vault, &leg), [first, last]);
 }
 
 #[test]
@@ -335,7 +332,7 @@ fn recall_ask_renders_all_five_formats_and_preserves_critical_rows() {
     let warning = claim(&mut vault, subject, "critical.allergy", "nuts", "warning");
     let ranked = [&ordinary, &pinned, &high, &warning];
     let finds = ranked.map(|row| (row, None));
-    let mut asked = single("", json!({ "read": WALK }), fixed(json!([])));
+    let mut asked = gather(&json!({ "read": WALK }));
     asked.rows = Some(0);
     asked.reader_tokens = Some(0);
     hands_in(&steps, &finds);
@@ -413,8 +410,8 @@ fn the_part_an_arm_found_and_the_part_an_order_says_are_served_and_counted() {
         { "row": 0, "score": 1 },
         { "row": 1, "score": 0.5, "span": span_of(&text, gate) }
     ]);
-    let process = fixed(json!([{ "Order": { "rows": order } }]));
-    let asked = single("", json!({ "read": WALK }), process);
+    let process = json!([{ "Order": { "rows": order } }]);
+    let asked = by("", once(json!([{ "read": WALK }]), process));
     let mut asks = |reader_tokens: usize| {
         hands_in(&steps, &[(&one, found), (&other, found)]);
         let reader_tokens = Some(reader_tokens as u64);
@@ -458,7 +455,7 @@ fn a_part_that_finds_no_room_does_not_end_a_list_that_fills_the_budget() {
     let tokens = tiktoken_rs::o200k_base_singleton().count_ordinary(&long) as u64;
     let asked = AskArgs {
         reader_tokens: Some(2 * tokens - 1),
-        ..single("", json!({ "read": WALK }), fixed(json!([])))
+        ..gather(&json!({ "read": WALK }))
     };
     let reply = ask(&mut vault, &asked);
     let mut fit = found.iter().map(|(key, _)| key).collect::<Vec<_>>();
@@ -476,10 +473,10 @@ fn a_row_with_a_span_that_is_no_part_of_its_text_is_served_by_the_passage_rule()
     let mut asks = |of_the_arm: Option<Span>, of_an_order: Option<Span>| {
         hands_in(&steps, &[(&row, of_the_arm)]);
         let order = json!([{ "row": 0, "score": 1, "span": of_an_order }]);
-        let process = fixed(json!([{ "Order": { "rows": order } }]));
+        let process = json!([{ "Order": { "rows": order } }]);
         let asked = AskArgs {
             reader_tokens: Some(60),
-            ..single("", json!({ "read": WALK }), process)
+            ..by("", once(json!([{ "read": WALK }]), process))
         };
         ask(&mut vault, &asked)
     };
@@ -529,7 +526,7 @@ fn a_span_over_a_row_the_asker_may_not_see_leaves_no_trace() {
     let own = record(&mut vault, "r2", "a heron by the weir");
     let who = vault.let_in("ida", Some(home()));
     vault.give(Holder::person(who.person), None, &[WALK], Reach::At(home()));
-    let asked = single("", json!({ "read": WALK }), fixed(json!([])));
+    let asked = gather(&json!({ "read": WALK }));
     let page = span_of(text, "page");
     for span in [page, Span { from: 3, to: 1_000 }] {
         hands_in(&steps, &[(&hidden, Some(span)), (&own, None)]);
@@ -559,7 +556,7 @@ fn rows_of_one_moment_stand_as_the_vault_learned_them_and_the_seed_is_none_of_th
             "read": arms::TIME, "rows": 1, "with": { "take": "first" }, "seeds": [twins[seed]],
             "window": { "from_ms": moment, "until_ms": null, "clock": "Learned" }
         });
-        let reply = ask(&mut vault, &single("", leg, fixed(json!([]))));
+        let reply = ask(&mut vault, &gather(&leg));
         assert_eq!(served(&reply), [&twins[after]], "{reply:?}");
         assert_eq!(reply.rows[0].learned, Moment(moment));
     }
@@ -594,9 +591,9 @@ fn rows_of_one_moment_stand_as_the_vault_learned_them_and_the_seed_is_none_of_th
 }
 
 #[test]
-fn the_first_row_after_a_turn_is_the_next_turn_and_no_message_of_the_first() {
-    let (mut vault, _) = opened_with_talk();
-    let [seed, _, _, next, _] = conversation(&mut vault, home());
+fn no_arm_answers_a_turn_it_is_asked_from_through_a_message_of_it() {
+    let (mut vault, steps) = opened_with_talk();
+    let [seed, first, second, next, _] = conversation(&mut vault, home());
     let window = TimeWindow {
         from_ms: Some(SAID),
         until_ms: None,
@@ -609,7 +606,7 @@ fn the_first_row_after_a_turn_is_the_next_turn_and_no_message_of_the_first() {
         });
         let asked = AskArgs {
             kinds: kinds.clone(),
-            ..single("", leg, fixed(json!([])))
+            ..gather(&leg)
         };
         let reply = ask(&mut vault, &asked);
         assert_eq!(served(&reply), [&next], "{kinds:?}: {reply:?}");
@@ -627,27 +624,14 @@ fn the_first_row_after_a_turn_is_the_next_turn_and_no_message_of_the_first() {
         let keys: Vec<&RowKey> = found.rows.iter().map(|row| &row.key).collect();
         assert_eq!(keys, [&next], "{asked:?}");
     }
-}
 
-#[test]
-fn no_arm_answers_a_turn_it_is_asked_from_through_a_message_of_it() {
-    let (mut vault, steps) = opened_with_talk();
-    let [seed, first, second, next, _] = conversation(&mut vault, home());
-    let id = |row: &RowKey| EntityId(Id::from_stored(&row.key).expect("its key is its id"));
     for (from, to) in [(&seed, &first), (&first, &next)] {
-        let new = PutEdgeInput {
-            from: id(from),
-            to: id(to),
-            relation: Name::new("tests.leads_to"),
-            weight: None,
-            level: level::PRIVATE,
-            written_from: Vec::new(),
-        };
-        vault.owner_at::<_, RowKey>(PUT_EDGE, &new, home());
+        connect(&mut vault, from, to, Name::new("tests.leads_to"), None);
     }
     let notes = [("n1", &first), ("n2", &first), ("n3", &next)];
     let [n1, n2, n3] = notes.map(|(origin, of)| derived(&mut vault, origin, "a note", of));
     let that_second = json!({ "from_ms": SAID, "until_ms": SAID + 1_000, "clock": "Learned" });
+    hands_in(&steps, &[(&first, None), (&second, None), (&next, None)]);
     for mut leg in [
         json!({ "read": arms::WORDS, "question": "heron" }),
         json!({ "read": arms::TIME, "window": that_second }),
@@ -660,11 +644,8 @@ fn no_arm_answers_a_turn_it_is_asked_from_through_a_message_of_it() {
         let said = leg.as_object_mut().expect("a leg is an object");
         said.entry("rows").or_insert(json!(1));
         said.entry("seeds").or_insert(json!([seed]));
-        let read = leg["read"].as_str().expect("a name").to_owned();
-        hands_in(&steps, &[(&first, None), (&second, None), (&next, None)]);
-        let reply = ask(&mut vault, &single("", leg, fixed(json!([]))));
-        assert_eq!(served(&reply), [&next], "{read}: {reply:?}");
-        assert_eq!(ran(&reply).legs, [made(1, &read, 1)]);
+        let found = leg_keys(&mut vault, &leg);
+        assert_eq!(found, [next.clone()], "{leg}");
     }
 }
 
@@ -686,7 +667,7 @@ fn a_message_that_comes_back_as_itself_is_answered_by_a_leg_asked_from_its_turn(
         });
         let asked = AskArgs {
             kinds: of_the_ask,
-            ..single("", leg, fixed(json!([])))
+            ..gather(&leg)
         };
         let reply = ask_by(&mut vault, who, &asked);
         assert_eq!(served(&reply), [answered], "{asked:?}: {reply:?}");
@@ -720,14 +701,22 @@ fn an_arm_is_asked_on_past_every_message_of_the_turn_it_is_asked_from() {
     rows.push(next.clone());
     names(&steps, rows, 1);
     let leg = json!({ "read": WALK, "rows": 1, "seeds": [seed] });
-    let reply = ask(&mut vault, &single("", leg, fixed(json!([]))));
-    assert_eq!(served(&reply), [&next], "{reply:?}");
-    assert_eq!(ran(&reply).legs, [made(1, WALK.as_str(), 1)]);
+    assert_eq!(leg_keys(&mut vault, &leg), [next]);
 }
 
 #[test]
 fn a_program_makes_the_span_of_the_part_it_means_whatever_the_text() {
-    let (mut vault, steps) = opened_with_an_arm();
+    let steps = Steps::default();
+    let (links, their_body) = linking();
+    let build = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
+        .with_pack(links.clone(), Steered::new(their_body, steps.clone()));
+    let mut vault = program_vault(
+        build,
+        &[declaration(), pack_code_mode::declaration(), links],
+    );
+    vault.machine.at(TODAY);
     let seen = "a heron at noon, by the weir";
     let rows = [
         ("r1", "水車小屋の裏で「青鷺を見た」と粉屋が言った。"),

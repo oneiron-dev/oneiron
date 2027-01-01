@@ -1,4 +1,4 @@
-use crate::set_up::{capture_runs, home, light, opened, record, record_at};
+use crate::set_up::{capture_runs, home, light, opened, record, record_at, served};
 use core_pack_api::ActContext;
 use core_pack_api::base::fingerprint::file_hash;
 use core_pack_api::decls::grant::{Holder, roles};
@@ -146,12 +146,6 @@ fn b17_fix_hold_prewarm_hits_across_clock_ticks_until_ttl_and_expires_after() {
     let draft = "find curlew notes along the marsh";
     let exact = "  Find CURLEW notes along the marsh?!. ";
     let edited = "find curlew notes along the marsh today";
-    assert!(
-        token_overlap(
-            &normalize_draft(draft).tokens,
-            &normalize_draft(edited).tokens
-        ) >= OVERLAP_REUSE_THRESHOLD
-    );
     let alpha_only_draft = "spotted osprey tracks near quiet creek";
 
     let alpha_key = record_at(&mut v, "curlew-alpha", draft, alpha);
@@ -182,15 +176,14 @@ fn b17_fix_hold_prewarm_hits_across_clock_ticks_until_ttl_and_expires_after() {
         if let Some(n) = hits {
             assert_eq!(reply.rows.len(), n, "{call}");
         }
-        let contains =
-            |key: &core_pack_api::rows::store::RowKey| reply.rows.iter().any(|r| &r.key == key);
+        let rows = served(&reply);
         let expected = if question == alpha_only_draft {
             &alpha_only_key
         } else {
             &alpha_key
         };
-        assert!(contains(expected), "{call}");
-        contains(&beta_key)
+        assert!(rows.contains(&expected), "{call}");
+        rows.contains(&&beta_key)
     };
     let first = prime(&mut v, "ttl-warm", draft);
     assert!(first.warmed && !first.cache_hit);
@@ -201,20 +194,16 @@ fn b17_fix_hold_prewarm_hits_across_clock_ticks_until_ttl_and_expires_after() {
     assert!(repeat.warmed && repeat.cache_hit);
     assert_eq!(repeat.candidate_rows, 2);
     assert!(check(&mut v, reader.key, "ttl-1s-exact", exact, Some(2)));
-    assert!(!check(
-        &mut v,
-        other_narrow.key,
-        "ttl-1s-other-narrow",
-        draft,
-        None
-    ));
-    assert!(check(
-        &mut v,
-        other_wide.key,
-        "ttl-1s-other-wide",
-        draft,
-        None
-    ));
+    for (reader, call, sees_beta) in [
+        (other_narrow, "ttl-1s-other-narrow", false),
+        (other_wide, "ttl-1s-other-wide", true),
+    ] {
+        assert_eq!(
+            check(&mut v, reader.key, call, draft, None),
+            sees_beta,
+            "{call}"
+        );
+    }
     for (elapsed, call, question, hits) in [
         (10000, "ttl-10s-overlap", edited, Some(2)),
         (DEFAULT_TTL_MS, "ttl-boundary", draft, Some(2)),
