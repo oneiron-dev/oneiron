@@ -3,6 +3,8 @@ use crate::door_tests::{Door, current, id_hex as id};
 use crate::{OwnKey, Server};
 use serde_json::{Value, json};
 
+const TASKS: &str = "io.modelcontextprotocol/tasks";
+
 fn place() -> Value {
     json!({"world":id(0xaa),"facet":"Whole","relationship":{"One":id(0xbb)},"project":"Whole"})
 }
@@ -35,9 +37,8 @@ fn serve(script: Value) -> (Door, Server) {
             .cloned()
             .unwrap_or_else(|| json!({"error":{"message":verb}}))
     });
-    let mut server = door.server();
+    let mut server = door.at(place());
     server.key = Some(OwnKey::in_memory());
-    server.place = Some(place().to_string());
     (door, server)
 }
 
@@ -50,38 +51,41 @@ fn run(work: &str) -> Value {
 }
 
 fn ask(server: &Server, method: &str, params: Value) -> Value {
-    current(
-        server,
-        method,
-        params,
-        json!({"extensions":{"io.modelcontextprotocol/tasks":{}}}),
-    )
+    let capabilities = json!({"extensions":{TASKS:{}}});
+    current(server, method, params, capabilities)
 }
 
 fn call(server: &Server, name: &str) -> Value {
-    ask(
-        server,
-        "tools/call",
-        json!({"name":name,"arguments":{
-            "call":"named","args":{"input":"secret"},"view":"whole",
-        }}),
-    )
+    let arguments = json!({"call":"named","args":{"input":"secret"},"view":"whole"});
+    let params = json!({"name":name,"arguments":arguments});
+    ask(server, "tools/call", params)
 }
 
-fn issue(server: &Server, name: &str) -> Value {
+fn issue(server: &Server, name: &str) -> String {
     let answer = call(server, name);
-    let result = &answer["result"];
-    assert!(result["taskId"].is_string(), "{name}: {answer}");
-    assert_eq!(result["resultType"], "complete");
-    assert_eq!(
-        ask(server, "tasks/get", json!({"taskId":result["taskId"]})),
-        answer
-    );
-    result["taskId"].clone()
+    let task = answer["result"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{name}: {answer}"));
+    assert_eq!(answer["result"]["resultType"], "complete");
+    assert_eq!(ask(server, "tasks/get", json!({"taskId":task})), answer);
+    task.to_owned()
 }
 
-fn private(task: &Value) {
-    let text = task.to_string();
+fn expect_missing(server: &Server, task: &str, case: &str) {
+    let reply = ask(server, "tasks/get", json!({"taskId":task}));
+    assert_eq!(
+        reply["error"],
+        json!({"code":-32602,"message":"Task not found"}),
+        "{case}: {task}"
+    );
+}
+
+fn poll_and_cancel(task: &str, script: Value) -> (Door, Value, Value) {
+    let (door, server) = serve(script);
+    let params = json!({"taskId":task});
+    let mut reply = ask(&server, "tasks/get", params.clone());
+    assert_eq!(reply["result"]["taskId"], task, "{reply}");
+    let text = reply["result"].to_string();
     for hidden in [
         "SECRET",
         "secret",
@@ -93,6 +97,8 @@ fn private(task: &Value) {
     ] {
         assert!(!text.contains(hidden), "{hidden} in {text}");
     }
+    let cancel = ask(&server, "tasks/cancel", params);
+    (door, reply["result"].take(), cancel)
 }
 
 #[test]
@@ -137,15 +143,13 @@ fn only_verified_writes_become_tasks_and_no_fallback_repeats_the_write() {
         assert!(door.calls_to(verb).is_empty());
 
         let mut no_grant = script.clone();
-        for entry in no_grant["pack.list_verbs"]["result"]["output"]
-            .as_array_mut()
-            .unwrap()
-        {
+        let verbs = &mut no_grant["pack.list_verbs"]["result"]["output"];
+        for entry in verbs.as_array_mut().unwrap() {
             if entry["writes"] == false {
-                entry["granted"] = json!(false)
+                entry["granted"] = json!(false);
             }
         }
-        let mut wrong_actor = script.clone();
+        let mut wrong_actor = script;
         wrong_actor[verb]["result"]["receipt"]["actor"]["id"] = json!(id(8));
         for ordinary in [no_grant, wrong_actor] {
             let expected = ordinary[verb]["result"].clone();
@@ -169,8 +173,7 @@ fn task_ids_preserve_arbitrary_work_and_moments() {
         let mut script = run(work);
         script["program.run"]["result"]["receipt"]["at"] = json!(moment);
         let (door, server) = serve(script);
-        let task = issue(&server, "program.run");
-        let locator = task.as_str().unwrap();
+        let locator = issue(&server, "program.run");
         assert_eq!(locator.split('.').nth(5).unwrap(), format!("{moment:016x}"));
         assert!(!locator.contains("/tmp/worktree") && !locator.contains("secret"));
         let polls = door.calls_to("program.receipts");
@@ -189,42 +192,32 @@ fn malformed_handles_and_missing_capability_are_rejected_before_lookup() {
     let builder = issue(&server, "gpu.order.authorize");
     door.calls();
     for method in ["tasks/get", "tasks/cancel", "tasks/update"] {
-        let undeclared = |id: &Value| {
-            current(
-                &server,
-                method,
-                json!({"taskId":id,"inputResponses":{}}),
-                json!({}),
-            )
+        let undeclared = |id: &str| {
+            let params = json!({"taskId":id,"inputResponses":{}});
+            current(&server, method, params, json!({}))
         };
-        let refusal = undeclared(&json!("bogus"));
-        assert_eq!(refusal["error"]["code"], -32021);
+        let refusal = undeclared("bogus");
+        let error = &refusal["error"];
+        assert_eq!(error["code"], -32021);
         assert_eq!(
-            refusal["error"]["data"]["requiredCapabilities"]["extensions"]["io.modelcontextprotocol/tasks"],
+            error["data"]["requiredCapabilities"]["extensions"][TASKS],
             json!({})
         );
-        assert!(
-            refusal["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("io.modelcontextprotocol/tasks")
-        );
+        assert!(error["message"].as_str().unwrap().contains(TASKS));
         for task in [&run, &builder] {
             assert_eq!(undeclared(task), refusal);
         }
     }
-    for (task, adapter, length) in [(run, "program-run", 7), (builder, "gpu-builder", 5)] {
-        let text = task.as_str().unwrap();
+    for (text, adapter, length) in [(run, "program-run", 7), (builder, "gpu-builder", 5)] {
         let parts: Vec<_> = text.split('.').collect();
         assert_eq!(parts.len(), length);
         assert_eq!(&parts[..2], ["v1", adapter]);
-        let mut bad = vec![
-            text.to_uppercase(),
-            format!("{text}.extra"),
-            text.replace(adapter, "program-run-other"),
-        ];
+        let reject = |id: String| expect_missing(&server, &id, adapter);
+        reject(text.to_uppercase());
+        reject(format!("{text}.extra"));
+        reject(text.replace(adapter, "program-run-other"));
         for i in 0..length {
-            bad.push(parts[..i].join("."));
+            reject(parts[..i].join("."));
             let mut changed = parts.clone();
             let field = parts[i];
             let mut altered = field.to_owned();
@@ -243,17 +236,9 @@ fn malformed_handles_and_missing_capability_are_rejected_before_lookup() {
             ] {
                 if replacement != field {
                     changed[i] = replacement;
-                    bad.push(changed.join("."));
+                    reject(changed.join("."));
                 }
             }
-        }
-        for id in bad {
-            let answer = ask(&server, "tasks/get", json!({"taskId":id}));
-            assert_eq!(
-                answer["error"],
-                json!({"code":-32602,"message":"Task not found"}),
-                "{id}"
-            );
         }
     }
     assert!(door.calls().is_empty());
@@ -301,7 +286,7 @@ fn cancelling_a_live_run_rechecks_the_starter_and_receipt_before_stop() {
     }
 }
 
-fn working(task: &Value, message: &str, seconds: &str) -> Value {
+fn working(task: &str, message: &str, seconds: &str) -> Value {
     json!({
         "taskId":task,"createdAt":"1970-01-01T00:00:01.000Z",
         "lastUpdatedAt":format!("1970-01-01T00:00:{seconds}Z"),
@@ -314,9 +299,8 @@ fn working(task: &Value, message: &str, seconds: &str) -> Value {
 fn program_results_expose_outcomes_without_stdout_or_commands() {
     let (_door, server) = serve(run("work"));
     let task = issue(&server, "program.run");
-    let params = json!({"taskId":task});
     assert_eq!(
-        ask(&server, "tasks/get", params.clone())["result"],
+        ask(&server, "tasks/get", json!({"taskId":task}))["result"],
         working(&task, "program run is running", "01.000")
     );
     for (state, why) in [
@@ -333,10 +317,7 @@ fn program_results_expose_outcomes_without_stdout_or_commands() {
             "differs":{"line":1,"expected":"ok","printed":"SECRET_DIFF"},
             "worktree":"/secret/path","command":"echo SECRET_CMD"
         });
-        let (door, s) = serve(script);
-        let answer = ask(&s, "tasks/get", params.clone());
-        let result = &answer["result"];
-        private(result);
+        let (door, result, cancel) = poll_and_cancel(&task, script);
         assert_eq!(result["lastUpdatedAt"], "1970-01-01T00:00:01.321Z");
         if state == "Ended" && why.is_none() {
             assert_eq!(result["status"], "completed");
@@ -354,7 +335,7 @@ fn program_results_expose_outcomes_without_stdout_or_commands() {
             assert!(result.get("result").is_none());
         }
         assert_eq!(
-            ask(&s, "tasks/cancel", params.clone())["error"],
+            cancel["error"],
             json!({
                 "code":-32602,"message":"cannot cancel task: program run has already ended"
             })
@@ -386,8 +367,14 @@ fn builder(state: Value) -> Value {
     }))
 }
 
+fn gpu_result(script: &mut Value) -> &mut Value {
+    script
+        .pointer_mut("/gpu.result.read/result/output")
+        .unwrap()
+}
+
 fn attempt(script: &mut Value, phase: &str, end: Value) {
-    let order = &mut script["gpu.result.read"]["result"]["output"]["order"];
+    let order = &mut gpu_result(script)["order"];
     order["placements"] = json!([[1,{"machine":id(0x99),"devices":["gpu-secret-0"],"at":2000}]]);
     order["attempts"] = json!([[1,{
         "machine":id(0x99),"phase":phase,"started_at":2500,"end":end,
@@ -395,9 +382,14 @@ fn attempt(script: &mut Value, phase: &str, end: Value) {
     }]]);
 }
 
+fn ended(script: &mut Value, cause: &str, millis: u64, exit: Option<i32>) {
+    let end = json!({"cause":cause,"occupied_ms":millis,"exit":exit});
+    attempt(script, "Ended", end);
+}
+
 fn publish(script: &mut Value, verdict: &str) {
     let target = script["gpu.order.bound"]["result"]["output"]["ticket"]["target"].clone();
-    let seen = &mut script["gpu.result.read"]["result"]["output"];
+    let seen = gpu_result(script);
     seen["result"] = json!({
         "handle":id(0x71),"order":id(3),"target":target,"state":seen["order"]["state"]["state"],
         "verdict":verdict,"costs":seen["costs"],"outputs":seen["order"]["outputs"],"report":id(0x72),
@@ -409,14 +401,13 @@ fn publish(script: &mut Value, verdict: &str) {
     seen["unread"] = json!(true);
 }
 
-fn poll_builder(task: &Value, script: Value, live: bool) -> Value {
-    let (door, s) = serve(script);
-    let params = json!({"taskId":task});
-    let reply = ask(&s, "tasks/get", params.clone());
-    let details = &reply["result"];
-    assert_eq!(&details["taskId"], task, "{reply}");
-    private(details);
-    let cancel = ask(&s, "tasks/cancel", params);
+fn builder_task(script: &Value) -> String {
+    let (_door, server) = serve(script.clone());
+    issue(&server, "gpu.order.authorize")
+}
+
+fn poll_builder(task: &str, script: Value, live: bool) -> Value {
+    let (door, details, cancel) = poll_and_cancel(task, script);
     let calls = door.calls_to("gpu.order.cancel");
     if live {
         assert_eq!(cancel["result"], json!({"resultType":"complete"}));
@@ -427,7 +418,7 @@ fn poll_builder(task: &Value, script: Value, live: bool) -> Value {
         assert_eq!(cancel["error"]["code"], -32602);
         assert!(calls.is_empty());
     }
-    details.clone()
+    details
 }
 
 #[test]
@@ -435,8 +426,7 @@ fn builder_progress_discloses_only_status_and_cancels_only_live_orders() {
     let placed = json!({"Placed":{"n":1}});
     let mut ticket = builder(placed.clone());
     ticket["gpu.order.for_ticket"]["result"]["output"]["order"] = Value::Null;
-    let (_door, server) = serve(ticket.clone());
-    let task = issue(&server, "gpu.order.authorize");
+    let task = builder_task(&ticket);
     let check = |script, live, message: &str, seconds: &str| {
         let view = poll_builder(&task, script, live);
         assert_eq!(view, working(&task, message, seconds));
@@ -452,7 +442,7 @@ fn builder_progress_discloses_only_status_and_cancels_only_live_orders() {
     for (word, at) in [("gpu.device_busy", "01.500"), ("gpu.cap_full", "02.000")] {
         let mut stalled = builder(json!({"Open":{"blocked":[{"word":word,"machine":id(0x99)}]}}));
         if word == "gpu.cap_full" {
-            let order = &mut stalled["gpu.result.read"]["result"]["output"]["order"];
+            let order = &mut gpu_result(&mut stalled)["order"];
             order["state"]["state"] = placed.clone();
             order["placements"] =
                 json!([[1,{"machine":id(0x99),"devices":["gpu-secret-0"],"at":2000}]]);
@@ -460,8 +450,7 @@ fn builder_progress_discloses_only_status_and_cancels_only_live_orders() {
         check(stalled, true, "builder order is stalled", at);
     }
     let mut no_attempt = builder(placed.clone());
-    no_attempt["gpu.result.read"]["result"]["output"]["order"]["placements"] =
-        json!([[1,{"at":2000}]]);
+    gpu_result(&mut no_attempt)["order"]["placements"] = json!([[1,{"at":2000}]]);
     check(no_attempt, true, "builder order is placed", "02.000");
     for (phase, message, started, stopped) in [
         (
@@ -482,8 +471,7 @@ fn builder_progress_discloses_only_status_and_cancels_only_live_orders() {
         let mut script = builder(placed.clone());
         attempt(&mut script, phase, Value::Null);
         check(script.clone(), true, message, started);
-        script["gpu.result.read"]["result"]["output"]["order"]["cancelled"] =
-            json!({"why":"gpu.stopped","at":3000});
+        gpu_result(&mut script)["order"]["cancelled"] = json!({"why":"gpu.stopped","at":3000});
         check(script, true, "builder order stop requested", stopped);
     }
     for (state, exit, costs) in [
@@ -491,12 +479,8 @@ fn builder_progress_discloses_only_status_and_cancels_only_live_orders() {
         (json!({"GivenUp":{"why":"gpu.exited"}}), 7, json!([])),
     ] {
         let mut script = builder(state);
-        script["gpu.result.read"]["result"]["output"]["costs"] = costs;
-        attempt(
-            &mut script,
-            "Ended",
-            json!({"cause":"gpu.exited","occupied_ms":500,"exit":exit}),
-        );
+        gpu_result(&mut script)["costs"] = costs;
+        ended(&mut script, "gpu.exited", 500, Some(exit));
         check(
             script,
             false,
@@ -509,15 +493,12 @@ fn builder_progress_discloses_only_status_and_cancels_only_live_orders() {
 #[test]
 fn builder_failure_and_cancellation_never_invent_tool_results() {
     let mut cancelled = builder(json!("Cancelled"));
-    cancelled["gpu.result.read"]["result"]["output"]["order"]["cancelled"] =
-        json!({"why":"gpu.stopped","at":4500});
-    let (_door, server) = serve(cancelled.clone());
-    let task = issue(&server, "gpu.order.authorize");
-    for published in [false, true] {
-        if published {
-            publish(&mut cancelled, "gpu.cancelled");
-        }
-        let view = poll_builder(&task, cancelled.clone(), false);
+    gpu_result(&mut cancelled)["order"]["cancelled"] = json!({"why":"gpu.stopped","at":4500});
+    let task = builder_task(&cancelled);
+    let mut published = cancelled.clone();
+    publish(&mut published, "gpu.cancelled");
+    for script in [cancelled, published] {
+        let view = poll_builder(&task, script, false);
         assert_eq!(view["status"], "cancelled");
         assert_eq!(
             view["statusMessage"],
@@ -529,11 +510,7 @@ fn builder_failure_and_cancellation_never_invent_tool_results() {
     for why in ["gpu.no_machine", "gpu.wait_over"] {
         let mut script = builder(json!({"GivenUp":{"why":why}}));
         if why == "gpu.wait_over" {
-            attempt(
-                &mut script,
-                "Ended",
-                json!({"cause":"gpu.lost","occupied_ms":50,"exit":null}),
-            );
+            ended(&mut script, "gpu.lost", 50, None);
         }
         let view = poll_builder(&task, script, false);
         assert_eq!(view["status"], "failed");
@@ -549,17 +526,12 @@ fn builder_failure_and_cancellation_never_invent_tool_results() {
 #[test]
 fn published_builder_results_keep_safe_output_metadata_and_omit_private_costs() {
     let mut script = builder(json!({"GivenUp":{"why":"gpu.exited"}}));
-    attempt(
-        &mut script,
-        "Ended",
-        json!({"cause":"gpu.exited","occupied_ms":4200,"exit":3}),
-    );
-    let seen = &mut script["gpu.result.read"]["result"]["output"];
+    ended(&mut script, "gpu.exited", 4200, Some(3));
+    let seen = gpu_result(&mut script);
     seen["costs"] = json!([{"seconds":42,"cash":555555,"observed":{"machine":id(0x99),"worker_model":"SECRET_WORKER_MODEL"}}]);
     seen["order"]["outputs"] = json!([[1,"partial.log",{"hash":vec![0xabu8;32],"bytes":42,"declared":true,"refused":null}]]);
     publish(&mut script, "gpu.exited");
-    let (_door, server) = serve(script.clone());
-    let task = issue(&server, "gpu.order.authorize");
+    let task = builder_task(&script);
     let view = poll_builder(&task, script, false);
     assert_eq!(view["status"], "completed");
     assert_eq!(view["lastUpdatedAt"], "1970-01-01T00:00:02.500Z");
@@ -580,18 +552,12 @@ fn published_builder_results_keep_safe_output_metadata_and_omit_private_costs() 
 fn incomplete_or_mismatched_builder_publication_is_indistinguishable_from_a_missing_task() {
     let mut script = builder(json!("Done"));
     publish(&mut script, "PASS");
-    let (_door, server) = serve(script.clone());
-    let task = issue(&server, "gpu.order.authorize");
+    let task = builder_task(&script);
     let reject = |path: &str, value| {
         let mut wrong = script.clone();
         *wrong.pointer_mut(path).unwrap() = value;
         let (_door, s) = serve(wrong);
-        let poll = ask(&s, "tasks/get", json!({"taskId":task}));
-        assert_eq!(
-            poll["error"],
-            json!({"code":-32602,"message":"Task not found"}),
-            "{path}"
-        );
+        expect_missing(&s, &task, path);
     };
     for field in [
         "ticket/ticket",
