@@ -4,22 +4,9 @@
 //! instead. Message cuts can be anywhere *inside* a record, but speakers cannot share one.
 use crate::forms::{
     End, ExchangeKind, ExchangePart, ExchangeRole, ExchangeRun, MessageSeen, TurnExchange,
-    TurnRead, TurnSeen,
+    TurnSeen,
 };
 use std::collections::BTreeSet;
-
-impl TurnRead {
-    #[allow(dead_code)]
-    pub(crate) fn of(turn: Option<TurnSeen>) -> Self {
-        let exchange = turn.as_ref().and_then(project);
-        Self { turn, exchange }
-    }
-}
-
-/// Projects the inline exchange from a borrowed visible turn without cloning it.
-pub(crate) fn exchange_of(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
-    project(turn)
-}
 
 /// Compact before cutting headers. When the page also includes exchanges, reuse that projection.
 pub(crate) fn of_page(
@@ -34,7 +21,7 @@ pub(crate) fn of_page(
         let exchange = if speech_only {
             compact_speech_only(seen)?
         } else {
-            project(seen)?
+            exchange_of(seen)?
         };
         include_exchange.then_some(TurnExchange {
             turn: seen.turn,
@@ -46,7 +33,7 @@ pub(crate) fn of_page(
 
 /// Only a complete, visible exchange can replace the page's messages. The stored turn is untouched.
 pub(crate) fn compact_speech_only(turn: &mut TurnSeen) -> Option<[ExchangeRun; 2]> {
-    let [external, mut lead] = project(turn)?;
+    let [external, mut lead] = exchange_of(turn)?;
     lead.parts
         .retain(|p| matches!(p.kind, ExchangeKind::Text | ExchangeKind::ImageRef));
     if lead.parts.is_empty() {
@@ -54,7 +41,7 @@ pub(crate) fn compact_speech_only(turn: &mut TurnSeen) -> Option<[ExchangeRun; 2
         lead.parts.push(simple(ExchangeKind::Text, ""));
     }
 
-    // project requires a message boundary between speakers. Keep each endpoint's id and marks.
+    // Speakers cannot share a message. Preserve both endpoints and their marks.
     let mut messages = std::mem::take(&mut turn.messages).into_iter();
     let mut first = messages.next().expect("external message");
     let mut last = messages.next_back().expect("lead message");
@@ -106,7 +93,7 @@ fn begins_exchange(messages: &[MessageSeen]) -> bool {
         .all(|byte| bytes.next() == Some(byte))
 }
 
-fn project(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
+pub(crate) fn exchange_of(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
     if turn.end != End::Complete || turn.messages.last()?.row.end != Some(End::Complete) {
         return None;
     }
