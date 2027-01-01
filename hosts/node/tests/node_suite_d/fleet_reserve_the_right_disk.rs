@@ -1,4 +1,7 @@
 //! Plans, lease rows and the signed start must account for the same bytes on the same volume.
+#[path = "../support/fleet/mount.rs"]
+mod mount;
+
 use crate::journal::Host;
 use crate::laboratory::{self, Rig, bytes, cancel, facet, id, order, pin, reasons, world};
 use core_base::Id;
@@ -14,7 +17,7 @@ use host_node::outside::job_journal::{
 };
 use pack_gpu_jobs::fleet::admission::Generation;
 use pack_gpu_jobs::fleet::disk::{self, *};
-use pack_gpu_jobs::fleet::snapshot::{Disk, Mount, Probe, Reading};
+use pack_gpu_jobs::fleet::snapshot::{Disk, Probe};
 use pack_gpu_jobs::fleet::{self, INVENTORY, REPORT, Snapshot};
 use pack_gpu_jobs::forms::{
     AttemptPhase, AttemptRef, AttemptRow, OrderState, PassReport, Request, ScopeState, WorkloadPin,
@@ -29,24 +32,7 @@ const ON_FAST: Name = Name::new("gpu.require.disk.fast");
 
 /// A place as its machine measures it: `free` of 1000 MiB, of which 100 are kept.
 fn probe(name: &str, role: Name, volume: &str, free: u64) -> Probe {
-    Probe {
-        mount: Mount {
-            id: id(name),
-            role,
-            volume: id(volume),
-            lane: world(),
-            floor: 0,
-            booked: 0,
-            quota: None,
-        },
-        elapsed_ms: 1,
-        result: Some(Reading {
-            total: 1_000,
-            free,
-            used: 1_000 - free,
-            folders: vec![],
-        }),
-    }
+    mount::probe(id(name), role, id(volume), world(), 1_000, free)
 }
 
 fn rig(free: u64) -> Rig {

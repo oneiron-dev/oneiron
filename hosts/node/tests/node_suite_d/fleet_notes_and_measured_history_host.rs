@@ -1,6 +1,9 @@
 //! What a machine samples of its attempts, from the kernel's files and the cards' own table through the door's JSON,
 //! the machine's Gate and its serving pass, to the history another machine tells as JSON.
 
+#[path = "../support/fleet/wire.rs"]
+mod wire;
+
 use crate::laboratory::{Rig, facet, id, merged, world};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
@@ -8,19 +11,17 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{Value, ValueInForce};
 use core_pack_api::rows::scope::Moment;
-use host_node::forms::Forms;
 use host_node::outside::peaks::{Cards, Sampler};
-use pack_gpu_jobs::declaration;
 use pack_gpu_jobs::fleet::history::{HISTORY, HistoryAsk, NOTE, NoteAbout, NoteArgs, NoteRef};
 use pack_gpu_jobs::fleet::measured::{Reported, SAMPLE_PERIOD_MS};
 use pack_gpu_jobs::fleet::{REPORT, WRONG_MACHINE};
 use pack_gpu_jobs::words;
 use proofs_host::{decode, done, refused};
-use serde::Serialize;
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use wire::frame;
 
 /// The unit of the attempt `key` as the kernel shows it, with one process.
 fn unit(cgroups: &Path, key: Id, pid: u32) -> PathBuf {
@@ -33,21 +34,9 @@ fn unit(cgroups: &Path, key: Id, pid: u32) -> PathBuf {
     slice
 }
 
-/// `value` as the door takes it: its JSON, read as the form of `verb`, is the form's own bytes.
-fn frame(forms: &Forms, verb: Name, value: &impl Serialize) -> ActInput {
-    let text = serde_json::to_string(value).unwrap();
-    let args = forms.args(&verb, &text, None).unwrap().unwrap();
-    assert_eq!(args, postcard::to_allocvec(value).unwrap());
-    ActInput {
-        args,
-        ..ActInput::default()
-    }
-}
-
 #[test]
 fn adapter_round_trip() {
-    let core = core_gate::tables::core_decl().unwrap();
-    let forms = Forms::of(&core, &[declaration()], &[pack_gpu_jobs::forms]);
+    let forms = wire::forms();
     let mut rig = Rig::open();
     let (a, node) = (facet("a"), rig.node_id);
     rig.serve();

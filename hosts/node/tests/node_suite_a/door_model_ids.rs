@@ -108,16 +108,11 @@ fn references_are_local_and_refusals_name_only_what_the_caller_sent() {
     assert!(!format!("{err:?}").contains(&subject().to_hex()));
 }
 
-/// Put the numbers in this temporary vault while it is closed. No scheduling,
-/// extra host, or production verb that gives out bindings is needed.
 fn numbered_machine() -> Machine {
     let machine = Machine::new();
     machine.open().close_durably().unwrap();
     machine.at(1100);
-    let mut keys = core_secret::Keystore::open(&machine.keys()).unwrap();
-    let (_, key) = keys.file_key_for_folder(&machine.data()).unwrap();
-    let (store, mut writer) =
-        Store::open(&machine.data(), key, core_gate::open::FORMAT_STAMP).unwrap();
+    let (store, mut writer) = machine.closed_store_with_writer();
     issue(&store, &mut writer, subject());
     machine
 }
@@ -520,7 +515,7 @@ fn three_walks_in_a_line() {
         ["heron", "mill"].map(|name| node(&mut vault, name, &format!("the {name}"), place()));
     link(&mut vault, &heron, &mill, place());
     let from = EntityId(Id::from_stored(&heron.key).unwrap());
-    let from = core_base::hex::encode(&postcard::to_allocvec(&from).unwrap());
+    let from = proofs_host::seats::raw(&from);
     let ben = vault.let_in("Ben", None);
     let may = [powers::READ, WALK];
     vault.give(Holder::person(ben.person), None, &may, Reach::At(place()));

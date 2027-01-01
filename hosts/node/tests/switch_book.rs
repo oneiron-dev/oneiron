@@ -431,8 +431,17 @@ struct World {
 }
 
 impl World {
-    fn opening(machine: &Machine, now: u64, ports: Ports) -> OpenArgs {
-        OpenArgs {
+    fn opened(
+        machine: Machine,
+        books: Arc<Books>,
+        now: u64,
+        fresh: impl FreshSource + 'static,
+    ) -> Self {
+        let wire = Arc::new(Wire::default());
+        let mut ports = Ports::default();
+        ports.outside.insert(WIRE, wire.clone());
+        ports.book_authority = Some(books.clone());
+        let h = OpenArgs {
             store: StoreAt::Folder(machine.data()),
             keystore: Keystore::open(&machine.keys()).unwrap(),
             compiled: vec![declaration()],
@@ -445,36 +454,24 @@ impl World {
                 recording: Moment(now),
             },
         }
-    }
-
-    fn opened(
-        machine: Machine,
-        books: Arc<Books>,
-        line: LineId,
-        now: u64,
-        calls: u32,
-        limits: Vec<Restriction>,
-    ) -> World {
-        let wire = Arc::new(Wire::default());
-        let mut ports = Ports::default();
-        ports.outside.insert(WIRE, wire.clone());
-        ports.book_authority = Some(books.clone());
-        let h = Self::opening(&machine, now, ports).open().unwrap();
-        World {
+        .fresh(Arc::new(fresh))
+        .open()
+        .unwrap();
+        Self {
             machine,
             h,
             books,
             wire,
-            line,
+            line: LineId(id("none yet")),
             now,
-            calls,
+            calls: 0,
             slots: 9,
-            limits,
+            limits: vec![],
         }
     }
-    fn new(machine: Machine, o: &Outside, now: u64) -> World {
+    fn new(o: &Outside, now: u64, fresh: impl FreshSource + 'static) -> Self {
         let books = Arc::new(Books::new(o.keys.public(&o.authority).unwrap()));
-        let mut w = Self::opened(machine, books, LineId(id("none yet")), now, 0, vec![]);
+        let mut w = Self::opened(Machine::new(), books, now, fresh);
         w.host("pack.install", declaration().encode());
         w.tick();
         w.line = w.open_line(home());
@@ -486,15 +483,13 @@ impl World {
         copy_folder(self.machine.folder(), to.folder());
         to
     }
-    fn restored(&self, machine: Machine, calls: u32) -> World {
-        World::opened(
-            machine,
-            self.books.clone(),
-            self.line,
-            self.now,
+    fn restored(&self, machine: Machine, calls: u32) -> Self {
+        Self {
+            line: self.line,
             calls,
-            self.limits.clone(),
-        )
+            limits: self.limits.clone(),
+            ..Self::opened(machine, self.books.clone(), self.now, SecretFresh)
+        }
     }
     fn t(&mut self) -> Times {
         self.now += 1000;
@@ -777,7 +772,7 @@ impl World {
 fn fenced_cut() {
     let o = Outside::new();
     let t0 = utc("2026-10-20");
-    let mut w = World::new(Machine::new(), &o, t0);
+    let mut w = World::new(&o, t0, SecretFresh);
     w.books.manage(w.line);
     word(w.reserve(GOOGLE, "early", 5), "gate.book_frozen");
     let beside = w.open_line(Place::whole_world(id("beside")));
@@ -862,19 +857,21 @@ fn fenced_cut() {
         "line.event_changed",
     );
     assert_eq!(w.count(), (40, 20));
+    let statements = |told| [11, 12].map(|n| o.statement(hour(n), told));
+    let aws_bills = statements([&none, &aws, &none]);
+    let modal_bills = statements([&none, &none, &modal]);
     let others = [
-        (on_aws, &aws_cut, [&none, &aws, &none], (9, 8)),
-        (on_modal, &modal_cut, [&none, &none, &modal], (0, 14)),
+        (on_aws, &aws_cut, &aws_bills, (9, 8)),
+        (on_modal, &modal_cut, &modal_bills, (0, 14)),
     ];
-    for (line, cut, told, out) in others {
+    for (line, cut, [first, latest], out) in others {
         w.on(line, |w| {
             w.fenced(&o, 3, None, cut.seal());
             w.freeze();
             w.cap(10);
-            let receipts = w.import(cut, &o.statement(hour(11), told)).unwrap();
+            let receipts = w.import(cut, first).unwrap();
             assert_eq!(w.count(), out);
-            let later = o.statement(hour(12), told);
-            assert_eq!(w.import(cut, &later).unwrap(), receipts);
+            assert_eq!(w.import(cut, latest).unwrap(), receipts);
             assert_eq!(w.count(), out);
         });
     }
@@ -912,8 +909,10 @@ fn fenced_cut() {
     assert_eq!((frontier.count().held, frontier.count().spent), (40, 20));
     assert_eq!(frontier.suspended().count(), 0);
     defects(&o, &spend, &cut, [&google, &none, &none], t0);
-    for ((line, cut, told, out), suspended) in others.into_iter().zip([vec![], vec![id("op-5")]]) {
-        let read = w.on(line, |w| w.compare(cut, &o.statement(hour(12), told)));
+    for ((line, cut, [_, latest], out), suspended) in
+        others.into_iter().zip([vec![], vec![id("op-5")]])
+    {
+        let read = w.on(line, |w| w.compare(cut, latest));
         assert_eq!(read.differences, vec![]);
         let frontier = read.frontier.unwrap();
         assert_eq!((frontier.count().held, frontier.count().spent), out);
@@ -932,10 +931,8 @@ fn fenced_cut() {
     word(w.reserve(GOOGLE, "too soon", 1), "gate.book_frozen");
     w.open(&frontier, &[]).unwrap();
     word(w.import(&cut, &later), "line.book_not_frozen");
-    for (line, cut, told, _) in others {
-        w.on(line, |w| {
-            w.turn(&o, 4, (cut, &o.statement(hour(12), told)), &[])
-        });
+    for (line, cut, [_, latest], _) in others {
+        w.on(line, |w| w.turn(&o, 4, (cut, latest), &[]));
     }
 
     word(w.reserve(GOOGLE, "no room", 1), "gate.meter_no_room");
@@ -1077,7 +1074,7 @@ fn periods_and_lifetime() {
     let pacific = |label: &str| Zone::Pacific.interval(label).unwrap();
     let [october, november, december] = ["2026-10", "2026-11", "2026-12"].map(pacific);
     let change = november.0.0;
-    let mut w = World::new(Machine::new(), &o, change - 6 * HOUR);
+    let mut w = World::new(&o, change - 6 * HOUR, SecretFresh);
     w.keep_policy(60);
     w.freeze();
     // A live reservation counts against both months until the final bill arrives.
@@ -1344,7 +1341,7 @@ fn statements_and_readings() {
 fn restore_and_reverse() {
     let o = Outside::new();
     let t0 = utc("2026-10-20");
-    let mut a = World::new(Machine::new(), &o, t0);
+    let mut a = World::new(&o, t0, SecretFresh);
     let before_the_switch = a.backup();
     let none = Told::default();
     a.freeze();
@@ -1621,21 +1618,19 @@ impl FreshSource for SameOwner {
     }
 }
 
-fn owned(o: &Outside, now: u64) -> World {
-    let machine = Machine::new();
-    let args = World::opening(&machine, now, Ports::default());
-    drop(args.fresh(Arc::new(SameOwner)).open().unwrap());
-    World::new(machine, o, now)
-}
-
 fn restarted(w: World) -> World {
     drop(w.h);
-    World::opened(w.machine, w.books, w.line, w.now, w.calls, w.limits)
+    World {
+        line: w.line,
+        calls: w.calls,
+        limits: w.limits,
+        ..World::opened(w.machine, w.books, w.now, SecretFresh)
+    }
 }
 
 // Switch issuers without copying the first issuer's machine-local operation history.
 fn moved(o: &Outside, w: World) -> World {
-    let next = owned(o, w.now - HOUR);
+    let next = World::new(o, w.now - HOUR, SameOwner);
     let to = MachineId(next.h.machine());
     assert_ne!(to.0, w.h.machine());
     let World { machine, h, .. } = next;
@@ -1682,8 +1677,11 @@ fn moved(o: &Outside, w: World) -> World {
     handle.apply(change).unwrap();
     drop((store, handle));
 
-    let calls = w.calls + 1000;
-    let mut next = World::opened(machine, w.books, w.line, w.now, calls, vec![]);
+    let mut next = World {
+        calls: w.calls + 1000,
+        line: w.line,
+        ..World::opened(machine, w.books, w.now, SecretFresh)
+    };
     next.keep_policy(1000);
     next
 }
@@ -1698,7 +1696,7 @@ fn a_free_resource_goes_round() {
         .bill(("f-1", "vm-free", "proj"), ran, 0, true)
         .bill(("p-1", "vm-paid", "proj"), ran, 5, true);
     let told = [&google, &none, &none];
-    let mut a = owned(&o, t0);
+    let mut a = World::new(&o, t0, SameOwner);
     let before = a.backup();
     a.begun(&o, vec![], told);
     assert_eq!(a.count(), (0, 5));
@@ -1741,7 +1739,7 @@ fn an_excess_a_cut_brought_in_is_charged_once() {
     let (t0, none) = (utc("2026-10-20"), Told::default());
     let modal = Told::default().bill(("e-1", "vm-over", "team"), (t0, t0 + HOUR), 14, true);
     let told = [&none, &none, &modal];
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     let over = booked("over", MODAL, t0, 10, State::Ended { spent: 10 });
     w.begun(&o, vec![over.clone()], told);
     let exact = |w: &mut World| w.excess("over", EventId::at("modal.billing", "e-1").0);
@@ -1762,7 +1760,7 @@ fn an_excess_a_cut_brought_in_is_charged_once() {
         exact(&mut w);
     }
 
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     w.freeze();
     w.now += 4 * HOUR;
     let first = w.old_book(t0 + 2 * HOUR, vec![over]);
@@ -1780,7 +1778,7 @@ fn an_excess_a_cut_brought_in_is_charged_once() {
 fn an_excess_the_issuer_reported_is_charged_once() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     w.begun(&o, vec![], [&none; 3]);
     let one = w.start(GOOGLE, "n1", 10);
     let report = Reconciliation::Excess {
@@ -1822,7 +1820,7 @@ fn an_excess_the_issuer_reported_is_charged_once() {
 fn charges_that_are_alike_are_not_mixed_up() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     w.begun(&o, vec![], [&none; 3]);
     let both = [w.start(GOOGLE, "n1", 10), w.start(GOOGLE, "n2", 10)];
     w.ordinary("by hand", 4);
@@ -1869,7 +1867,7 @@ fn ordinary_holds_are_told_and_never_dropped() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
     let told = [&none; 3];
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     w.begun(&o, vec![], told);
     let sent = w.ordinary("send one", 5);
     w.tick();
@@ -1910,7 +1908,7 @@ fn ordinary_holds_are_told_and_never_dropped() {
     let last = w.last_book(&[]);
     let mut w = moved(&o, w);
     // Matching totals do not prove that the individual holds match.
-    let mut other = owned(&o, t0);
+    let mut other = World::new(&o, t0, SameOwner);
     assert_eq!(other.line, w.line);
     other.calls = 700;
     other.begun(&o, vec![], told);
@@ -1939,7 +1937,7 @@ fn a_copy_takes_ordinary_holds_as_told() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
     let told = [&none; 3];
-    let mut a = owned(&o, t0);
+    let mut a = World::new(&o, t0, SameOwner);
     let (before, earlier) = (a.backup(), a.backup());
     a.begun(&o, vec![], told);
     let first = a.calls + 1;
@@ -2097,7 +2095,7 @@ fn round(carried: &[Carried], moves: &[bool]) {
             Carried::WrittenOff(_) => {}
         }
     }
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     let before = w.backup();
     w.begun(&o, bookings, [&first, &none, &none]);
     for (n, one) in carried.iter().enumerate() {

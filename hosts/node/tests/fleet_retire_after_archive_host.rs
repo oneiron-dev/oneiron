@@ -1,6 +1,10 @@
 //! A retirement is durable across loss of a disk, a permit or the process itself.
 #[path = "node_service/jobs.rs"]
 mod jobs;
+#[path = "support/fleet/mount.rs"]
+mod mount;
+#[path = "support/fleet/sample.rs"]
+mod sample;
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -13,7 +17,6 @@ use jobs::frame;
 use pack_gpu_jobs::fleet;
 use pack_gpu_jobs::fleet::admission::Generation;
 use pack_gpu_jobs::fleet::retire::*;
-use pack_gpu_jobs::fleet::snapshot::{Load, Mount, Probe, Reading, Sample, Stamp};
 use proofs_host::{Vault, decode, done};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -312,49 +315,14 @@ impl Pair {
 
     fn beat(&mut self) {
         self.seq += 1;
-        let mount = |name: &str, role| Mount {
-            id: id(name),
-            role,
-            volume: id("disk"),
-            lane: lane(),
-            floor: 0,
-            booked: 0,
-            quota: None,
-        };
-        let mounts = [
-            mount("data", Name::new("data")),
-            mount("kept", ROLE_ARCHIVE),
+        let stamp = sample::stamp(&mut self.node, BOOT, self.seq);
+        let probe =
+            |name: &str, role| mount::probe(id(name), role, id("disk"), lane(), 200_000, 150_000);
+        let probes = vec![
+            probe("data", Name::new("data")),
+            probe("kept", ROLE_ARCHIVE),
         ];
-        let probe = |mount| Probe {
-            mount,
-            elapsed_ms: 1,
-            result: Some(Reading {
-                total: 200_000,
-                free: 150_000,
-                used: 50_000,
-                folders: vec![],
-            }),
-        };
-        let sample = Sample {
-            stamp: Stamp {
-                machine: self.node.this_machine().id,
-                membership: BOOT.membership,
-                boot: BOOT.boot,
-                seq: self.seq,
-                at: Moment(self.node.now()),
-            },
-            load: Load {
-                threads: None,
-                ram: None,
-                unheld_mib: None,
-                load_milli: None,
-                pressure: None,
-                cards: vec![],
-                running: vec![],
-                strengths: vec![],
-            },
-            probes: mounts.into_iter().map(probe).collect(),
-        };
+        let sample = sample::idle(stamp, probes);
         let sample = frame(&self.forms, fleet::REPORT, &sample);
         let sent = self.node.owner_frame(fleet::REPORT, sample, lane());
         done(sent, &fleet::REPORT);

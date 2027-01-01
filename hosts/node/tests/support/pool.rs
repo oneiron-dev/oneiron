@@ -2,6 +2,8 @@
 //! The carrier needs both its own grant and the owner's signed spending limit.
 #[path = "limit.rs"]
 mod limit;
+#[path = "fleet/sample.rs"]
+mod sample;
 
 use core_gate::{meter::Stage, types::Times};
 use core_grant::Reach;
@@ -16,9 +18,9 @@ use pack_gpu_jobs::fleet::{
     self,
     admission::Generation,
     pool::{self, Account, Cash, Period, Reading},
-    snapshot::{Load, Sample, Stamp},
 };
 use proofs_host::{Vault, done};
+pub use sample::stamp;
 use std::collections::BTreeMap;
 
 pub const MINUTE: u64 = 60_000;
@@ -102,31 +104,8 @@ pub fn configure(v: &mut Vault, place: Place, accounts: &[&str], extra: &[Name])
     line
 }
 
-pub fn stamp(v: &mut Vault, Generation { membership, boot }: Generation, seq: u64) -> Stamp {
-    Stamp {
-        machine: v.this_machine().id,
-        membership,
-        boot,
-        seq,
-        at: Moment(v.now()),
-    }
-}
-
 pub fn enrol(v: &mut Vault, generation: Generation) {
-    let sample = Sample {
-        stamp: stamp(v, generation, 1),
-        load: Load {
-            threads: None,
-            ram: None,
-            unheld_mib: None,
-            load_milli: None,
-            pressure: None,
-            cards: vec![],
-            running: vec![],
-            strengths: vec![],
-        },
-        probes: vec![],
-    };
+    let sample = sample::idle(stamp(v, generation, 1), vec![]);
     done(
         v.as_the_machine(fleet::REPORT, &sample, log_place()),
         &fleet::REPORT,
