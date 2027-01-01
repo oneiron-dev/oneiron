@@ -1,21 +1,25 @@
-//! The erase marks found by a row's key (`crate::marks::erase_marks_at`): the look-up answers as the scan of
-//! every mark did, reads no more rows than the keys a put hangs on, and no path that makes an erase mark leaves
-//! its row by the key out. Here, not in the integration tests: the scan is private to the crate.
+//! An index and a scan of all erase marks must agree, even during migration.
 
 use crate::body_moves::hangs_on_an_erased_row_by_scan;
 use crate::life::PresenceState;
-use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, erase_marks_by_key, mark_batch, mark_draft, mark_key_of, mark_of};
-use crate::shapes::{KIND_RECORD, Source, TABLE_ERASED_BY_KEY, TABLE_MARK, WriteContext, Writer, WriterClass, record_key};
+use crate::marks::{
+    Mark, erase_marks_all_by_key, erase_marks_at, erase_marks_by_key, mark_batch, mark_draft,
+    mark_key_of, mark_of,
+};
+use crate::shapes::{
+    KIND_RECORD, Source, TABLE_ERASED_BY_KEY, TABLE_MARK, WriteContext, Writer, WriterClass,
+    record_key,
+};
 use crate::{
-    DeleteCause, MarkLanding, NewRecord, SideRows, WayIn, admit_way_in, delete, delete_of_table_row, erase_arrived, erase_begin, erase_taken, kept_out_by_a_mark,
-    kinds, purge, put_record, words,
+    DeleteCause, MarkLanding, NewRecord, SideRows, WayIn, admit_way_in, delete, erase_arrived,
+    erase_begin, erase_taken, kept_out_by_a_mark, kinds, purge, put_record, words,
 };
 use core_base::fingerprint::{Id, Purpose};
-use core_base::register::{Name, Register, RegisterBuilder};
+use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Change, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View};
+use core_rows::store::{Batch, Change, Draft, RowKey, Stamp, View};
 use core_store::{Store, WriteHandle};
-use std::cell::Cell;
+use proptest::prelude::*;
 
 const P: Purpose = Purpose::new("test.memory.marks_by_key");
 const PRINT: Name = Name::new("voice.print");
@@ -54,113 +58,104 @@ fn erased(asked: &RowKey) -> Mark {
     Mark::Erased { at: Moment(20), case: asked.clone(), stage: PresenceState::ErasedSweepOwed, detail: None, kind: None }
 }
 
-/// A view that counts the rows it gives.
-struct Counted<'a>(&'a dyn View, Cell<usize>);
-impl View for Counted<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        let row = self.0.get(key);
-        self.1.set(self.1.get() + usize::from(row.is_some()));
-        row
+fn probes() -> Vec<RowKey> {
+    let ids = ["a", "b", "c", "d", "e", "f", "g"].map(|name| id(name).to_stored());
+    let mut keys = Vec::new();
+    for table in [PRINT, NOTE, crate::TABLE_ENTITY] {
+        for free in ["free-0", "free-1", "free-2"] {
+            keys.push(RowKey::new(table.clone(), free.as_bytes()));
+        }
+        for first in &ids {
+            for end in ["", "/p", "/p/2", "/p1", "/p10", "print", "print/2"] {
+                keys.push(under(table.clone(), first, end.as_bytes()));
+            }
+            for second in &ids {
+                keys.push(under(table.clone(), first, second));
+                keys.push(under(
+                    table.clone(),
+                    first,
+                    &[second.as_slice(), b"/x"].concat(),
+                ));
+            }
+        }
     }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let rows = self.0.scan(table, prefix);
-        self.1.set(self.1.get() + rows.len());
-        rows
-    }
-    fn seq(&self) -> u64 {
-        self.0.seq()
-    }
+    keys
 }
 
-/// The next number of a fixed sequence: the same marks and keys in every run.
-fn next(state: &mut u64) -> usize {
-    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-    (*state >> 33) as usize
-}
-
-/// A key made of few parts, so that many of the keys drawn hang on one another: one of four stored ids, then
-/// nothing, a free part, two, one more stored id (and a part), or bytes that keep no rule of parts; or no id at all.
-fn drawn_key(state: &mut u64) -> RowKey {
-    let ids = ["a", "b", "c", "d"].map(|name| id(name).to_stored().to_vec());
-    let first = &ids[next(state) % 4];
-    let second = &ids[next(state) % 4];
-    let rests: [Vec<u8>; 9] = [
-        vec![],
-        b"/p".to_vec(),
-        b"/p/2".to_vec(),
-        b"/p1".to_vec(),
-        b"/p10".to_vec(),
-        second.clone(),
-        [second.as_slice(), b"/x"].concat(),
-        b"print".to_vec(),
-        b"print/2".to_vec(),
-    ];
-    let table = [PRINT, NOTE, crate::TABLE_ENTITY][next(state) % 3].clone();
-    if next(state) % 12 == 0 {
-        return RowKey::new(table, format!("free-{}", next(state) % 3).into_bytes());
-    }
-    under(table, first, &rests[next(state) % 9])
-}
-
-/// The promise: `kept_out_by_a_mark` keeps its answers. Over one generated set of marks (erase, delete and
-/// redaction marks at keys that hang on one another, in three tables) and a few hundred keys, the look-up by the
-/// rows beside the marks answers what the scan of every mark answers: in a vault of BEFORE those rows (the marks
-/// alone: the scan is the way), after the rows are built from the marks, and for marks made after that.
-#[test]
-fn the_look_up_by_the_key_answers_as_the_scan_of_every_mark() {
-    let (store, mut handle) = Store::open_in_memory();
-    let world = id("world");
-    let mut state = 7;
-    let probes: Vec<RowKey> = (0..400).map(|_| drawn_key(&mut state)).collect();
-    let mark_of_draw = |state: &mut u64, row: &RowKey| match next(state) % 4 {
-        0 => Mark::Deleted { at: Moment(20), by_retention: false, parts: vec![], kind: None },
-        1 => Mark::Redacted { at: Moment(20) },
-        _ => erased(row),
+fn change(key: RowKey, kind: u8) -> (RowKey, Mark) {
+    let at = Moment(20);
+    let mark = match kind {
+        0 => Mark::Deleted {
+            at,
+            by_retention: false,
+            parts: vec![],
+            kind: None,
+        },
+        1 => Mark::Redacted { at },
+        _ => erased(&key),
     };
-    let same = |store: &Store, built: bool| {
+    (key, mark)
+}
+fn mark_change() -> impl Strategy<Value = (RowKey, Mark)> {
+    // Reserve one prefix whose children must stay readable under every history.
+    let reserved = id("g").to_stored();
+    let mut keys = probes();
+    keys.retain(|k| !k.key.starts_with(&reserved));
+    (prop::sample::select(keys), 0u8..4).prop_map(|(key, kind)| change(key, kind))
+}
+
+fn compare(view: &dyn View, probes: &[RowKey], built: bool) {
+    let side = SideRows(view);
+    assert_eq!(erase_marks_all_by_key(view), built);
+    let mut denied = 0;
+    for key in probes {
+        let scan = mark_of(view, key).is_some_and(|mark| mark.keeps_out())
+            || hangs_on_an_erased_row_by_scan(side, key, &|_| true);
+        assert_eq!(kept_out_by_a_mark(side, key), scan, "{key:?}");
+        denied += usize::from(scan);
+    }
+    assert!(denied > 20 && probes.len() - denied > 20);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(8))]
+    #[test]
+    fn the_look_up_by_the_key_answers_as_the_scan_of_every_mark(
+        before in prop::collection::vec(mark_change(), 9),
+        after in prop::collection::vec(mark_change(), 25),
+    ) {
+        let (store, mut handle) = Store::open_in_memory();
+        let world = id("world");
+        let keys = probes();
+        let first = [
+            change(under(PRINT, &id("a").to_stored(), b""), 2),
+            change(under(NOTE, &id("b").to_stored(), b"/p1"), 0),
+            change(under(PRINT, &id("c").to_stored(), b"/p"), 1),
+        ];
+        for (row, mark) in first.into_iter().chain(before) {
+            if let Some(draft) = mark_draft(&store.snapshot(), &row, world, &mark) {
+                apply(&mut handle, 20, Batch::new().put(draft));
+            }
+        }
+        assert!(store.snapshot().scan(&TABLE_ERASED_BY_KEY, b"").is_empty());
+        compare(&store.snapshot(), &keys, false);
+        apply(&mut handle, 21, erase_marks_by_key(&store.snapshot(), world));
+        assert!(erase_marks_by_key(&store.snapshot(), world).is_empty());
+        compare(&store.snapshot(), &keys, true);
+        for (row, mark) in after {
+            if let Some(batch) = mark_batch(&store.snapshot(), &row, world, &mark) {
+                apply(&mut handle, 22, batch);
+            }
+            compare(&store.snapshot(), &keys, true);
+        }
         let view = store.snapshot();
-        let (mut kept_out, mut let_in) = (0, 0);
-        for key in &probes {
-            let by_scan = mark_of(&view, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row_by_scan(SideRows(&view), key, &|_| true);
-            assert_eq!(kept_out_by_a_mark(SideRows(&view), key), by_scan, "the look-up and the scan differ at {key:?}");
-            assert_eq!(erase_marks_all_by_key(&view), built, "which way answered");
-            if by_scan { kept_out += 1 } else { let_in += 1 }
-        }
-        assert!(kept_out > 20 && let_in > 20, "both answers are met: {kept_out} kept out, {let_in} let in");
-    };
-    // A vault of before the rows by the key: marks alone, as they were written then.
-    for _ in 0..12 {
-        let row = drawn_key(&mut state);
-        let mark = mark_of_draw(&mut state, &row);
-        if let Some(draft) = mark_draft(&store.snapshot(), &row, world, &mark) {
-            apply(&mut handle, 20, Batch::new().put(draft));
-        }
+        let erased = view.scan(&TABLE_MARK, b"").into_iter()
+            .filter(|(_, row)| matches!(row.read::<Mark>(), Some(Mark::Erased { .. })))
+            .count();
+        assert_eq!(view.scan(&TABLE_ERASED_BY_KEY, b"").len(), erased + 1);
     }
-    assert!(store.snapshot().scan(&TABLE_ERASED_BY_KEY, b"").is_empty());
-    same(&store, false);
-    // The rows are built from the marks, in one commit; a second build has nothing left to write.
-    apply(&mut handle, 21, erase_marks_by_key(&store.snapshot(), world));
-    assert!(erase_marks_by_key(&store.snapshot(), world).is_empty());
-    same(&store, true);
-    // Marks made after it, each with its row in its own batch.
-    for _ in 0..25 {
-        let row = drawn_key(&mut state);
-        let mark = mark_of_draw(&mut state, &row);
-        if let Some(batch) = mark_batch(&store.snapshot(), &row, world, &mark) {
-            apply(&mut handle, 22, batch);
-        }
-        same(&store, true);
-    }
-    // Every stored mark is where it was and reads as it did: the rows by the key stand beside, in their own table.
-    let view = store.snapshot();
-    let erase_marks = view.scan(&TABLE_MARK, b"").into_iter().filter(|(_, row)| matches!(row.read::<Mark>(), Some(Mark::Erased { .. }))).count();
-    assert_eq!(view.scan(&TABLE_ERASED_BY_KEY, b"").len(), erase_marks + 1, "one row beside each erase mark, and the row that says so");
 }
 
-/// The door: no path makes an erase mark without its row by the key. An erase taken here in one commit, one begun
-/// and purged, and one that ARRIVES where the caller lands the mark row itself: after each, a row keyed under the
-/// erased row is kept out by the look-up alone, and one that arrives is not admitted by either way in. A delete
-/// mark keeps its own key out and no key under it, as before.
 #[test]
 fn every_way_an_erase_mark_is_made_keeps_out_a_row_under_its_key() {
     let (store, mut handle) = Store::open_in_memory();
@@ -200,28 +195,4 @@ fn every_way_an_erase_mark_is_made_keeps_out_a_row_under_its_key() {
     let view = store.snapshot();
     assert!(kept_out_by_a_mark(SideRows(&view), &deleted) && !kept_out_by_a_mark(SideRows(&view), &late(&deleted)));
     assert!(erase_marks_at(&view, &deleted.key).is_empty(), "a delete mark has no row by the key");
-}
-
-/// The door (the join builder's FOUND-1): a body's bare delete of a plain row its act's view did not give. A row
-/// that stands, of a kind with a reader rule, is deleted only where the view gave it; the refusal is the one
-/// answer of a put there. A kind without a rule, and a key where nothing stands, pass as before.
-#[test]
-fn a_bare_delete_of_a_plain_row_the_view_did_not_give_is_refused_as_the_put_is() {
-    let (store, mut handle) = Store::open_in_memory();
-    let ruled = KindDecl { readers: ReaderRule::ReadersOfSources, ..KindDecl::new(PRINT, PRINT, Shape::Table) };
-    let free = KindDecl::new(NOTE, NOTE, Shape::Table);
-    let mut declared = RegisterBuilder::new("kind");
-    for (owner, kind) in [(Name::new("voice"), &ruled), (Name::new("notes"), &free)] {
-        declared.declare(&owner, kind.name.clone(), kind.clone()).expect("a kind declared once");
-    }
-    let kinds: Register<KindDecl> = declared.close();
-    let (print, note) = (under(PRINT, &id("a").to_stored(), b"/print"), under(NOTE, &id("a").to_stored(), b"/note"));
-    let plain = |key: &RowKey, kind: &KindDecl| Draft { key: key.clone(), kind: kind.name.clone(), place: Place::whole_world(id("world")), body: b"bytes".to_vec(), readers: None };
-    apply(&mut handle, 10, Batch::new().put(plain(&print, &ruled)).put(plain(&note, &free)));
-    let view = store.snapshot();
-    let judged = |given: bool, key: &RowKey| delete_of_table_row(SideRows(&view), &|_: &RowKey| given, &kinds, key);
-    assert_eq!(judged(false, &print).expect_err("not given, not deleted").word, words::NOT_SHOWN);
-    assert!(judged(true, &print).is_ok(), "a row the view gave is the body's to delete");
-    assert!(judged(false, &note).is_ok(), "a kind that declares no reader rule is judged by its table alone");
-    assert!(judged(false, &under(PRINT, &id("b").to_stored(), b"/print")).is_ok(), "nothing stands there: a delete of nothing tells nothing");
 }

@@ -1,749 +1,576 @@
-//! Row document-fork-keeps-the-tree: a document's layout belongs to the same line as its text. A fork takes it as it
-//! stood, whatever the layout, and what is changed on either line stays there until it is brought in; the text of a
-//! block is characters, so two writers of one block keep both edits; a change of both bodies is one move, and is taken
-//! back by new operations; an exact version is kept frozen where the kind asks for it, and an erase reaches them all.
-
-use super::body_moves::{Vault, everyone, human, page_kind};
-use super::erased_with::register;
-use super::text_ops::{a_page, op_rows_of, read, replace, two_machines};
+use super::fixture::{Vault, everyone, human, register};
+use super::layout_ops::{Line, child, set};
+use super::text_ops::{op_rows_of, read, replace};
+use core_base::register::Name;
 use core_memory::layout_ops::{
-    edit_cut, edit_layout, fork_cut, freeze, import_cut, layout_op_key, layout_op_of_key,
-    read_layout, take_back,
+    edit_cut, fork_cut, freeze, import_cut, layout_op_key, layout_op_of_key, read_layout, take_back,
 };
 use core_memory::text_ops::op_key;
 use core_memory::words::{FREEZE_NOT_DECLARED, NOT_SHOWN};
 use core_memory::*;
-use core_rows::document::{DocumentId, DocumentRead, OpId, TextChange, Version};
+use core_rows::document::{CharSpan, DocumentRead};
 use core_rows::layout::{
-    CellValue, ChildPlace, ContainerId, DocumentCut, DocumentEdits, DocumentLayout, LayoutChange,
-    LayoutRead, change_of_this_call,
+    CellValue, ChildPlace, ContainerId, CutWritten, DocumentCut, DocumentEdits, DocumentLayout::*,
+    LayoutChange, LayoutRead, change_of_this_call,
 };
-use core_rows::memory::Query;
-use core_rows::store::{Batch, KindDecl, View, Want};
+use core_rows::store::{Batch, View, Want};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
-const TREE: DocumentLayout = DocumentLayout::Tree;
-const NOTE: core_base::register::Name = core_base::register::Name::new("text.note");
+const NOTE: Name = Name::new("text.note");
+const SOURCE: Source = Source::UserStated;
 
-fn laid_out(layout: DocumentLayout) -> KindDecl {
-    page_kind().laid_out_as(layout)
-}
-
-/// `changes` made on `line` at `at`, and landed.
-fn change(
-    v: &mut Vault,
-    layout: DocumentLayout,
-    moment: u64,
-    line: DocumentId,
-    at: &Version,
-    changes: Vec<LayoutChange>,
-) -> (Version, Batch) {
-    let (kind, cx, source) = (laid_out(layout), human(moment), Source::UserStated);
-    let made = edit_layout(&v.view(), &kind, &cx, line, at, changes, source, &[]);
-    let (version, batch) = made.expect("the layout edit");
-    v.apply(&cx, batch.clone());
-    (version, batch)
-}
-
-fn at(
-    v: &Vault,
-    layout: DocumentLayout,
-    line: DocumentId,
-    version: Option<&Version>,
-) -> LayoutRead {
-    let read = read_layout(&v.view(), &laid_out(layout), line, version, None);
-    read.expect("the layout reads")
-}
-
-fn now(v: &Vault, layout: DocumentLayout, line: DocumentId) -> LayoutRead {
-    at(v, layout, line, None)
-}
-
-/// The cut a line stands at.
-fn cut(v: &Vault, layout: DocumentLayout, line: DocumentId) -> DocumentCut {
-    DocumentCut {
-        text: read(v, line, None).version,
-        layout: Some(now(v, layout, line).version),
-    }
-}
-
-fn fork(v: &mut Vault, layout: DocumentLayout, moment: u64, line: DocumentId) -> DocumentId {
-    let (cx, at) = (human(moment), read(v, line, None).version);
-    let opened = fork_document(&v.view(), &laid_out(layout), &cx, line, &at);
-    let (fork, batch) = opened.expect("the fork");
-    v.apply(&cx, batch);
-    fork
-}
-
-/// `from` as it stands brought into `into`.
-fn bring_in(
-    v: &mut Vault,
-    layout: DocumentLayout,
-    moment: u64,
-    into: DocumentId,
-    from: DocumentId,
-) -> DocumentCut {
-    let (cx, at) = (human(moment), cut(v, layout, from));
-    let brought = import_cut(&v.view(), &laid_out(layout), &cx, into, from, &at);
-    let (after, batch) = brought.expect("the import");
-    v.apply(&cx, batch);
-    after
-}
-
-fn child(parent: ContainerId, after: Option<OpId>) -> LayoutChange {
-    let at = ChildPlace { parent, after };
-    LayoutChange::Insert { at }
-}
-
-/// The child the call's change `n` puts in.
 fn new(n: usize) -> ContainerId {
     ContainerId::made_by(change_of_this_call(n))
 }
 
-/// `insert` in place of the characters `from..to` of the block's text as `read` gives it.
 fn write(
-    read: &LayoutRead,
+    view: &LayoutRead,
     block: ContainerId,
     from: usize,
     to: usize,
     insert: &str,
 ) -> LayoutChange {
-    let none = DocumentRead::default();
-    let change = replace(read.texts.get(&block).unwrap_or(&none), from, to, insert);
+    let empty = DocumentRead::default();
+    let original = view.texts.get(&block).unwrap_or(&empty);
+    let change = replace(original, from, to, insert);
     LayoutChange::Text { block, change }
 }
 
-fn first_words(block: ContainerId, words: &str) -> LayoutChange {
+fn first(block: ContainerId, words: &str) -> LayoutChange {
     write(&LayoutRead::default(), block, 0, 0, words)
 }
 
-fn text(read: &LayoutRead, block: ContainerId) -> &str {
-    read.texts.get(&block).map_or("", |text| text.text.as_str())
+fn map(root: ContainerId, name: &str) -> LayoutChange {
+    set(root, name, Some(CellValue::Map))
 }
 
-fn map(map: ContainerId, name: &str) -> LayoutChange {
-    let value = Some(CellValue::Map);
-    LayoutChange::Set {
-        map,
-        name: name.into(),
-        value,
-    }
+fn text(view: &LayoutRead, block: ContainerId) -> &str {
+    view.texts.get(&block).map_or("", |r| r.text.as_str())
 }
 
-/// Two places of a document, `one` and `two`, of any layout: two blocks with a text each, or two words of a marked one.
-fn two_places(layout: DocumentLayout, root: ContainerId) -> Vec<LayoutChange> {
-    match layout {
-        DocumentLayout::MarkedText => Vec::new(),
-        DocumentLayout::Map => {
-            let block = |name| ContainerId::named(root, name);
-            vec![
-                map(root, "a"),
-                first_words(block("a"), "one"),
-                map(root, "b"),
-                first_words(block("b"), "two"),
-            ]
+impl Line {
+    fn cut(self, v: &Vault) -> DocumentCut {
+        DocumentCut {
+            text: read(v, self.doc, None).version,
+            layout: Some(self.now(v).version),
         }
-        DocumentLayout::MovableList | DocumentLayout::Tree => vec![
-            child(root, None),
-            first_words(new(0), "one"),
-            child(root, Some(change_of_this_call(0))),
-            first_words(new(2), "two"),
-        ],
     }
-}
 
-fn blocks(read: &LayoutRead, layout: DocumentLayout, root: ContainerId) -> Vec<ContainerId> {
-    match layout {
-        DocumentLayout::Map => ["a", "b"].map(|n| ContainerId::named(root, n)).to_vec(),
-        _ => read.containers[&root].children.clone(),
+    fn fork(self, v: &mut Vault, moment: u64) -> (Self, Batch) {
+        let cx = human(moment);
+        let at = read(v, self.doc, None).version;
+        let (doc, batch) = fork_document(&v.view(), &self.kind(), &cx, self.doc, &at).unwrap();
+        v.apply(&cx, batch.clone());
+        (Self { doc, ..self }, batch)
     }
-}
 
-/// What `word` says at the place `n`: written after the block's text, or as the mark over the word.
-fn say(
-    read: &LayoutRead,
-    layout: DocumentLayout,
-    root: ContainerId,
-    n: usize,
-    word: &str,
-) -> LayoutChange {
-    if layout != DocumentLayout::MarkedText {
-        return write(read, blocks(read, layout, root)[n], 3, 3, word);
+    fn import(self, v: &mut Vault, moment: u64, from: Self) {
+        let cx = human(moment);
+        let at = from.cut(v);
+        let imported = import_cut(&v.view(), &self.kind(), &cx, self.doc, from.doc, &at);
+        let (after, batch) = imported.unwrap();
+        v.apply(&cx, batch);
+        assert_eq!(self.cut(v), after);
     }
-    let marked = read.text.as_ref().expect("a marked text reads its text");
-    let chars = marked.places[4 * n..4 * n + 3].iter();
-    LayoutChange::Mark {
-        chars: chars.map(over).collect(),
-        mark: NOTE,
-        value: Some(word.into()),
-    }
-}
 
-fn over(place: &core_rows::document::CharId) -> core_rows::document::CharSpan {
-    core_rows::document::CharSpan {
-        op: place.op,
-        from: place.index,
-        to: place.index + 1,
+    fn save(
+        self,
+        v: &mut Vault,
+        moment: u64,
+        base: &DocumentCut,
+        edits: DocumentEdits,
+    ) -> (CutWritten, Batch) {
+        let cx = human(moment);
+        let edit = edit_cut(
+            &v.view(),
+            &self.kind(),
+            &cx,
+            self.doc,
+            base,
+            edits,
+            SOURCE,
+            &[],
+        );
+        let (changed, batch) = edit.unwrap();
+        let mut keys = BTreeSet::new();
+        for want in &batch.wants {
+            if let Want::Put(draft) = want {
+                assert!(keys.insert(&draft.key), "duplicate write {:?}", draft.key);
+            }
+        }
+        v.apply(&cx, batch.clone());
+        assert_eq!(self.cut(v), changed.after);
+        (changed, batch)
     }
-}
 
-/// What each of the two places says beside its first text.
-fn said(read: &LayoutRead, layout: DocumentLayout, root: ContainerId) -> [String; 2] {
-    if layout != DocumentLayout::MarkedText {
-        let blocks = blocks(read, layout, root);
-        return [0, 1].map(|n| text(read, blocks[n])[3..].to_string());
+    fn undo(self, v: &mut Vault, changed: CutWritten) -> Batch {
+        let cx = human(40);
+        let (before, after) = (&changed.before, &changed.after);
+        let back = take_back(
+            &v.view(),
+            &self.kind(),
+            &cx,
+            self.doc,
+            before,
+            after,
+            SOURCE,
+        );
+        let (now, batch) = back.unwrap();
+        v.apply(&cx, batch.clone());
+        assert_eq!(self.cut(v), now);
+        batch
     }
-    let places = &read.text.as_ref().expect("its text").places;
-    [0, 1].map(|n| {
-        let run = read.marks.iter().find(|run| run.from == places[4 * n]);
-        run.map(|run| run.marks[&NOTE].clone()).unwrap_or_default()
-    })
+
+    fn two_places(self) -> Vec<LayoutChange> {
+        let root = self.root();
+        match self.layout {
+            MarkedText => vec![],
+            Map => ["a", "b"]
+                .into_iter()
+                .zip(["one", "two"])
+                .flat_map(|(name, word)| {
+                    [map(root, name), first(ContainerId::named(root, name), word)]
+                })
+                .collect(),
+            MovableList | Tree => vec![
+                child(root, None),
+                first(new(0), "one"),
+                child(root, Some(change_of_this_call(0))),
+                first(new(2), "two"),
+            ],
+        }
+    }
+
+    fn block(self, view: &LayoutRead, n: usize) -> ContainerId {
+        match self.layout {
+            Map => ContainerId::named(self.root(), ["a", "b"][n]),
+            _ => view.containers[&self.root()].children[n],
+        }
+    }
+
+    fn say(self, view: &LayoutRead, n: usize, word: &str) -> LayoutChange {
+        if self.layout != MarkedText {
+            return write(view, self.block(view, n), 3, 3, word);
+        }
+        let places = &view.text.as_ref().unwrap().places;
+        let chars = places[4 * n..4 * n + 3]
+            .iter()
+            .map(|p| CharSpan {
+                op: p.op,
+                from: p.index,
+                to: p.index + 1,
+            })
+            .collect();
+        LayoutChange::Mark {
+            chars,
+            mark: NOTE,
+            value: Some(word.into()),
+        }
+    }
+
+    fn said(self, view: &LayoutRead) -> [String; 2] {
+        [0, 1].map(|n| {
+            if self.layout != MarkedText {
+                return text(view, self.block(view, n))[3..].to_owned();
+            }
+            let from = view.text.as_ref().unwrap().places[4 * n];
+            let mark = view.marks.iter().find(|m| m.from == from);
+            mark.map(|m| m.marks[&NOTE].clone()).unwrap_or_default()
+        })
+    }
 }
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
-    /// The law of the row, for every layout: what is written on a fork and on the line it was opened from, at two
-    /// places and in either order, is read on neither of the two by the other; brought in, the line reads both; and
-    /// every version named before reads as it did.
     #[test]
     fn a_fork_of_any_layout_is_isolated_and_brings_both_sides_back(
-        layout in prop::sample::select(vec![DocumentLayout::MarkedText, DocumentLayout::Map, DocumentLayout::MovableList, TREE]),
+        layout in prop::sample::select(vec![MarkedText, Map, MovableList, Tree]),
         (left, right) in ("[a-z]{1,6}", "[a-z]{1,6}"),
         head_first in any::<bool>(),
     ) {
         let mut v = Vault::new();
-        let head = a_page(&mut v, "act-1/page", "one two");
-        let root = ContainerId::root(head.entity);
-        change(&mut v, layout, 20, head, &Version::default(), two_places(layout, root));
-        let base = now(&v, layout, head);
-        let fork = fork(&mut v, layout, 21, head);
-        let words = |read: LayoutRead| said(&read, layout, root);
-        let opened = words(now(&v, layout, fork));
-        prop_assert_eq!(opened, ["", ""], "the fork starts as its line stood");
+        let head = Line::page(&mut v, layout, "one two");
+        head.change(&mut v, 20, &Default::default(), head.two_places());
+        let base = head.now(&v);
+        let (fork, _) = head.fork(&mut v, 21);
+        prop_assert_eq!(fork.said(&fork.now(&v)), ["", ""]);
         let mut sides = [(head, 0, &left), (fork, 1, &right)];
         if !head_first {
             sides.reverse();
         }
         for (n, (line, place, word)) in sides.into_iter().enumerate() {
-            let read = now(&v, layout, line);
-            let said = say(&read, layout, root, place, word);
-            change(&mut v, layout, 30 + n as u64, line, &read.version, vec![said]);
+            let view = line.now(&v);
+            let edit = line.say(&view, place, word);
+            line.change(&mut v, 30 + n as u64, &view.version, vec![edit]);
         }
-        let (ours, theirs) = (now(&v, layout, head), now(&v, layout, fork));
-        let (on_the_line, on_the_fork) = (words(ours.clone()), words(theirs));
-        prop_assert_eq!(&on_the_line, &[left.as_str(), ""], "the fork's change is not on the line");
-        prop_assert_eq!(&on_the_fork, &["", right.as_str()], "nor the line's on the fork");
-        bring_in(&mut v, layout, 40, head, fork);
-        let both = words(now(&v, layout, head));
-        prop_assert_eq!(both, [left.as_str(), right.as_str()], "both sides stand");
-        prop_assert_eq!(at(&v, layout, head, Some(&base.version)).containers, base.containers);
-        prop_assert_eq!(words(at(&v, layout, head, Some(&ours.version))), on_the_line);
-        let source = words(now(&v, layout, fork));
-        prop_assert_eq!(source, on_the_fork, "an import leaves its source as it was");
+        let ours = head.now(&v);
+        let on_head = head.said(&ours);
+        let on_fork = fork.said(&fork.now(&v));
+        prop_assert_eq!(&on_head, &[left.as_str(), ""]);
+        prop_assert_eq!(&on_fork, &["", right.as_str()]);
+        head.import(&mut v, 40, fork);
+        prop_assert_eq!(head.said(&head.now(&v)), [left.as_str(), right.as_str()]);
+        let before = head.at(&v, Some(&base.version)).unwrap();
+        prop_assert_eq!(before.containers, base.containers);
+        let old = head.at(&v, Some(&ours.version)).unwrap();
+        prop_assert_eq!(head.said(&old), on_head);
+        prop_assert_eq!(fork.said(&fork.now(&v)), on_fork);
     }
 }
 
-/// A fork of a document whose tree nobody wrote yet holds that empty tree, by its own id: the first child put in on
-/// it, and the first one its line gets later, are each on their own line alone; so on a fork opened with its first
-/// text change, and on a fork of the fork.
 #[test]
-fn the_first_child_of_an_empty_tree_put_in_on_a_fork_is_that_forks_alone() {
+fn empty_forks_keep_their_first_children_and_nested_forks_keep_their_base() {
     let mut v = Vault::new();
-    let head = a_page(&mut v, "act-1/page", "one two");
-    let root = ContainerId::root(head.entity);
-    let opened = fork(&mut v, TREE, 20, head);
-    let words = read(&v, head, None);
-    let (cx, source) = (human(21), Source::UserStated);
+    let head = Line::page(&mut v, Tree, "one two");
+    let root = head.root();
+    let (opened, _) = head.fork(&mut v, 20);
+    let words = read(&v, head.doc, None);
     let changes = vec![replace(&words, 0, 3, "a")];
-    let edited = fork_and_edit(
-        &v.view(),
-        &laid_out(TREE),
+    let (view, kind, cx) = (v.view(), head.kind(), human(21));
+    let edit = fork_and_edit(
+        &view,
+        &kind,
         &cx,
-        head,
+        head.doc,
         &words.version,
         changes,
-        source,
+        SOURCE,
         &[],
     );
-    let (with_text, _, batch) = edited.expect("the fork with its first change");
+    let (doc, _, batch) = edit.unwrap();
+    let with_text = Line { doc, ..head };
     v.apply(&cx, batch);
-    let empty = Version::default();
     for (n, line) in [head, opened, with_text].into_iter().enumerate() {
-        let blank = now(&v, TREE, line);
-        assert!(blank.containers[&root].children.is_empty(), "line {n}");
-        let first = vec![child(root, None), first_words(new(0), &format!("line {n}"))];
-        change(&mut v, TREE, 30 + n as u64, line, &empty, first);
+        assert!(line.now(&v).containers[&root].children.is_empty());
+        let edits = vec![child(root, None), first(new(0), &format!("line {n}"))];
+        line.change(&mut v, 30 + n as u64, &Default::default(), edits);
     }
-    let nested = fork(&mut v, TREE, 40, opened);
-    let of_fork = now(&v, TREE, opened);
-    let read_now = now(&v, TREE, nested);
-    assert_eq!(
-        read_now.containers, of_fork.containers,
-        "a fork of the fork"
-    );
-    let second = vec![child(root, None), first_words(new(0), "nested")];
-    change(&mut v, TREE, 41, nested, &read_now.version, second);
-    let words_of = |line| {
-        let read = now(&v, TREE, line);
-        let children = read.containers[&root].children.iter();
-        children
-            .map(|block| text(&read, *block).to_string())
+    let (nested, _) = opened.fork(&mut v, 40);
+    let before = nested.now(&v);
+    assert_eq!(before.containers, opened.now(&v).containers);
+    let add = vec![child(root, None), first(new(0), "nested")];
+    nested.change(&mut v, 41, &before.version, add);
+    let words = |line: Line| {
+        let view = line.now(&v);
+        view.containers[&root]
+            .children
+            .iter()
+            .map(|id| text(&view, *id).to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(words_of(head), ["line 0"]);
-    assert_eq!(words_of(opened), ["line 1"]);
-    assert_eq!(words_of(with_text), ["line 2"]);
-    assert_eq!(words_of(nested), ["nested", "line 1"]);
-    assert_eq!(
-        read(&v, with_text, None).text,
-        "a two",
-        "its text change stands"
-    );
+    assert_eq!(words(head), ["line 0"]);
+    assert_eq!(words(opened), ["line 1"]);
+    assert_eq!(words(with_text), ["line 2"]);
+    assert_eq!(words(nested), ["nested", "line 1"]);
+    assert_eq!(read(&v, doc, None).text, "a two");
 }
 
-/// What waits and what a version names are asked of one line: an operation of a fork that waits for its cause is named
-/// by a read of the fork and of no other line, and a version of one line is none of another's until it was brought in.
 #[test]
-fn what_waits_and_a_pinned_version_are_of_their_own_line() {
-    let (mut a, mut b, head) = two_machines("one two");
-    let root = ContainerId::root(head.entity);
-    let (_, base) = change(
-        &mut a,
-        TREE,
-        20,
-        head,
-        &Version::default(),
-        two_places(TREE, root),
-    );
-    let (cx, words) = (human(21), read(&a, head, None).version);
-    let opened = fork_document(&a.view(), &laid_out(TREE), &cx, head, &words);
-    let (fork, opened) = opened.expect("the fork");
-    a.apply(&cx, opened.clone());
-    let on_fork = |a: &mut Vault, moment| {
-        let version = now(a, TREE, fork).version;
-        change(a, TREE, moment, fork, &version, vec![child(root, None)])
+fn waiting_and_pinned_versions_belong_to_their_line() {
+    let (mut a, mut b, head) = Line::copies(Tree, "one two");
+    let (_, base) = head.change(&mut a, 20, &Default::default(), head.two_places());
+    let (fork, opened) = head.fork(&mut a, 21);
+    let add = |v: &mut Vault, line: Line, at| {
+        let version = line.now(v).version;
+        line.change(v, at, &version, vec![child(line.root(), None)])
     };
-    let (_, lost) = on_fork(&mut a, 22);
-    let (last, late) = on_fork(&mut a, 23);
-    for batch in [&base, &opened, &late] {
-        b.apply(&human(30), op_rows_of(batch));
+    let (_, lost) = add(&mut a, fork, 22);
+    let (last, late) = add(&mut a, fork, 23);
+    for batch in [base, opened, late] {
+        b.apply(&human(30), op_rows_of(&batch));
     }
-    assert_eq!(
-        now(&b, TREE, fork).waiting,
-        last.heads,
-        "the fork's operation waits"
-    );
-    assert!(
-        now(&b, TREE, head).waiting.is_empty(),
-        "and nothing of the head does"
-    );
+    assert_eq!(fork.now(&b).waiting, last.heads);
+    assert!(head.now(&b).waiting.is_empty());
     b.apply(&human(31), op_rows_of(&lost));
-    assert_eq!(
-        now(&b, TREE, fork).containers,
-        now(&a, TREE, fork).containers
-    );
-
-    let on_head = now(&a, TREE, head).version;
-    let (later, _) = change(&mut a, TREE, 24, head, &on_head, vec![child(root, None)]);
-    let named = |v: &Vault, line, version: &Version| {
-        let read = read_layout(&v.view(), &laid_out(TREE), line, Some(version), None);
-        read.map(|_| ()).map_err(|refusal| refusal.word)
-    };
-    assert_eq!(
-        named(&a, head, &last),
-        Err(NOT_SHOWN),
-        "the fork's version is not the head's"
-    );
-    assert_eq!(
-        named(&a, fork, &later),
-        Err(NOT_SHOWN),
-        "nor one made after the fork opened"
-    );
-    bring_in(&mut a, TREE, 25, head, fork);
-    assert_eq!(
-        named(&a, head, &last),
-        Ok(()),
-        "brought in, it is one of the head's"
-    );
+    assert_eq!(fork.now(&b).containers, fork.now(&a).containers);
+    let (later, _) = add(&mut a, head, 24);
+    assert_eq!(head.at(&a, Some(&last)).unwrap_err().word, NOT_SHOWN);
+    assert_eq!(fork.at(&a, Some(&later)).unwrap_err().word, NOT_SHOWN);
+    head.import(&mut a, 25, fork);
+    assert!(head.at(&a, Some(&last)).is_ok());
 }
 
-/// Two copies of one vault replace different words of the same long block before they meet: each writes only the
-/// characters that differ, and both read both, in every order the rows come in.
 #[test]
 fn two_writers_of_one_long_block_keep_both_edits() {
-    let (mut a, mut b, head) = two_machines("one two");
-    let root = ContainerId::root(head.entity);
+    let (mut a, mut b, line) = Line::copies(Tree, "one two");
     let long = "the heron stands in the shallows; ".repeat(300);
-    let first = vec![child(root, None), first_words(new(0), &long)];
-    let (_, base) = change(&mut a, TREE, 20, head, &Version::default(), first);
+    let init = vec![child(line.root(), None), first(new(0), &long)];
+    let (_, base) = line.change(&mut a, 20, &Default::default(), init);
     b.apply(&human(20), op_rows_of(&base));
-    let read = now(&a, TREE, head);
-    let block = read.containers[&root].children[0];
-    let near = write(&read, block, 4, 9, "egret");
-    let far = write(&read, block, 9_000, 9_000, "slowly ");
-    let (_, on_a) = change(&mut a, TREE, 30, head, &read.version, vec![near]);
-    let (_, on_b) = change(&mut b, TREE, 31, head, &read.version, vec![far]);
-    a.apply(&human(40), op_rows_of(&on_b));
-    b.apply(&human(40), op_rows_of(&on_a));
-    let want = long.replacen("heron", "egret", 1);
-    let want = format!("{}slowly {}", &want[..9_000], &want[9_000..]);
-    let met = now(&a, TREE, head);
-    assert_eq!(text(&met, block), want, "both edits stand");
-    assert_eq!(met, now(&b, TREE, head), "and both copies read the same");
+    let view = line.now(&a);
+    let block = view.containers[&line.root()].children[0];
+    let near = write(&view, block, 4, 9, "egret");
+    let far = write(&view, block, 9_000, 9_000, "slowly ");
+    let (_, ours) = line.change(&mut a, 30, &view.version, vec![near]);
+    let (_, theirs) = line.change(&mut b, 31, &view.version, vec![far]);
+    let met = line.exchange(&mut a, &mut b, 40, ours, theirs);
+    let mut expected = long.replacen("heron", "egret", 1);
+    expected.insert_str(9_000, "slowly ");
+    assert_eq!(text(&met, block), expected);
 }
 
-/// A cell's map that was cleared and set again starts empty: an edit of the old map's text made apart, without knowing
-/// the new one, brings no word of it back.
 #[test]
-fn an_edit_made_apart_of_a_map_that_was_replaced_brings_no_old_word_back() {
-    let (mut a, mut b, head) = two_machines("one two");
-    let (layout, root) = (DocumentLayout::Map, ContainerId::root(head.entity));
+fn replacing_a_map_excludes_apart_edits_of_the_old_map() {
+    let (mut a, mut b, line) = Line::copies(Map, "one two");
+    let root = line.root();
     let note = ContainerId::named(root, "note");
-    let first = vec![map(root, "note"), first_words(note, "old")];
-    let (_, base) = change(&mut a, layout, 20, head, &Version::default(), first);
+    let init = vec![map(root, "note"), first(note, "old")];
+    let (_, base) = line.change(&mut a, 20, &Default::default(), init);
     b.apply(&human(20), op_rows_of(&base));
-    let read = now(&a, layout, head);
-    let clear = LayoutChange::Set {
-        map: root,
-        name: "note".into(),
-        value: None,
-    };
-    let again = vec![clear, map(root, "note"), first_words(note, "new")];
-    let (_, on_a) = change(&mut a, layout, 30, head, &read.version, again);
-    // Made after more changes than the other copy's, so the fold comes to it once the new map stands.
-    let mut apart = ["b", "c", "d"].map(|name| map(root, name)).to_vec();
-    apart.push(write(&read, note, 3, 3, " words"));
-    let (edit, on_b) = change(&mut b, layout, 31, head, &read.version, apart);
-    a.apply(&human(40), op_rows_of(&on_b));
-    b.apply(&human(40), op_rows_of(&on_a));
-    let met = now(&a, layout, head);
+    let view = line.now(&a);
+    let reset = vec![
+        set(root, "note", None),
+        map(root, "note"),
+        first(note, "new"),
+    ];
+    let (_, ours) = line.change(&mut a, 30, &view.version, reset);
+    // The extra map changes put the old edit later in the causal fold.
+    let mut edits = vec![map(root, "b"), map(root, "c"), map(root, "d")];
+    edits.push(write(&view, note, 3, 3, " words"));
+    let (edit, theirs) = line.change(&mut b, 31, &view.version, edits);
+    let met = line.exchange(&mut a, &mut b, 40, ours, theirs);
     assert_eq!(text(&met, note), "new");
-    assert_eq!(met.skipped, edit.heads, "the edit left out is named");
-    assert_eq!(met, now(&b, layout, head));
+    assert_eq!(met.skipped, edit.heads);
 }
 
-fn found(v: &Vault, word: &str) -> bool {
-    let query = Query {
-        words: Some(word.into()),
-        limit: 5,
-        ..Query::default()
-    };
-    !plain_search(&v.view(), &everyone(), &query).is_empty()
+fn words(v: &Vault, visible: &[&str], hidden: &[&str]) {
+    for (shown, list) in [(true, visible), (false, hidden)] {
+        for &word in list {
+            let found = !v.word_rows(&everyone(), word, None, 5).is_empty();
+            assert_eq!(found, shown, "{word}");
+        }
+    }
 }
 
-/// A save of the text and of blocks is one batch with one rewrite of the page's index entry, whose words are those of
-/// the head's text and of its blocks, however they came: by a save, by a write of the text alone, by an import, on a
-/// copy the rows arrive at. A fork's words are found by nobody until they are brought in.
 #[test]
-fn one_save_of_both_bodies_makes_one_index_entry_that_finds_the_page_by_its_blocks() {
-    let (mut v, mut copy, head) = two_machines("one two");
-    let (kind, root) = (laid_out(TREE), ContainerId::root(head.entity));
-    let words = read(&v, head, None);
-    let edits = |text: Vec<TextChange>, word: &str| DocumentEdits {
+fn a_joint_save_indexes_the_head_once_and_import_adds_fork_words() {
+    let (mut v, mut copy, head) = Line::copies(Tree, "one two");
+    let kind = head.kind();
+    let start = read(&v, head.doc, None);
+    let edits = |text, word| DocumentEdits {
         text,
-        layout: vec![child(root, None), first_words(new(0), word)],
+        layout: vec![child(head.root(), None), first(new(0), word)],
     };
+    let both = edits(vec![replace(&start, 0, 3, "heron")], "egret");
     let at = DocumentCut {
-        text: words.version.clone(),
+        text: start.version,
         layout: None,
     };
-    let both = edits(vec![replace(&words, 0, 3, "heron")], "egret");
-    let source = Source::UserStated;
-    let saved = edit_cut(&v.view(), &kind, &human(20), head, &at, both, source, &[]);
-    let (written, batch) = saved.expect("one save");
-    let puts = batch.wants.iter().filter_map(|want| match want {
-        Want::Put(draft) => Some(draft.key.clone()),
-        _ => None,
-    });
-    let puts: Vec<_> = puts.collect();
-    let once: BTreeSet<_> = puts.iter().collect();
-    assert_eq!(once.len(), puts.len(), "no row is written twice");
-    v.apply(&human(20), batch.clone());
-    assert_eq!(
-        cut(&v, TREE, head),
-        written.after,
-        "the answer names both versions"
-    );
-    assert!(found(&v, "heron") && found(&v, "egret") && !found(&v, "one"));
-
+    let (_, batch) = head.save(&mut v, 20, &at, both);
+    words(&v, &["heron", "egret"], &["one"]);
     copy.apply(&human(21), op_rows_of(&batch));
     let kinds = register(kinds().into_iter().chain([kind.clone()]).collect());
-    let arrived = index_arrived(&copy.view(), &entity_key(head.entity), &kinds);
-    copy.apply(&human(22), arrived);
-    assert!(
-        found(&copy, "egret"),
-        "found where the rows arrived by its block's words"
-    );
+    let key = entity_key(head.doc.entity);
+    copy.apply(&human(22), index_arrived(&copy.view(), &key, &kinds));
+    words(&copy, &["egret"], &[]);
 
-    let at = cut(&v, TREE, head);
-    let on_fork = edits(Vec::new(), "plover");
-    let forked = fork_cut(
+    let at = head.cut(&v);
+    let add = edits(vec![], "plover");
+    let fork = fork_cut(
         &v.view(),
         &kind,
         &human(30),
-        head,
+        head.doc,
         &at,
-        on_fork,
-        source,
+        add,
+        SOURCE,
         &[],
     );
-    let (fork, written, batch) = forked.expect("a fork with its first save");
-    assert_eq!(written.before, at, "the fork names its exact base");
+    let (doc, written, batch) = fork.unwrap();
+    assert_eq!(written.before, at);
     v.apply(&human(30), batch);
-    let text_now = read(&v, head, None);
-    let change = vec![replace(&text_now, 0, 5, "crane")];
-    let edited = edit_text(
-        &v.view(),
+    let now = read(&v, head.doc, None);
+    let change = vec![replace(&now, 0, 5, "crane")];
+    let (view, cx) = (v.view(), human(31));
+    let edit = edit_text(
+        &view,
         &kind,
-        &human(31),
-        head,
-        &text_now.version,
+        &cx,
+        head.doc,
+        &now.version,
         change,
-        source,
+        SOURCE,
         &[],
     );
-    v.apply(&human(31), edited.expect("an edit of the text alone").1);
-    assert!(
-        found(&v, "crane") && found(&v, "egret"),
-        "the blocks' words stay"
-    );
-    assert!(
-        !found(&v, "heron") && !found(&v, "plover"),
-        "a fork's words are not the head's"
-    );
-    bring_in(&mut v, TREE, 32, head, fork);
-    assert!(found(&v, "crane") && found(&v, "egret") && found(&v, "plover"));
+    v.apply(&cx, edit.unwrap().1);
+    words(&v, &["crane", "egret"], &["heron", "plover"]);
+    head.import(&mut v, 32, Line { doc, ..head });
+    words(&v, &["crane", "egret", "plover"], &["heron"]);
 }
 
-/// The tree under `block`, by what it says: its text, its cells, its children.
-fn outline(read: &LayoutRead, block: ContainerId) -> String {
-    let held = &read.containers[&block];
-    let cells = held
-        .cells
-        .iter()
-        .map(|(name, value)| format!("{name}={value:?} "));
-    let below = held.children.iter().map(|child| outline(read, *child));
-    let (cells, below) = (cells.collect::<String>(), below.collect::<Vec<_>>());
-    format!("({} {cells}{})", text(read, block), below.join(""))
+fn outline(view: &LayoutRead, block: ContainerId) -> String {
+    let held = &view.containers[&block];
+    let children: String = held.children.iter().map(|&id| outline(view, id)).collect();
+    format!("({} {:?}{children})", text(view, block), held.cells)
 }
 
-/// A change of both bodies taken back: the document reads as before it, a later edit stands, and a block that was
-/// taken out is there again under a new id, written from the rows that first wrote it, so an erase of one of those
-/// takes the copy too.
 #[test]
-fn a_change_taken_back_restores_what_was_there_under_new_ids_that_go_with_an_erase_of_the_old_rows()
-{
+fn undo_preserves_later_edits_and_restored_words_follow_source_erasure() {
     let mut v = Vault::new();
-    let head = a_page(&mut v, "act-1/page", "one two");
-    let (kind, root) = (laid_out(TREE), ContainerId::root(head.entity));
+    let head = Line::page(&mut v, Tree, "one two");
+    let root = head.root();
     let slot = |n| Some(change_of_this_call(n));
-    let value = |map, value: &str| LayoutChange::Set {
-        map,
-        name: "state".into(),
-        value: Some(CellValue::Value(value.into())),
-    };
-    let first = vec![
+    let state = |block, value: &str| set(block, "state", Some(CellValue::Value(value.into())));
+    let init = vec![
         child(root, None),
-        first_words(new(0), "alpha"),
+        first(new(0), "alpha"),
         child(root, slot(0)),
-        first_words(new(2), "beta"),
+        first(new(2), "beta"),
         child(new(2), None),
-        first_words(new(4), "gamma"),
+        first(new(4), "gamma"),
         child(root, slot(2)),
-        first_words(new(6), "delta"),
-        value(new(0), "open"),
+        first(new(6), "delta"),
+        state(new(0), "open"),
     ];
-    change(&mut v, TREE, 20, head, &Version::default(), first);
-    let (was, before) = (now(&v, TREE, head), cut(&v, TREE, head));
+    head.change(&mut v, 20, &Default::default(), init);
+    let was = head.now(&v);
     let [alpha, beta, delta] = was.containers[&root].children[..] else {
         panic!("three blocks")
     };
     let gamma = was.containers[&beta].children[0];
-    let place = |parent, after| ChildPlace { parent, after };
+    let move_to = |child, parent| LayoutChange::Move {
+        child,
+        at: ChildPlace {
+            parent,
+            after: None,
+        },
+    };
     let edits = DocumentEdits {
-        text: vec![replace(&read(&v, head, None), 0, 3, "zero")],
+        text: vec![replace(&read(&v, head.doc, None), 0, 3, "zero")],
         layout: vec![
-            LayoutChange::Move {
-                child: gamma,
-                at: place(delta, None),
-            },
+            move_to(gamma, delta),
             LayoutChange::Remove { child: beta },
-            LayoutChange::Move {
-                child: delta,
-                at: place(root, None),
-            },
+            move_to(delta, root),
             write(&was, alpha, 0, 5, "omega"),
-            value(alpha, "shut"),
-            value(delta, "new"),
+            state(alpha, "shut"),
+            state(delta, "new"),
             child(root, None),
         ],
     };
-    let (cx, source) = (human(30), Source::UserStated);
-    let changed = edit_cut(&v.view(), &kind, &cx, head, &before, edits, source, &[]);
-    let (changed, batch) = changed.expect("the change");
-    v.apply(&cx, batch);
-    let read_now = now(&v, TREE, head);
-    let later = vec![write(&read_now, delta, 5, 5, " later")];
-    change(&mut v, TREE, 31, head, &read_now.version, later);
-
-    let cx = human(40);
-    let back = take_back(
-        &v.view(),
-        &kind,
-        &cx,
-        head,
-        &changed.before,
-        &changed.after,
-        source,
-    );
-    let (after, batch) = back.expect("it is taken back");
-    v.apply(&cx, batch.clone());
-    let is = now(&v, TREE, head);
-    assert_eq!(after, cut(&v, TREE, head));
-    assert_eq!(read(&v, head, None).text, "one two");
+    let before = head.cut(&v);
+    let (changed, _) = head.save(&mut v, 30, &before, edits);
+    let now = head.now(&v);
+    let later = vec![write(&now, delta, 5, 5, " later")];
+    head.change(&mut v, 31, &now.version, later);
+    let batch = head.undo(&mut v, changed);
+    let after = head.now(&v);
+    assert_eq!(read(&v, head.doc, None).text, "one two");
     assert_eq!(
-        outline(&is, root),
+        outline(&after, root),
         outline(&was, root).replace("delta", "delta later")
     );
-    let again = is.containers[&root].children[1];
-    assert_ne!(again, beta, "a removed id never comes back");
-    assert_eq!(is.containers[&root].children, [alpha, again, delta]);
-    assert_eq!(
-        is.containers[&again].children,
-        [gamma],
-        "one that stands keeps its id"
-    );
+    let again = after.containers[&root].children[1];
+    assert_ne!(again, beta);
+    assert_eq!(after.containers[&root].children, [alpha, again, delta]);
+    assert_eq!(after.containers[&again].children, [gamma]);
 
-    // The word of the block that was taken out, by the operation that first wrote it.
-    let first_wrote = op_key(head.entity, was.texts[&beta].places[0].op);
-    let copies = batch.wants.iter().filter_map(|want| match want {
-        Want::Put(draft) if layout_op_of_key(&draft.key).is_some() => Some(draft.key.clone()),
-        _ => None,
-    });
-    for copy in copies {
-        let from = lineage_of(&v.view(), &copy).expect("its lineage");
-        assert!(from.written_from.contains(&first_wrote), "{copy:?}");
+    let source = op_key(head.doc.entity, was.texts[&beta].places[0].op);
+    let mut copies = 0;
+    for want in batch.wants {
+        if let Want::Put(draft) = want
+            && layout_op_of_key(&draft.key).is_some()
+        {
+            let from = lineage_of(&v.view(), &draft.key).unwrap();
+            assert!(from.written_from.contains(&source));
+            copies += 1;
+        }
     }
-    let (_, erased) = erase_begin(&v.view(), &human(50), &first_wrote).expect("the erase");
+    assert!(copies > 0);
+    let (_, erased) = erase_begin(&v.view(), &human(50), &source).unwrap();
     v.apply(&human(50), erased);
-    let left = now(&v, TREE, head);
-    assert!(
-        !left.texts.values().any(|text| text.text.contains("beta")),
-        "{left:?}"
-    );
-    assert!(!found(&v, "beta"));
+    assert!(!head.now(&v).texts.values().any(|r| r.text.contains("beta")));
+    words(&v, &[], &["beta"]);
 }
 
-/// The marks of a marked text go back with its words, over the characters that stand for the deleted ones.
 #[test]
-fn marks_taken_back_stand_over_the_restored_words() {
+fn undo_restores_marks_over_restored_characters() {
     let mut v = Vault::new();
-    let (layout, head) = (
-        DocumentLayout::MarkedText,
-        a_page(&mut v, "act-1/page", "one two"),
-    );
-    let (kind, root) = (laid_out(layout), ContainerId::root(head.entity));
-    let read_now = now(&v, layout, head);
-    let marks = [0, 1].map(|n| say(&read_now, layout, root, n, "kept"));
-    change(&mut v, layout, 20, head, &read_now.version, marks.to_vec());
-    let (was, before) = (now(&v, layout, head), cut(&v, layout, head));
+    let head = Line::page(&mut v, MarkedText, "one two");
+    let view = head.now(&v);
+    let marks = [0, 1].map(|n| head.say(&view, n, "kept"));
+    head.change(&mut v, 20, &view.version, marks.into());
+    let before = head.cut(&v);
     let edits = DocumentEdits {
-        text: vec![replace(&read(&v, head, None), 0, 4, "")],
-        layout: vec![say(&was, layout, root, 1, "lost")],
+        text: vec![replace(&read(&v, head.doc, None), 0, 4, "")],
+        layout: vec![head.say(&head.now(&v), 1, "lost")],
     };
-    let (cx, source) = (human(30), Source::UserStated);
-    let changed = edit_cut(&v.view(), &kind, &cx, head, &before, edits, source, &[]);
-    let (changed, batch) = changed.expect("the change");
-    v.apply(&cx, batch);
-    let (from, to) = (&changed.before, &changed.after);
-    let back = take_back(&v.view(), &kind, &human(40), head, from, to, source);
-    v.apply(&human(40), back.expect("it is taken back").1);
-    let is = now(&v, layout, head);
-    assert_eq!(is.text.as_ref().expect("its text").text, "one two");
-    assert_eq!(said(&is, layout, root), ["kept", "kept"]);
+    let (changed, _) = head.save(&mut v, 30, &before, edits);
+    head.undo(&mut v, changed);
+    let now = head.now(&v);
+    assert_eq!(now.text.as_ref().unwrap().text, "one two");
+    assert_eq!(head.said(&now), ["kept", "kept"]);
 }
 
-/// A version kept frozen says so, at exactly that version of both bodies, and reads the same after the next edit of
-/// either, which it does not hinder; a kind that asks for none keeps none; and an erase of the page takes every line,
-/// block text, pin and mark.
 #[test]
-fn a_frozen_version_reads_the_same_after_the_next_edit_and_goes_with_an_erase() {
+fn freezing_pins_both_versions_and_erase_reaches_every_line() {
     let mut v = Vault::new();
-    let head = a_page(&mut v, "act-1/page", "one two");
-    let (kind, root) = (laid_out(TREE), ContainerId::root(head.entity));
-    change(
-        &mut v,
-        TREE,
-        20,
-        head,
-        &Version::default(),
-        two_places(TREE, root),
-    );
-    let pin = cut(&v, TREE, head);
-    let refused = freeze(&v.view(), &kind, &human(21), head, &pin);
-    assert_eq!(refused.err().map(|r| r.word), Some(FREEZE_NOT_DECLARED));
-    let keeps = kind.keeping_frozen_versions();
-    let kept = freeze(&v.view(), &keeps, &human(21), head, &pin);
-    let (kept, batch) = kept.expect("the version is kept");
-    v.apply(&human(21), batch);
+    let head = Line::page(&mut v, Tree, "one two");
+    head.change(&mut v, 20, &Default::default(), head.two_places());
+    let pin = head.cut(&v);
+    let cx = human(21);
+    let refused = freeze(&v.view(), &head.kind(), &cx, head.doc, &pin);
+    assert_eq!(refused.err().unwrap().word, FREEZE_NOT_DECLARED);
+    let keeps = head.kind().keeping_frozen_versions();
+    let (kept, batch) = freeze(&v.view(), &keeps, &cx, head.doc, &pin).unwrap();
+    v.apply(&cx, batch);
     assert_eq!(kept, pin);
-    assert_eq!(cut(&v, TREE, head), pin, "no version moves by it");
-    let read_kept = |v: &Vault| {
-        let (layout, text) = (pin.layout.as_ref(), Some(&pin.text));
-        let read = read_layout(&v.view(), &keeps, head, layout, text);
-        read.expect("the kept version reads")
+    assert_eq!(head.cut(&v), pin);
+    let pinned = |v: &Vault| {
+        read_layout(
+            &v.view(),
+            &keeps,
+            head.doc,
+            pin.layout.as_ref(),
+            Some(&pin.text),
+        )
+        .unwrap()
     };
-    let frozen = read_kept(&v);
+    let frozen = pinned(&v);
     assert!(frozen.frozen);
 
-    let (cx, words) = (human(22), read(&v, head, None));
-    let (next, source) = (vec![replace(&words, 0, 3, "a")], Source::UserStated);
-    let edited = edit_text(
-        &v.view(),
+    let (view, cx, now) = (v.view(), human(22), read(&v, head.doc, None));
+    let next = vec![replace(&now, 0, 3, "a")];
+    let edit = edit_text(
+        &view,
         &keeps,
         &cx,
-        head,
-        &words.version,
+        head.doc,
+        &now.version,
         next,
-        source,
+        SOURCE,
         &[],
     );
-    v.apply(&cx, edited.expect("an edit of the text alone").1);
-    let blocks_alike = now(&v, TREE, head);
-    assert_eq!(blocks_alike.version, frozen.version);
-    assert!(!blocks_alike.frozen, "with a later text it is not it");
-    let fork = fork(&mut v, TREE, 23, head);
-    // The same words by the same hand at the same moment on two lines: two edits, neither in the other's way.
+    v.apply(&cx, edit.unwrap().1);
+    let unchanged = head.now(&v);
+    assert_eq!(unchanged.version, frozen.version);
+    assert!(!unchanged.frozen);
+    let (fork, _) = head.fork(&mut v, 23);
     for line in [head, fork] {
-        let read_now = now(&v, TREE, line);
-        let next = say(&read_now, TREE, root, 0, " secret");
-        change(&mut v, TREE, 30, line, &read_now.version, vec![next]);
-        assert!(!now(&v, TREE, line).frozen, "a later version is not it");
+        let view = line.now(&v);
+        let add = line.say(&view, 0, " secret");
+        line.change(&mut v, 30, &view.version, vec![add]);
+        assert!(!line.now(&v).frozen);
     }
-    assert_eq!(read_kept(&v), frozen);
-
-    let (_, erased) = erase_begin(&v.view(), &human(40), &entity_key(head.entity)).expect("erase");
-    v.apply(&human(40), erased);
-    let rows = v
-        .view()
-        .scan(&shapes::TABLE_DOCUMENT, &head.entity.0.to_stored());
-    let holds = |(_, row): &(_, core_rows::store::Row)| {
-        row.body
-            .windows(6)
-            .any(|window| window == b"secret" || window == b"one tw")
-    };
-    assert!(!rows.iter().any(holds), "no row keeps a word");
+    assert_eq!(pinned(&v), frozen);
+    let entity = head.doc.entity;
+    let (_, erase) = erase_begin(&v.view(), &human(40), &entity_key(entity)).unwrap();
+    v.apply(&human(40), erase);
+    let view = v.view();
+    for (_, row) in view.scan(&shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
+        assert!(
+            !row.body
+                .windows(6)
+                .any(|s| s == b"secret" || s == b"one tw")
+        );
+    }
     for line in [head, fork] {
-        let version = pin.layout.as_ref();
-        let read = read_layout(&v.view(), &keeps, line, version, None);
-        assert_eq!(read.err().map(|r| r.word), Some(NOT_SHOWN));
+        let read = read_layout(&view, &keeps, line.doc, pin.layout.as_ref(), None);
+        assert_eq!(read.unwrap_err().word, NOT_SHOWN);
     }
-    let mark = |op: &OpId| v.view().get(&layout_op_key(head.entity, *op));
-    let heads = pin.layout.iter().flat_map(|layout| &layout.heads);
-    assert!(
-        heads
-            .filter_map(mark)
-            .all(|row| row.body.is_empty() || row.kind != layout_ops::KIND_LAYOUT_OP)
-    );
+    for op in pin.layout.unwrap().heads {
+        if let Some(row) = view.get(&layout_op_key(entity, op)) {
+            assert!(row.body.is_empty() || row.kind != layout_ops::KIND_LAYOUT_OP);
+        }
+    }
 }

@@ -1,9 +1,4 @@
-//! A row of a plain table written in the batch that puts its source, and one written from a row of the pack's own
-//! derived table (the fan-out's needs ADEF-NEW-4, CRIT-DERIVED-SOURCE, C-6, SKILL-N1, BCACHE-N6): the row lands with
-//! its lineage in that one batch, is read by the readers of the source as the batch wrote it, and goes with an
-//! erase of the source here and where the erase's mark arrives. What stays refused is the last test.
-
-use super::body_moves::{Vault, card_kind, human, id, page, page_kind, whole};
+use super::fixture::{Vault, card_kind, human, id, page, page_kind, whole};
 use super::text_ops::replace;
 use core_base::register::Name;
 use core_memory::text_ops::{KIND_DOCUMENT_OP, op_key, read_at};
@@ -11,15 +6,11 @@ use core_memory::*;
 use core_rows::document::DocumentId;
 use core_rows::memory::NewEntity;
 use core_rows::scope::{Moment, Window, level};
-use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, RowKey, View};
 use core_scope::{ScopeValue, Sight};
 
 fn reader(floor: u8) -> ScopeValue {
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor }] }
-}
-/// A second plain table of the pack `test`, read by the readers of its sources.
-fn triage_kind() -> KindDecl {
-    KindDecl::new(Name::new("test.triage"), Name::new("test.triage"), Shape::Table).read_by(ReaderRule::ReadersOfSources)
 }
 fn own(kind: &Name) -> bool {
     kind.is_under(&Name::new("test"))

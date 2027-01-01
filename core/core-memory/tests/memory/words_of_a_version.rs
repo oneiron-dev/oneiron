@@ -1,7 +1,4 @@
-//! Row what-people-write-keeps-both-versions: the words one version of an entity's row was put with, as they are given
-//! to everyone an answer reaches.
-
-use super::body_moves::{Vault, human, page_kind, record_kind, whole};
+use super::fixture::{Vault, human, page_kind, record_kind, whole};
 use super::text_ops::{a_page, read, replace};
 use super::unknown_reading::reader;
 use core_memory::*;

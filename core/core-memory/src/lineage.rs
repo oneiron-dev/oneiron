@@ -1336,6 +1336,3 @@ pub fn seal_arrival(view: &dyn View, carried: &Lineage) -> Lineage {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

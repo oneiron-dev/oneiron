@@ -1,47 +1,25 @@
-//! "A sealed row is sealed from everyone else by default; the Owner of the vault opens it" (the owner's ruling of
-//! 1 Dec 2026; the fan-out's need CLIP-N4): the person who WROTE a row at the sealed band reads it back, the Owner
-//! opens it, and nobody else does. Only the person's own row: never another's, and never a row that its lineage
-//! sealed.
-
-use super::body_moves::{Vault, id, record_kind, whole};
+use super::fixture::{Vault, id, stated, whole};
+use super::held_rows::person;
+use super::rosters::owner;
 use core_memory::*;
 use core_rows::scope::{Moment, Place, Window, level};
-use core_rows::store::RowKey;
 use core_scope::reader::{Proved, reader_scope};
 use core_scope::{ScopeValue, Sight};
 
-fn person(name: &str, at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id(name), class: WriterClass::Human }, at: Moment(at) }
-}
-/// A member's own value: the whole home world, every moment, up to the highest band a member is given.
 fn member(name: &str) -> ScopeValue {
     reader_scope(id(name), Moment(1000), Proved::Sights(&[Sight { place: whole(), window: Window::ALWAYS, floor: level::SEALED }]))
 }
-fn clip(v: &mut Vault, by: &WriteContext, text: &str, band: u8, from: Vec<RowKey>) -> RowKey {
-    let new = NewRecord {
-        place: whole(),
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::UserStated,
-        level: band,
-        written_from: from,
-        origin: format!("act-{}/1", by.at.0).into_bytes(),
-        occurred: None,
-    };
-    let (rid, batch) = put_record(&v.view(), &record_kind(), by, new).expect("the record is put");
-    v.apply(by, batch);
-    record_key(rid)
-}
-
-/// The promise: a person reads back the row they wrote at the sealed band, and no other member does, whatever
-/// that member reaches; the plain read stays the Owner's alone.
 #[test]
 fn a_person_reads_their_own_sealed_row_and_no_other_member_does() {
     let mut v = Vault::new();
-    let sealed = clip(&mut v, &person("ann", 10), "what ann copied", level::SEALED, vec![]);
+    let note = NewRecord {
+        level: level::SEALED,
+        ..stated(whole(), "what ann copied", "act-10/1")
+    };
+    let sealed = v.put(&person("ann", 10), note);
     let view = v.view();
     let (ann, bo) = (member("ann"), member("bo"));
-    let owner = reader_scope(id("owner"), Moment(1000), Proved::Owner { worlds: &[whole().world] });
+    let owner = owner();
     assert!(read_row(&view, &ann, &sealed).is_none() && read_row(&view, &bo, &sealed).is_none(), "by the plain read a sealed row is the Owner's alone, as before");
     assert!(read_row(&view, &owner, &sealed).is_some() && read_row_by_one_reader(&view, &owner, &sealed).is_some(), "the Owner opens it");
     assert!(read_row_by_one_reader(&view, &ann, &sealed).is_some(), "ann reads back the row she wrote at the sealed band");

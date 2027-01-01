@@ -1,7 +1,4 @@
-//! Row a-text-rewritten-on-two-machines-is-kept: a text put whole is a version of its entity. Two put apart are both
-//! kept, the entity's row names the one that reads, and the other reads at its version, word for word.
-
-use super::body_moves::{Vault, human, id, page, page_kind};
+use super::fixture::{Vault, human, id, page, page_kind};
 use super::text_ops::{edit, op_rows_of, read, replace, two_machines};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -16,29 +13,21 @@ use proofs_harness::two_copies::{self, Apart};
 use proofs_harness::{claim, join};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The document every test here writes.
 fn the_page() -> DocumentId {
     DocumentId::head(entity_id(&page_kind().name, b"act-1/page"))
 }
 
-/// The page put again over `view`, whole (`None`: its row alone).
 fn rewritten(view: &dyn View, cx: &WriteContext, text: Option<&str>) -> Batch {
     let new = page("act-1/page", text, vec![]);
     let put = put_entity_with_document(view, &|_| true, &page_kind(), cx, new);
     put.expect("the page is put").1
 }
 
-/// The version of the text the page's row names.
 fn named(view: &dyn View) -> Version {
     let (_, body) = read_entity(view, &the_page().entity).expect("the page");
     body.text_version.expect("a named text")
 }
 
-// ---------------------------------------------------------------------------------------------
-// The law, on two machines that write apart
-// ---------------------------------------------------------------------------------------------
-
-/// Rows in memory, in no store and with no index.
 #[derive(Clone, Default)]
 struct Rows(BTreeMap<RowKey, Row>);
 
@@ -65,7 +54,6 @@ struct Text {
     over: BTreeSet<char>,
 }
 
-/// One machine's copy of the page, and what was put, typed and read on it. A text's words are letters, a mark is none.
 #[derive(Clone)]
 struct Page {
     machine: Id,
@@ -79,14 +67,10 @@ struct Page {
     read: BTreeMap<Version, String>,
 }
 
-/// What one person does on either machine, at any time.
 #[derive(Clone, Debug)]
 enum Act {
-    /// The page put again with a text of its own.
     Whole,
-    /// The page's row put alone.
     Row,
-    /// One mark typed at one of the versions read here, at an offset (each counted round).
     Typed(usize, usize),
 }
 
@@ -103,37 +87,27 @@ impl Page {
         read_at(&self.rows, the_page(), version)
     }
 
-    /// A sign of this machine and this moment alone, counted from the laptop's first or the Mac's.
     fn sign(&self, laptop: char, mac: char) -> char {
         let first = if self.machine == id("mac") {
             mac
         } else {
             laptop
         };
-        char::from_u32(first as u32 + self.clock as u32).expect("a sign")
+        char::from_u32(first as u32 + self.clock as u32).unwrap()
     }
 
-    /// The text that stands by the row's law: the one the page's row names, or the one put after it that no other was
-    /// put after.
+    // Each text records all its predecessors, so successors of any
+    // candidate also descend from the named text.
     fn stands(&self) -> Option<Version> {
-        let named = &named(&self.rows);
-        let texts = || {
-            let of_it =
-                |(text, put): &(&Version, &Text)| *text == named || put.after.contains(named);
-            self.texts.iter().filter(of_it)
-        };
-        let under = |text: &Version| texts().any(|(_, put)| put.after.contains(text));
-        let newest: Vec<&Version> = texts()
-            .map(|(text, _)| text)
-            .filter(|text| !under(text))
-            .collect();
-        match newest[..] {
-            [one] => Some(one.clone()),
-            _ => None,
-        }
+        let named = named(&self.rows);
+        let mut latest = self.texts.iter().filter(|(v, put)| {
+            (*v == &named || put.after.contains(&named))
+                && !self.texts.values().any(|other| other.after.contains(*v))
+        });
+        let (version, _) = latest.next()?;
+        latest.next().is_none().then(|| version.clone())
     }
 
-    /// The marks that show while `stands` does: each typed on it or on a text it was put after, that it did not take out.
     fn marks_with(&self, stands: &Version) -> BTreeSet<char> {
         let text = &self.texts[stands];
         let shows = |mark: &char, on: &Version| {
@@ -143,7 +117,6 @@ impl Page {
         marks.map(|(mark, _)| *mark).collect()
     }
 
-    /// Lands what a write put, and reads the head: as the write itself tells it will read.
     fn land(&mut self, batch: Batch) -> DocumentRead {
         let told = read_written(&self.rows, &batch, the_page().entity);
         let stamp = Stamp {
@@ -186,9 +159,8 @@ impl Page {
     }
 
     fn type_a_mark(&mut self, version: usize, offset: usize) {
-        let pins: Vec<&Version> = self.read.keys().collect();
-        let pin = pins[version % pins.len()].clone();
-        let there = self.at(Some(&pin)).expect("a version read before");
+        let pin = self.read.keys().nth(version % self.read.len()).unwrap();
+        let there = self.at(Some(pin)).expect("a version read before");
         let mut text: Vec<char> = there.text.chars().collect();
         let at = offset % (text.len() + 1);
         let mark = self.sign('\u{2460}', '\u{24d0}');
@@ -198,22 +170,26 @@ impl Page {
             &page_kind(),
             &human(self.clock),
             the_page(),
-            &pin,
+            pin,
             vec![replace(&there, at, at, &mark.to_string())],
             Source::UserStated,
             &[],
         )
         .expect("an edit at a version read before is taken");
-        let mut keys = batch.wants.iter().filter_map(|want| match want {
-            Want::Put(draft) => op_of_key(&draft.key),
-            _ => None,
-        });
-        let (_, made) = keys.next().expect("the operation of the edit");
+        let (_, made) = batch
+            .wants
+            .iter()
+            .find_map(|want| match want {
+                Want::Put(draft) => op_of_key(&draft.key),
+                _ => None,
+            })
+            .expect("the operation of the edit");
         let words = words_of(&there.text);
-        let mut texts = self.texts.iter();
-        let (on, _) = texts
+        let (on, _) = self
+            .texts
+            .iter()
             .find(|(_, put)| put.words == words)
-            .expect("the words of one text");
+            .unwrap();
         self.marks.insert(mark, on.clone());
         self.land(batch);
         let answered = self.at(Some(&version)).expect("the version answered");
@@ -226,14 +202,11 @@ impl Page {
             .insert(Version::of([made]), text.into_iter().collect());
     }
 
-    /// While the rows arrive one by one the page reads all the same: one text put whole, never a part of one and never
-    /// two; and the text its row names, not here yet, is named among what waits.
     fn reads_meanwhile(&self) {
         let head = self.at(None).expect("the page reads while rows arrive");
         let words = words_of(&head.text);
-        let mut texts = self.texts.values();
         assert!(
-            texts.any(|text| text.words == words),
+            self.texts.values().any(|text| text.words == words),
             "{words:?} is no text"
         );
         let named = named(&self.rows);
@@ -251,7 +224,6 @@ impl Apart for Page {
     type Sent = Page;
     type Shown = (DocumentRead, Version);
 
-    /// They wrote apart once before, and met: each holds the text that stands and one that does not.
     fn start() -> (Page, Page) {
         let mut laptop = Page {
             machine: id("laptop"),
@@ -300,8 +272,7 @@ impl Apart for Page {
         copy.clone()
     }
 
-    /// Row by row, as Replica joins them: the page's later row stands, and every row of its document is kept. The
-    /// laptop takes the texts before the row that names one, the Mac the row before the texts.
+    // The two copies receive the row naming the text and its operations in opposite orders.
     fn receive(copy: &mut Page, sent: &Page) {
         copy.texts.extend(sent.texts.clone());
         copy.marks.extend(sent.marks.clone());
@@ -350,25 +321,18 @@ impl Apart for Page {
 
 join!(h2_a_page_written_on_two_machines_reads_the_text_that_stands: two_copies::converge::<Page>());
 
-// ---------------------------------------------------------------------------------------------
-// What two copies in memory do not reach: a long text in part, a third machine, two births, a row of before
-// ---------------------------------------------------------------------------------------------
-
-/// The words of one person on one machine: their class is a human's, their id is by a label.
 fn writer(label: &str, at: u64) -> WriteContext {
     let mut cx = human(at);
     cx.writer.id = id(label);
     cx
 }
 
-/// The page put again on `v`, whole (`None`: its row alone): the batch, applied.
 fn put(v: &mut Vault, cx: &WriteContext, text: Option<&str>) -> Batch {
     let batch = rewritten(&v.view(), cx, text);
     v.apply(cx, batch.clone());
     batch
 }
 
-/// The entity's row a batch puts: what a machine carries to another beside the rows of the text.
 fn entity_row_of(batch: &Batch) -> Batch {
     let rows = batch.wants.iter();
     rows.fold(Batch::new(), |rows, want| match want {
@@ -377,16 +341,15 @@ fn entity_row_of(batch: &Batch) -> Batch {
     })
 }
 
-/// A text longer than one operation holds, by a little.
 fn long() -> String {
     "word ".repeat(MOST_CHARS_OF_ONE_OP as usize / 4)
 }
 
-/// A long text put on `v`, as another machine gets it in two parts: the page's row with the first operation of the text,
-/// then its last, by which the row names it.
-fn long_in_two_parts(v: &mut Vault, at: u64) -> [Batch; 2] {
-    let batch = put(v, &human(at), Some(&long()));
-    let last = op_key(the_page().entity, named(&v.view()).heads[0]);
+fn arrive_in_parts(v: &mut Vault, from: &mut Vault, before: &str) -> String {
+    let cx = human(20);
+    let doc = the_page();
+    let batch = put(from, &cx, Some(&long()));
+    let last = op_key(doc.entity, named(&from.view()).heads[0]);
     let (mut part, mut rest) = (entity_row_of(&batch), Batch::new());
     for want in op_rows_of(&batch).wants {
         match want {
@@ -395,29 +358,24 @@ fn long_in_two_parts(v: &mut Vault, at: u64) -> [Batch; 2] {
             _ => {}
         }
     }
-    let counts = (part.wants.len(), rest.wants.len());
-    assert_eq!(counts, (2, 1), "a text of two operations");
-    [part, rest]
+    assert_eq!((part.wants.len(), rest.wants.len()), (2, 1));
+    v.apply(&cx, part);
+    let waiting = read(v, doc, None);
+    assert_eq!(waiting.text, before);
+    assert_eq!(waiting.waiting, named(&v.view()).heads);
+    v.apply(&cx, rest);
+    let full = read(v, doc, None);
+    assert!(full.waiting.is_empty());
+    full.text
 }
 
-/// The row and a part of its text came first: the line reads without the part, and says what it waits for.
 #[test]
 fn a_named_text_that_has_not_arrived_whole_waits_by_its_name() {
-    let (mut a, mut b, doc) = two_machines("the first words");
+    let (mut a, mut b, _) = two_machines("the first words");
     put(&mut a, &human(19), Some("rewritten here"));
-    let [part, rest] = long_in_two_parts(&mut b, 20);
-    a.apply(&human(20), part);
-    let r = read(&a, doc, None);
-    assert_eq!(
-        (r.text.as_str(), r.waiting),
-        ("rewritten here", named(&a.view()).heads)
-    );
-    a.apply(&human(20), rest);
-    let r = read(&a, doc, None);
-    assert!(r.text == long() && r.waiting.is_empty());
+    assert_eq!(arrive_in_parts(&mut a, &mut b, "rewritten here"), long());
 }
 
-/// The same on a page that holds no whole text at all: a part is still no text to read, and what was typed there reads.
 #[test]
 fn a_part_of_a_text_is_left_out_where_no_whole_one_is_here() {
     let (mut a, mut b) = (Vault::new(), Vault::new());
@@ -427,19 +385,9 @@ fn a_part_of_a_text_is_left_out_where_no_whole_one_is_here() {
     let empty = read(&a, the_page(), None);
     let typed = vec![replace(&empty, 0, 0, "typed here")];
     edit(&mut a, 19, the_page(), &empty.version, typed);
-    let [part, rest] = long_in_two_parts(&mut b, 20);
-    a.apply(&human(20), part);
-    let r = read(&a, the_page(), None);
-    assert_eq!(
-        (r.text.as_str(), r.waiting),
-        ("typed here", named(&a.view()).heads)
-    );
-    a.apply(&human(20), rest);
-    let r = read(&a, the_page(), None);
-    assert!(r.text.contains(&long()) && r.waiting.is_empty());
+    assert!(arrive_in_parts(&mut a, &mut b, "typed here").contains(&long()));
 }
 
-/// Two whole texts, each put after the named one and apart from the other: one of them reads, never both.
 #[test]
 fn of_two_texts_put_after_the_named_one_the_later_reads() {
     let (mut a, mut b, doc) = two_machines("the first words");
@@ -464,7 +412,6 @@ fn of_two_texts_put_after_the_named_one_the_later_reads() {
     }
 }
 
-/// Two people who made one entity apart, each with a text: the row that stands names one of them.
 #[test]
 fn of_two_texts_an_entity_was_born_with_apart_the_named_one_reads() {
     let (mut a, mut b) = (Vault::new(), Vault::new());
@@ -477,7 +424,6 @@ fn of_two_texts_an_entity_was_born_with_apart_the_named_one_reads() {
     }
 }
 
-/// A row written before the field reads, names no text, and keeps its bytes; its document reads as the whole line.
 #[test]
 fn an_entity_that_names_no_text_reads_as_before() {
     let (mut a, mut b, doc) = two_machines("the first words");
@@ -501,5 +447,64 @@ fn an_entity_that_names_no_text_reads_as_before() {
     b.apply(&human(22), Batch::new().put(older));
     for v in [&a, &b] {
         assert_eq!(read(v, doc, None).text, "here the first words there");
+    }
+}
+#[test]
+fn a_whole_splice_counts_scalars_and_anchors_each_piece_to_the_previous_one() {
+    use core_memory::shapes::DocumentEdit;
+    use core_memory::text_ops::Loaded;
+    use core_rows::document::{CharId, CharSpan};
+    let mut v = Vault::new();
+    let document = super::text_ops::a_page(&mut v, "boundary", "x");
+    let view = v.view();
+    let loaded = Loaded::of(&view, document.entity);
+    let cx = human(20);
+    let base = read(&v, document, None);
+    let deleted = base.places[0];
+    let width = 65_536;
+    assert_eq!(MOST_CHARS_OF_ONE_OP as usize, width);
+    for count in [0, 1, width - 1, width, width + 1, 2 * width, 2 * width + 1] {
+        let insert = "aβ树🌲".chars().cycle().take(count).collect();
+        let edit = DocumentEdit {
+            entity: document.entity,
+            offset: 0,
+            remove: 1,
+            insert,
+            writer: cx.writer,
+            source: Source::UserStated,
+            follows: None,
+        };
+        let pieces = loaded.ops_for_splice(&view, &edit, &cx, true).unwrap();
+        let first = &pieces[0].1.op;
+        assert_eq!(first.cause, base.version);
+        assert_eq!(first.after, None);
+        assert_eq!(
+            first.delete,
+            [CharSpan {
+                op: deleted.op,
+                from: deleted.index,
+                to: deleted.index + 1
+            }]
+        );
+        let actual = pieces.iter().flat_map(|(_, row)| row.op.insert.chars());
+        assert!(actual.eq(edit.insert.chars()));
+        for (i, (_, row)) in pieces.iter().enumerate() {
+            let len = row.op.insert.chars().count();
+            assert_eq!(row.whole, Some((pieces.len() - i - 1) as u64));
+            assert_eq!(row.op.delete.is_empty(), i != 0);
+            assert_eq!(len, (count - i * width).min(width));
+            assert_eq!(len == 0, count == 0);
+            if i > 0 {
+                let op = pieces[i - 1].0;
+                assert_eq!(
+                    row.op.after,
+                    Some(CharId {
+                        op,
+                        index: MOST_CHARS_OF_ONE_OP - 1
+                    })
+                );
+                assert_eq!(row.op.cause, Version::of([op]));
+            }
+        }
     }
 }

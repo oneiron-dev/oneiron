@@ -1,7 +1,4 @@
-//! Three things the joins lean on: a body that hands the very row that stands unseen at a key, an erase of a
-//! held row whose kind is not in the register in force, and the read that admits an archived row to a scope.
-
-use super::body_moves::{Vault, card_kind, human, id};
+use super::fixture::{Vault, card_kind, human, id};
 use super::third_reading::{MadeUpView, card, card_draft, record_at, room};
 use core_base::register::Name;
 use core_memory::narrowed::{ScopeSeal, ScopedMemory};
@@ -11,17 +8,10 @@ use core_rows::memory::MemoryCalls;
 use core_rows::scope::{Moment, Place, ReaderScope, ScopeValue, Sight, Window, level};
 use core_rows::store::{Batch, RowKey, View};
 
-/// A reader who sees one place, up to the restricted band.
 fn sees(place: Place) -> ScopeValue {
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED }] }
 }
 
-/// The door: whether the body's view "gives the row that stands" was judged by the row's bytes alone. A body that
-/// hands those very bytes (kept from an earlier act, when its reader was shown the row) was answered a batch where
-/// the row stands and its reader is not shown it, and the one word where the row was erased: the two were told
-/// apart. The door judges the row that stands by its reader's sealed scope over the whole view. Since a key closed by
-/// an erase is answered its own word (`memory.row_erased`), the row that stands unseen is answered the one word of a
-/// row that cannot be made, and the erased key its word, whatever bytes the body hands.
 #[test]
 fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row() {
     let mut v = Vault::new();

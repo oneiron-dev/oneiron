@@ -2495,433 +2495,203 @@ pub fn entity_of(view: &dyn View, document: DocumentId) -> Option<(Row, EntityBo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::fingerprint::{Id, Purpose};
-    use core_rows::memory::{NewEntity, Writer, WriterClass};
+    use crate::{NewEntity, NewRecord, WriterClass, entity_key, read_document, read_document_at};
+    use core_base::fingerprint::Purpose;
     use core_rows::scope::{Axis, Place, ScopeValue, Sight, Window, level};
-    use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Shape, Stamp};
+    use core_rows::store::{Batch, Change, DocumentForm, Draft, KindDecl, Shape, Stamp};
     use core_store::Store;
 
-    const TEST_PURPOSE: Purpose = Purpose::new("memory.test.written_narrowed_hold");
-
-    fn test_id(label: &str) -> Id {
-        Id::of(TEST_PURPOSE, &[label.as_bytes()])
+    fn id(s: &str) -> Id {
+        Id::of(
+            Purpose::new("memory.test.written_narrowed_hold"),
+            &[s.as_bytes()],
+        )
+    }
+    fn world() -> Place {
+        Place::whole_world(id("world"))
+    }
+    fn reader(name: &str, floor: u8) -> ScopeValue {
+        ScopeValue {
+            reader: id(name),
+            at: Moment(100),
+            sights: vec![Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor,
+            }],
+        }
+    }
+    fn cx() -> WriteContext {
+        WriteContext {
+            writer: Writer {
+                id: id("writer"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        }
+    }
+    fn stamp() -> Stamp {
+        Stamp {
+            who: cx().writer.id,
+            when: cx().at,
+            basis: id("receipt"),
+            machine: id("machine"),
+        }
     }
 
-    struct MissingRejectingView<'a> {
-        inner: &'a dyn View,
-        denied: BTreeSet<EntityId>,
+    enum Rule {
+        Deny(EntityId),
+        Exclude(Place),
     }
-
-    impl View for MissingRejectingView<'_> {
+    struct Restricted<'a>(&'a dyn View, Rule);
+    impl View for Restricted<'_> {
         fn get(&self, key: &RowKey) -> Option<Row> {
-            self.inner.get(key)
+            self.0.get(key)
         }
         fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.inner.scan(table, prefix)
+            self.0.scan(table, prefix)
         }
         fn seq(&self) -> u64 {
-            self.inner.seq()
+            self.0.seq()
         }
         fn document_admitted(&self, entity: EntityId) -> bool {
-            if self.denied.contains(&entity) {
-                return false;
-            }
-            self.inner.get(&crate::entity_key(entity)).is_some()
-        }
-    }
-
-    struct OverlayAwarePlaceView<'a> {
-        inner: &'a dyn View,
-        excluded: Place,
-    }
-
-    impl View for OverlayAwarePlaceView<'_> {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.inner.get(key)
-        }
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.inner.scan(table, prefix)
-        }
-        fn seq(&self) -> u64 {
-            self.inner.seq()
-        }
-        fn document_admitted(&self, entity: EntityId) -> bool {
-            self.inner
-                .get(&crate::entity_key(entity))
-                .is_some_and(|row| !row.place.is_inside(&self.excluded))
+            self.get(&entity_key(entity))
+                .is_some_and(|row| match self.1 {
+                    Rule::Deny(id) => id != entity,
+                    Rule::Exclude(place) => !row.place.is_inside(&place),
+                })
         }
         fn document_admitted_over(
             &self,
             staged: &dyn StagedView,
             entity: EntityId,
         ) -> Option<bool> {
-            let ekey = crate::entity_key(entity);
-            let erow = match staged.staged_get(&ekey) {
+            let Rule::Exclude(place) = self.1 else {
+                return None;
+            };
+            let key = entity_key(entity);
+            let row = match staged.staged_get(&key) {
                 Some(StagedEntry::Put(row)) => Some(row),
                 Some(StagedEntry::Delete) => None,
-                None => self.inner.get(&ekey),
+                None => self.get(&key),
             };
-            Some(erow.is_some_and(|row| !row.place.is_inside(&self.excluded)))
+            Some(row.is_some_and(|r| !r.place.is_inside(&place)))
         }
     }
 
+    // Only Memory can compose these views. Exercise them through the same read APIs as callers.
     #[test]
-    fn narrowed_hold_written_staged_new_entity_document_reads_under_narrowed_view() {
-        let w_a = Place::whole_world(test_id("world-a"));
-        let proj_a = Place { project: Axis::One(test_id("proj-a")), ..w_a };
-        let proj_b = Place { project: Axis::One(test_id("proj-b")), ..w_a };
-        let kind = KindDecl::new(
-            Name::new("notes.page"),
-            core_rows::memory::TABLE_ENTITY,
-            Shape::Entity { document: Some(DocumentForm::Text) },
-        );
-        let cx = WriteContext {
-            writer: Writer { id: test_id("owner"), class: WriterClass::Human },
-            at: Moment(10),
-        };
-        let stamp = Stamp {
-            who: test_id("owner"),
-            when: Moment(10),
-            basis: test_id("receipt"),
-            machine: test_id("machine"),
-        };
-        let scope = ScopeValue {
-            reader: test_id("bob"),
-            at: Moment(100),
-            sights: vec![Sight {
-                place: w_a,
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }],
-        };
-
+    fn staged_documents_respect_missing_rows_place_exclusions_and_nested_tombstones() {
         let (store, mut write) = Store::open_in_memory();
-        let (e_denied, b_denied) = crate::put_entity_with_document(
-            &store.snapshot(),
-            &|_: &RowKey| true,
-            &kind,
-            &cx,
-            NewEntity {
-                origin: b"existing-denied".to_vec(),
-                place: proj_a,
-                label: "denied".into(),
-                fields: BTreeMap::new(),
-                level: level::PUBLIC,
-                document: Some("existing hidden".into()),
-                source: Source::UserStated,
-                written_from: Vec::new(),
-            },
-        )
-        .expect("existing denied entity");
-        write
-            .apply(Change::from_batch(b_denied, &stamp))
-            .expect("existing denied entity lands");
-        let snap = store.snapshot();
-
-        // Newly staged entity at admitted Project A.
-        let (e_new, b_new) = crate::put_entity_with_document(
-            &snap,
-            &|_: &RowKey| true,
-            &kind,
-            &cx,
-            NewEntity {
-                origin: b"staged-new".to_vec(),
-                place: proj_a,
-                label: "new".into(),
-                fields: BTreeMap::new(),
-                level: level::PUBLIC,
-                document: Some("staged written body".into()),
-                source: Source::UserStated,
-                written_from: Vec::new(),
-            },
-        )
-        .expect("staged new entity");
-
-        let view = MissingRejectingView {
-            inner: &snap,
-            denied: BTreeSet::from([e_denied]),
+        let project = |name| Place {
+            project: Axis::One(id(name)),
+            ..world()
         };
-        assert!(!view.document_admitted(e_new));
-        let written_new = Written::over(&view, &b_new, e_new);
-        assert!(written_new.document_admitted(e_new));
-        assert_eq!(
-            crate::read_document(&written_new, &scope, e_new).as_deref(),
-            Some("staged written body")
-        );
-        assert_eq!(
-            crate::read_document_at(&written_new, &scope, DocumentId::head(e_new), None)
-                .map(|d| d.text)
-                .as_deref(),
-            Some("staged written body")
-        );
-
-        // Existing denied entity remains denied both untouched and with a staged edit.
-        let empty = Batch::new();
-        let written_denied = Written::over(&view, &empty, e_denied);
-        assert!(!written_denied.document_admitted(e_denied));
-        assert_eq!(crate::read_document(&written_denied, &scope, e_denied), None);
-        assert_eq!(
-            crate::read_document_at(&written_denied, &scope, DocumentId::head(e_denied), None),
-            None
-        );
-
-        let b_edit = crate::edit_document(
-            &snap,
-            &kind,
-            &cx,
-            e_denied,
-            crate::DocumentChange {
-                offset: 0,
-                remove: 0,
-                insert: "extra ".into(),
-                source: Source::UserStated,
-                written_from: Vec::new(),
-            },
-        )
-        .expect("edit on denied entity");
-        let written_denied_edit = Written::over(&view, &b_edit, e_denied);
-        assert!(!written_denied_edit.document_admitted(e_denied));
-        assert_eq!(crate::read_document(&written_denied_edit, &scope, e_denied), None);
-
-        // Overlay-aware view rejects a newly staged entity placed in an excluded sub-place.
-        let (e_excl, b_excl) = crate::put_entity_with_document(
-            &snap,
-            &|_: &RowKey| true,
-            &kind,
-            &cx,
-            NewEntity {
-                origin: b"staged-excl".to_vec(),
-                place: proj_b,
-                label: "excl".into(),
-                fields: BTreeMap::new(),
-                level: level::PUBLIC,
-                document: Some("secret staged".into()),
-                source: Source::UserStated,
-                written_from: Vec::new(),
-            },
-        )
-        .expect("staged excl entity");
-        let aware = OverlayAwarePlaceView { inner: &snap, excluded: proj_b };
-        let written_ok = Written::over(&aware, &b_new, e_new);
-        assert!(written_ok.document_admitted(e_new));
-        assert_eq!(
-            crate::read_document(&written_ok, &scope, e_new).as_deref(),
-            Some("staged written body")
-        );
-        let written_excl = Written::over(&aware, &b_excl, e_excl);
-        assert!(!written_excl.document_admitted(e_excl));
-        assert_eq!(crate::read_document(&written_excl, &scope, e_excl), None);
-    }
-
-    #[test]
-    fn written_tombstone_delete_does_not_resurrect_from_base_or_inner() {
-        let w_a = Place::whole_world(test_id("tomb-world-a"));
-        let proj_a = Place {
-            project: Axis::One(test_id("tomb-proj-a")),
-            ..w_a
-        };
-        let proj_b = Place {
-            project: Axis::One(test_id("tomb-proj-b")),
-            ..w_a
-        };
+        let (a, b) = (project("a"), project("b"));
         let kind = KindDecl::new(
             Name::new("notes.page"),
-            core_rows::memory::TABLE_ENTITY,
+            crate::TABLE_ENTITY,
             Shape::Entity {
                 document: Some(DocumentForm::Text),
             },
         );
-        let cx = WriteContext {
-            writer: Writer {
-                id: test_id("owner"),
-                class: WriterClass::Human,
-            },
-            at: Moment(10),
-        };
-        let stamp = Stamp {
-            who: test_id("owner"),
-            when: Moment(10),
-            basis: test_id("receipt"),
-            machine: test_id("machine"),
-        };
-
-        let (store, mut write) = Store::open_in_memory();
-        let (e_base, b_base) = crate::put_entity_with_document(
-            &store.snapshot(),
-            &|_: &RowKey| true,
-            &kind,
-            &cx,
-            NewEntity {
-                origin: b"tomb-base".to_vec(),
-                place: proj_a,
-                label: "base".into(),
-                fields: BTreeMap::new(),
+        let make = |place, origin: &str, text: &str| {
+            let page = NewEntity {
+                place,
+                origin: origin.as_bytes().to_vec(),
+                label: "page".into(),
+                fields: Default::default(),
                 level: level::PUBLIC,
-                document: Some("base doc".into()),
+                document: Some(text.into()),
                 source: Source::UserStated,
-                written_from: Vec::new(),
-            },
-        )
-        .expect("base entity");
-        write
-            .apply(Change::from_batch(b_base, &stamp))
-            .expect("base entity lands");
+                written_from: vec![],
+            };
+            crate::put_entity_with_document(&store.snapshot(), &|_| true, &kind, &cx(), page)
+                .unwrap()
+        };
+        let (base, birth) = make(a, "existing", "base doc");
+        write.apply(Change::from_batch(birth, &stamp())).unwrap();
+        let (new, batch) = make(a, "new", "staged");
+        let (hidden, excluded) = make(b, "outside", "hidden");
         let snap = store.snapshot();
-        let aware = OverlayAwarePlaceView {
-            inner: &snap,
-            excluded: proj_b,
+        let scope = reader("bob", level::RESTRICTED);
+        let check = |view: &dyn View, entity, expected: Option<&str>| {
+            assert_eq!(view.document_admitted(entity), expected.is_some());
+            assert_eq!(read_document(view, &scope, entity).as_deref(), expected);
+            let read = read_document_at(view, &scope, DocumentId::head(entity), None);
+            assert_eq!(read.as_ref().map(|r| r.text.as_str()), expected);
         };
+        let strict = Restricted(&snap, Rule::Deny(base));
+        assert!(!strict.document_admitted(new));
+        check(&Written::over(&strict, &batch, new), new, Some("staged"));
+        let change = crate::DocumentChange {
+            offset: 0,
+            remove: 0,
+            insert: "extra ".into(),
+            source: Source::UserStated,
+            written_from: vec![],
+        };
+        let edit = crate::edit_document(&snap, &kind, &cx(), base, change).unwrap();
+        for write in [Batch::new(), edit] {
+            check(&Written::over(&strict, &write, base), base, None)
+        }
 
-        let ekey = crate::entity_key(e_base);
-        let del_batch = Batch::new().delete(ekey.clone());
-        let deleted = Written::over(&aware, &del_batch, e_base);
-        assert!(deleted.get(&ekey).is_none());
-        assert!(!deleted.document_admitted(e_base));
-
-        // Nested Written: inner puts a new entity, outer deletes it -> denied.
-        let (e_new, b_new) = crate::put_entity_with_document(
-            &snap,
-            &|_: &RowKey| true,
-            &kind,
-            &cx,
-            NewEntity {
-                origin: b"tomb-nested".to_vec(),
-                place: proj_a,
-                label: "nested".into(),
-                fields: BTreeMap::new(),
-                level: level::PUBLIC,
-                document: Some("nested doc".into()),
-                source: Source::UserStated,
-                written_from: Vec::new(),
-            },
-        )
-        .expect("new entity");
-        let inner = Written::over(&aware, &b_new, e_new);
-        assert!(inner.document_admitted(e_new));
-        let outer_del = Written::over(
-            &inner,
-            &Batch::new().delete(crate::entity_key(e_new)),
-            e_new,
-        );
-        assert!(!outer_del.document_admitted(e_new));
-
-        // Nested Written: inner deletes base entity, outer re-puts it at excluded place -> denied.
-        let mut repl_row = snap.get(&ekey).expect("base row");
-        repl_row.place = proj_b;
-        let outer_put = Written::over(
-            &deleted,
-            &Batch::new().put(core_rows::store::Draft::new(
-                ekey,
-                repl_row.kind,
-                repl_row.place,
-                repl_row.body,
-            )),
-            e_base,
-        );
-        assert!(!outer_put.document_admitted(e_base));
+        let narrowed = Restricted(&snap, Rule::Exclude(b));
+        check(&Written::over(&narrowed, &excluded, hidden), hidden, None);
+        let staged = Written::over(&narrowed, &batch, new);
+        check(&staged, new, Some("staged"));
+        for (view, entity) in [(&narrowed as &dyn View, base), (&staged as &dyn View, new)] {
+            let key = entity_key(entity);
+            let deleted = Written::over(view, &Batch::new().delete(key.clone()), entity);
+            assert!(deleted.get(&key).is_none());
+            check(&deleted, entity, None);
+            let row = view.get(&key).unwrap();
+            let moved = Draft::new(key, row.kind, b, row.body);
+            check(
+                &Written::over(&deleted, &Batch::new().put(moved), entity),
+                entity,
+                None,
+            );
+        }
     }
 
     #[test]
-    fn search_served_hold_meso_nested_written_put_over_delete_on_snapshot() {
+    fn putting_a_deleted_record_back_removes_the_tombstone_even_under_an_empty_batch() {
         let (store, mut write) = Store::open_in_memory();
-        let w = Place::whole_world(test_id("meso-written-world"));
-        let stamp = core_rows::store::Stamp {
-            who: test_id("alice"),
-            when: Moment(10),
-            basis: test_id("meso-written-basis"),
-            machine: test_id("meso-written-machine"),
+        let kind = crate::kinds()
+            .into_iter()
+            .find(|k| k.name == crate::shapes::KIND_RECORD)
+            .unwrap();
+        let new = NewRecord {
+            place: world(),
+            text: "onyx".into(),
+            fields: Default::default(),
+            source: Source::Observed,
+            level: level::PUBLIC,
+            written_from: vec![],
+            origin: b"record".to_vec(),
+            occurred: None,
         };
-        let mut kind = KindDecl::new(
-            crate::shapes::KIND_RECORD,
-            core_rows::memory::TABLE_RECORD,
-            core_rows::store::Shape::Record,
-        );
-        kind.indexed.words = true;
-        let cx = WriteContext {
-            writer: Writer {
-                id: test_id("alice"),
-                class: WriterClass::Human,
-            },
-            at: Moment(10),
-        };
-        let (rid, batch) = crate::put_record(
-            &store.snapshot(),
-            &kind,
-            &cx,
-            crate::NewRecord {
-                place: w,
-                text: "onyx nested written put over delete".into(),
-                fields: BTreeMap::new(),
-                source: Source::Observed,
-                level: level::PUBLIC,
-                written_from: Vec::new(),
-                origin: b"meso-written-origin".to_vec(),
-                occurred: None,
-            },
-        )
-        .expect("put_record succeeds");
-        let rk = crate::record_key(rid);
-        write
-            .apply(Change::from_batch(batch, &stamp))
-            .expect("base record lands");
-
+        let (rid, put) = crate::put_record(&store.snapshot(), &kind, &cx(), new).unwrap();
+        write.apply(Change::from_batch(put, &stamp())).unwrap();
         let snap = store.snapshot();
-        let base_row = snap.get(&rk).expect("base row");
-
-        // Inner Written stages Delete(rk) over bare Snapshot.
-        let inner = Written::stamped(
+        let key = crate::record_key(rid);
+        let row = snap.get(&key).unwrap();
+        let scope = reader("writer", level::PUBLIC);
+        let deleted = Written::stamped(
             &snap,
-            &Batch::new().delete(rk.clone()),
-            test_id("alice"),
+            &Batch::new().delete(key.clone()),
+            scope.reader,
             Moment(11),
         );
-        assert_eq!(inner.row_admitted_for_all_holders(&rk), Some(false));
-
-        // Outer Written stages Put(rk) over inner Delete(rk).
-        let outer = Written::stamped(
-            &inner,
-            &Batch::new().put(core_rows::store::Draft::new(
-                rk.clone(),
-                base_row.kind,
-                base_row.place,
-                base_row.body,
-            )),
-            test_id("alice"),
-            Moment(12),
-        );
-        assert_ne!(
-            outer.row_admitted_for_all_holders(&rk),
-            Some(false),
-            "outer Written Put over inner Delete on bare Snapshot must not shadow with Some(false)"
-        );
-        assert_eq!(outer.row_admitted_for_all_holders(&rk), None);
-
-        // 3-deep nested Written untouched at top layer still sees outer Put.
-        let outer_top = Written::stamped(&outer, &Batch::new(), test_id("alice"), Moment(13));
-        assert_eq!(outer_top.row_admitted_for_all_holders(&rk), None);
-
-        let scope = core_rows::scope::ScopeValue {
-            reader: test_id("alice"),
-            at: Moment(20),
-            sights: vec![core_rows::scope::Sight {
-                place: w,
-                window: core_rows::scope::Window::ALWAYS,
-                floor: level::PUBLIC,
-            }],
-        };
-        assert!(
-            crate::read_row(&outer, &scope, &rk).is_some(),
-            "read_row sees live re-put row through nested Written"
-        );
-        assert!(
-            crate::read_row(&outer_top, &scope, &rk).is_some(),
-            "read_row sees live re-put row through 3-deep nested Written"
-        );
-        assert_eq!(
-            outer.probe_search_index_get(&rk),
-            None,
-            "Written::probe_search_index_get must fail closed on content table"
-        );
+        assert_eq!(deleted.row_admitted_for_all_holders(&key), Some(false));
+        let put = Batch::new().put(Draft::new(key.clone(), row.kind, row.place, row.body));
+        let live = Written::stamped(&deleted, &put, scope.reader, Moment(12));
+        let above = Written::stamped(&live, &Batch::new(), scope.reader, Moment(13));
+        for view in [&live, &above] {
+            assert_eq!(view.row_admitted_for_all_holders(&key), None);
+            assert!(crate::read_row(view, &scope, &key).is_some());
+            assert_eq!(view.probe_search_index_get(&key), None);
+        }
     }
 }
-

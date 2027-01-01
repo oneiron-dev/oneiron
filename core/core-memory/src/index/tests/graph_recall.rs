@@ -1,21 +1,13 @@
-//! The recall of the vector graph against the scan, and the time of one search by each path, on
-//! spaces of random vectors at the sizes the crate ships (`Sizes::DEFAULT`, `BEAM_SEARCH`). A
-//! measurement, not a promise of time: it asserts the recall the fixed space gives at the shipped
-//! beam. The numbers are in the crate's notes (cw4-5, cw5-1).
-//!
-//! The port counts its reads: in the Store each read of a list or a vector is a decoded row, so the
-//! vectors a search reads, against the size of the space, say where the graph can be faster than
-//! the scan on any machine. Both paths copy every vector they read, the stand-in for a decode.
+//! Compare public graph searches to a full distance ordering. The ignored
+//! measurements clone each vector to stand in for decoding a store row.
 
-use crate::index::vector_graph::{BEAM_SEARCH, GraphChange, GraphRead, Node, Sizes, insert, search};
+use crate::index::vector_graph::{BEAM_SEARCH, GraphChange, GraphRead, Node, Sizes, delete, insert, search};
 use leaf_analyzer::distance::PreparedCosine;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-/// The graph in maps, filled as the store would fill it, with a count of the lists and the vectors
-/// read.
 #[derive(Default)]
 struct InMemory {
     lists: BTreeMap<Node, Vec<Node>>,
@@ -41,6 +33,15 @@ impl GraphRead for InMemory {
     }
 }
 impl InMemory {
+    fn put(&mut self, sizes: Sizes, node: Node, vector: Vec<f32>) {
+        self.vectors.insert(node.clone(), vector.clone());
+        self.apply(insert(self, sizes, &node, &vector));
+    }
+    fn take(&mut self, node: u16) {
+        let key = node.to_be_bytes();
+        self.apply(delete(self, &key));
+        self.vectors.remove(key.as_slice());
+    }
     fn apply(&mut self, change: GraphChange) {
         for (node, list) in change.lists {
             match list {
@@ -55,15 +56,18 @@ impl InMemory {
 }
 
 /// Numbers in [-1, 1) by a fixed rule (xorshift), so every run measures the same space.
-struct Numbers(u64);
+pub(super) struct Numbers(u64);
 impl Numbers {
+    pub(super) fn seeded() -> Self {
+        Self(0x9e37_79b9_7f4a_7c15)
+    }
     fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 40) as f32 / (1u64 << 23) as f32 - 1.0
     }
-    fn vector(&mut self, dimensions: usize) -> Vec<f32> {
+    pub(super) fn vector(&mut self, dimensions: usize) -> Vec<f32> {
         (0..dimensions).map(|_| self.next()).collect()
     }
 }
@@ -76,8 +80,6 @@ const NEAREST: usize = 10;
 /// change of the kernel that loses nearest rows fails here (measured 1.000 and 0.996).
 const RECALL_AT_LEAST: f64 = 0.98;
 
-/// One search's figures at one beam: the recall at ten against the scan, the time of a graph
-/// search, and the lists and vectors it read.
 struct Figures {
     recall: f64,
     graph: Duration,
@@ -88,28 +90,122 @@ struct Figures {
 fn add(graph: &mut InMemory, numbers: &mut Numbers, from: usize, to: usize) {
     for i in from..to {
         let node = (i as u32).to_be_bytes().to_vec();
-        let vector = numbers.vector(DIMENSIONS);
-        graph.vectors.insert(node.clone(), vector.clone());
-        let change = insert(graph, Sizes::DEFAULT, &node, &vector);
-        graph.apply(change);
+        graph.put(Sizes::DEFAULT, node, numbers.vector(DIMENSIONS));
     }
 }
 
-/// The scan's ten nearest: every vector read (copied, as a decode would) and compared, then sorted.
-fn scan(graph: &InMemory, query: &[f32]) -> Vec<Node> {
-    let prepared = PreparedCosine::new(query);
-    let mut all: Vec<(f32, &Node)> = graph.vectors.iter().map(|(n, v)| (prepared.distance(&black_box(v.clone())), n)).collect();
-    all.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-    all.into_iter().take(NEAREST).map(|(_, n)| n.clone()).collect()
+fn scan(graph: &InMemory, query: &[f32], accept: impl Fn(&[u8]) -> bool) -> Vec<Node> {
+    let distance = PreparedCosine::new(query);
+    let mut exact: Vec<_> = graph
+        .vectors
+        .iter()
+        .filter(|(key, _)| accept(key))
+        .map(|(key, v)| (distance.distance(&black_box(v.clone())), key))
+        .collect();
+    exact.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    exact
+        .into_iter()
+        .take(NEAREST)
+        .map(|(_, key)| key.clone())
+        .collect()
 }
 
-/// For each of [`QUERIES`] queries (the same ones for every beam): the graph's ten nearest at each
-/// beam of `beams` against the scan's. Gives the figures per beam and the time of one scan.
+const SMALL: Sizes = Sizes {
+    neighbours_max: 8,
+    beam_insert: 100,
+};
+
+/// Vectors on a quarter circle, by a fixed rule: no random number.
+fn point(i: u16) -> Vec<f32> {
+    let angle = (u32::from(i) * 37 % 300) as f32 / 300.0 * std::f32::consts::FRAC_PI_2;
+    vec![angle.cos(), angle.sin(), f32::from(i % 7) / 50.0]
+}
+fn graph(nodes: u16) -> InMemory {
+    let mut g = InMemory::default();
+    (0..nodes).for_each(|i| g.put(SMALL, i.to_be_bytes().to_vec(), point(i)));
+    g
+}
+
+fn check_search(graph: &InMemory, query: &[f32], accept: impl Fn(&[u8]) -> bool) {
+    let found = search(graph, query, BEAM_SEARCH, &mut |node| accept(node));
+    assert!(found.len() >= NEAREST);
+    let distance = PreparedCosine::new(query);
+    for (node, score) in &found {
+        assert!(accept(node));
+        assert_eq!(*score, distance.distance(&graph.vectors[node]));
+    }
+    let keys: Vec<_> = found.into_iter().take(NEAREST).map(|(n, _)| n).collect();
+    assert_eq!(keys, scan(graph, query, accept));
+}
+
+#[test]
+fn a_search_of_the_graph_finds_what_a_scan_of_every_vector_finds_and_links_go_both_ways() {
+    let g = graph(100);
+    assert_eq!(g.lists.len(), 100);
+    for (node, list) in &g.lists {
+        assert!(list.len() <= SMALL.neighbours_max && !list.contains(node));
+        for other in list {
+            assert!(
+                g.lists[other].contains(node) || g.lists[node].len() == 1,
+                "a link is held from both sides, or it is a node's only way out"
+            );
+        }
+    }
+    for q in [3u16, 50, 99] {
+        check_search(&g, &point(q * 11), |_| true);
+    }
+    assert_eq!(
+        graph(100).lists,
+        g.lists,
+        "the same inserts in the same order make the same graph"
+    );
+    assert!(
+        search(&InMemory::default(), &point(1), BEAM_SEARCH, &mut |_| true).is_empty(),
+        "an empty graph gives none"
+    );
+}
+
+#[test]
+fn a_node_that_is_not_admitted_is_never_given_and_moves_no_distance() {
+    let g = graph(100);
+    let query = point(42);
+    let even = |n: &[u8]| u16::from_be_bytes([n[0], n[1]]) % 2 == 0;
+    check_search(&g, &query, even);
+}
+
+#[test]
+fn a_deleted_node_is_in_no_list_and_never_found_and_the_last_delete_empties_the_graph() {
+    let mut g = graph(90);
+    let entry = g.entry.clone().unwrap();
+    let gone = u16::from_be_bytes([entry[0], entry[1]]);
+    g.take(gone);
+    g.take(57);
+    let next = g.entry.as_ref().unwrap();
+    assert_ne!(next, &entry);
+    assert!(g.lists.contains_key(next));
+    for dead in [entry, 57u16.to_be_bytes().to_vec()] {
+        assert!(!g.lists.contains_key(&dead) && g.lists.values().all(|list| !list.contains(&dead)));
+        assert!(
+            search(&g, &point(57), BEAM_SEARCH, &mut |_| true)
+                .iter()
+                .all(|(n, _)| *n != dead)
+        );
+    }
+    check_search(&g, &point(57), |_| true);
+    assert_eq!(
+        delete(&g, b"no such node"),
+        GraphChange::default(),
+        "a node the graph does not hold changes nothing"
+    );
+    (0..90).for_each(|i| g.take(i));
+    assert!(g.lists.is_empty() && g.entry.is_none());
+}
+
 fn measure_beams(graph: &InMemory, seed: u64, beams: &[usize]) -> (Vec<Figures>, Duration) {
     let mut numbers = Numbers(seed);
     let queries: Vec<Vec<f32>> = (0..QUERIES).map(|_| numbers.vector(DIMENSIONS)).collect();
     let started = Instant::now();
-    let exact: Vec<Vec<Node>> = queries.iter().map(|q| scan(graph, q)).collect();
+    let exact: Vec<Vec<Node>> = queries.iter().map(|q| scan(graph, q, |_| true)).collect();
     let by_scan = started.elapsed() / QUERIES as u32;
     let figures = beams
         .iter()
@@ -135,7 +231,7 @@ fn measure_beams(graph: &InMemory, seed: u64, beams: &[usize]) -> (Vec<Figures>,
 }
 
 fn report(size: usize) {
-    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let mut numbers = Numbers::seeded();
     let mut graph = InMemory::default();
     add(&mut graph, &mut numbers, 0, size);
     let (figures, scan) = measure_beams(&graph, numbers.0, &[BEAM_SEARCH]);
@@ -159,15 +255,12 @@ fn the_recall_and_the_time_of_the_graph_against_the_scan_on_20000_random_vectors
     report(20_000);
 }
 
-/// Where the crossing is: one space grown from 1,000 to 50,000 random vectors, and at each size the
-/// graph at the shipped beam and at narrower ones against the scan. Prints one line per size and
-/// beam; asserts nothing (the numbers are in the notes, cw5-1).
 #[test]
 #[ignore = "a measurement of minutes in a release build: run with --release --ignored --nocapture"]
 fn the_size_from_which_one_search_by_the_graph_is_faster_than_the_scan() {
     let sizes = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000];
     let beams = [BEAM_SEARCH, 64, 32, 16];
-    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let mut numbers = Numbers::seeded();
     let mut graph = InMemory::default();
     let mut have = 0;
     for size in sizes {

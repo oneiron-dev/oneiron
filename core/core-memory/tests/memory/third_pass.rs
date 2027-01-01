@@ -1,149 +1,31 @@
-//! Memory's third pass: what the notions above Memory asked for, through a store in memory, as the
-//! Gate would apply the batches.
-
-use core_base::fingerprint::{Id, Purpose};
-use core_rows::memory::Query;
-use core_memory::index::{self, Embedder, VectorFill};
-use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use super::fixture::{
+    Letters, Vault, agent, claim, entity, human, id, kind, new_claim, note_kind, reader,
+    record_at as record, sees, sight, whole,
+};
+use core_base::fingerprint::Id;
+use core_base::register::Name;
+use core_memory::index::{self, Embedder};
 use core_memory::shapes::{
-    KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_MARK,
+    KIND_EDGE, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_MARK,
 };
 use core_memory::words as w;
 use core_memory::*;
-use core_base::register::Name;
-use core_rows::scope::{Axis, Moment, Place, Window};
-use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Stamp, View};
-use core_store::{Snapshot, Store, WriteHandle};
+use core_rows::memory::{Query, TABLE_CLAIM, TABLE_RECORD};
+use core_rows::scope::{Axis, Moment, Place};
+use core_rows::store::{Change, Op, Row, RowKey, Stamp, View};
+use core_scope::ScopeValue;
+use core_store::Snapshot;
 use std::collections::BTreeSet;
 
-const P: Purpose = Purpose::new("test.memory.third");
-fn id(s: &str) -> Id {
-    Id::of(P, &[s.as_bytes()])
-}
-
-struct Vault {
-    store: Store,
-    handle: WriteHandle,
-}
-
 fn stamp(at: Moment) -> Stamp {
-    Stamp { who: id("alder"), when: at, basis: id("act"), machine: id("this") }
+    Stamp { who: id("alder"), when: at, basis: id("act"), machine: id("machine") }
 }
 
-impl Vault {
-    fn new() -> Vault {
-        let (store, handle) = Store::open_in_memory();
-        Vault { store, handle }
-    }
-    fn view(&self) -> Snapshot {
-        self.store.snapshot()
-    }
-    fn apply(&mut self, cx: &WriteContext, batch: Batch) {
-        self.handle.apply(Change::from_batch(batch, &stamp(cx.at))).expect("the batch applies");
-    }
-    /// The Gate's `tick` for the index: every vector filled, every owed entry made.
-    fn tick(&mut self, at: u64) {
-        for m in self.store.markers(&index::WORK_VECTOR) {
-            let mut change = match index::vector_fill(&self.view(), &m.key, &Letters) {
-                VectorFill::Filled(b) => Change::from_batch(b, &stamp(Moment(at))),
-                VectorFill::NothingOwed => Change::default(),
-                VectorFill::NoAnswer => continue,
-            };
-            change.ops.push(Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token });
-            self.handle.apply(change).expect("a fill applies");
-        }
-    }
-}
-
-/// A test embedder: counts of the letters a to e, and a little for every other character.
-struct Letters;
-impl Embedder for Letters {
-    fn embed(&self, text: &str) -> Option<Vec<f32>> {
-        let mut v = vec![0f32; 6];
-        for c in text.chars() {
-            match c {
-                'a'..='e' => v[(c as u8 - b'a') as usize] += 1.0,
-                _ => v[5] += 0.1,
-            }
-        }
-        Some(v)
-    }
-}
-
-fn whole() -> Place {
-    Place::whole_world(id("world"))
-}
 fn project(name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..whole() }
 }
-fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
-}
-fn agent(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
-}
 fn core(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("this"), class: WriterClass::Core }, at: Moment(at) }
-}
-fn sight(place: Place, from: Option<u64>, until: Option<u64>) -> Sight {
-    Sight { place, window: Window { from: from.map(Moment), until: until.map(Moment) }, floor: 9 }
-}
-fn reader(sights: Vec<Sight>) -> ScopeValue {
-    ScopeValue { reader: id("reader"), at: Moment(1000), sights }
-}
-fn sees(places: &[Place]) -> ScopeValue {
-    reader(places.iter().map(|p| sight(*p, None, None)).collect())
-}
-fn kind(name: Name) -> KindDecl {
-    kinds().into_iter().find(|k| k.name == name).expect("a kind of Memory")
-}
-fn note_kind() -> KindDecl {
-    let mut k = KindDecl::new(Name::new("test.note"), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
-    k.indexed.words = true;
-    k
-}
-
-fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> RowKey {
-    let new = NewRecord {
-        place,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::Observed,
-        level: 0,
-        written_from: from,
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
-    };
-    let (rid, b) = put_record(&v.view(), &kind(KIND_RECORD), cx, new).expect("the record is put");
-    v.apply(cx, b);
-    record_key(rid)
-}
-fn entity(v: &mut Vault, cx: &WriteContext, place: Place, label: &str) -> EntityId {
-    let eid = entity_id(&note_kind().name, format!("act-1/{label}").as_bytes());
-    let b = put_entity(&v.view(), &note_kind(), cx, eid, place, &EntityBody::new(note_kind().name, label), &[]).unwrap();
-    v.apply(cx, b);
-    eid
-}
-fn new_claim(subject: EntityId, predicate: &'static str, value: &str, origin: &str) -> NewClaim {
-    NewClaim {
-        subject,
-        predicate: Name::new(predicate),
-        value: value.into(),
-        holds: Window::ALWAYS,
-        place: whole(),
-        source: Source::UserStated,
-        stake: Stake::Ordinary,
-        level: 0,
-        written_from: Vec::new(),
-        origin: origin.as_bytes().to_vec(),
-    }
-}
-fn claim(v: &mut Vault, cx: &WriteContext, new: NewClaim) -> RowKey {
-    let subject = new.subject;
-    let (cid, b) = state_claim(&v.view(), &kind(KIND_CLAIM), cx, new).expect("the claim is stated");
-    v.apply(cx, b);
-    claim_key(subject, cid)
+    WriteContext { writer: Writer { id: id("machine"), class: WriterClass::Core }, at: Moment(at) }
 }
 fn edit(v: &mut Vault, cx: &WriteContext, e: EntityId, text: &str) -> RowKey {
     let number = v.view().scan(&TABLE_DOCUMENT, &e.0.to_stored()).len() as u64;
@@ -172,7 +54,7 @@ fn every_side_key_and_marker_key_reads_back_to_its_row_and_fails_closed() {
     let e = entity(&mut v, &human(10), whole(), "Alder");
     let f = entity(&mut v, &human(11), whole(), "Birch");
     let r = record(&mut v, &human(12), whole(), "x", vec![], "act-12/1");
-    let c = claim(&mut v, &human(13), new_claim(e, "test.lives_in", "Kyoto", "act-13/1"));
+    let (_, c) = claim(&mut v, &human(13), new_claim(e, "test.lives_in", "Kyoto", "act-13/1"));
     let x = edit(&mut v, &human(14), e, "notes");
     let g = edge(&mut v, &human(15), e, f);
     for row in [&r, &entity_key(e), &c, &x, &g] {
@@ -258,7 +140,7 @@ fn no_marker_of_the_erase(v: &Vault) -> bool {
 #[test]
 fn me_6_an_erase_waits_for_every_holder_and_closes_only_when_the_silent_one_was_removed() {
     let mut v = Vault::new();
-    let (this, m2, m3) = (id("this"), id("m2"), id("m3"));
+    let (this, m2, m3) = (id("machine"), id("m2"), id("m3"));
     let r = record(&mut v, &human(10), whole(), "the memo", vec![], "act-10/1");
     let (_, b) = erase_begin(&v.view(), &human(20), &r).unwrap();
     v.apply(&human(20), b);
@@ -364,7 +246,7 @@ fn search_vault() -> (Vault, RowKey, RowKey) {
     record(&mut v, &agent(27), a, "the mill number is 555", vec![red.clone()], "act-27/1");
     let x = redact(&v.view(), &kind(KIND_RECORD), &human(28), &red, "call the mill".into()).unwrap();
     v.apply(&human(28), x);
-    v.tick(30);
+    v.drain_vectors(30, &Letters);
     (v, d, entity_key(e))
 }
 

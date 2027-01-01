@@ -1,31 +1,21 @@
-//! What a pack's body asks of a claim that stands, and of the sources of its own row (the fan-out's needs persona
-//! A1 and R1, saved-query SQ-N5, correction-record CORR-WITHHELD), at Memory's edge: each move is judged over what
-//! the reader is SHOWN, and answers nothing of a row that is not.
-
-use super::body_moves::{Vault, card_kind, human, id, record, whole, page, page_kind};
+use super::fixture::{
+    Vault, agent, card_kind, fact_kind, human, id, page, record, sourced_claim, whole,
+};
 use core_base::register::Name;
 use core_memory::narrowed::ScopedMemory;
 use core_memory::*;
 use core_rows::memory::{MemoryCalls, SourcesSeen};
 use core_rows::scope::{Moment, Window, level};
-use core_rows::store::{Draft, KindDecl, RowKey, Shape, View};
+use core_rows::store::{Draft, RowKey, View};
 use core_scope::{ScopeValue, Sight};
 
-fn fact_kind() -> KindDecl {
-    KindDecl::new(Name::new("test.fact"), core_rows::memory::TABLE_CLAIM, Shape::Claim)
-}
-fn agent(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("an agent"), class: WriterClass::Agent }, at: Moment(at) }
-}
 fn body_of(v: &Vault, key: &RowKey) -> ClaimBody {
     v.view().get(key).and_then(|row| row.read::<ClaimBody>()).expect("the claim reads")
 }
 
-/// A topic, and a claim about it that waits for approval: an agent's, with something critical hanging on it.
 fn a_proposed_claim(v: &mut Vault) -> (EntityId, ClaimId, RowKey) {
-    let (topic, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(10), page("act-1/topic", None, vec![])).expect("the topic");
-    v.apply(&human(10), batch);
-    let new = NewClaim { subject: topic, predicate: Name::new("test.prefers"), value: "tea".into(), holds: Window::ALWAYS, place: whole(), source: Source::Inferred, stake: Stake::Critical, level: 0, written_from: vec![], origin: b"act-2/claim".to_vec() };
+    let topic = v.open_page(10, page("act-1/topic", None, vec![]));
+    let new = sourced_claim(topic, "test.prefers", "tea", Source::Inferred, Stake::Critical, "act-2/claim");
     let (claim, batch) = state_claim(&v.view(), &fact_kind(), &agent(20), new).expect("the claim is stated");
     v.apply(&agent(20), batch);
     (topic, claim, claim_key(topic, claim))
@@ -46,26 +36,15 @@ fn a_body_accepts_a_proposed_claim_its_reader_is_shown_for_a_person_and_no_other
     assert!(accepted.approval == ApprovalState::Approved && accepted.believed_at(Moment(30)) && !accepted.believed_at(Moment(29)), "believed from the person's accept on");
 }
 
-/// The promise "a body tells evidence that is out of its reader's reach from evidence that is no more": a card
-/// names three records as its sources. Its reader is shown one; one sits at a higher band; one is deleted. The
-/// door answers three counts for the pack's own row, and nothing for a row of another pack or a row with no source.
 #[test]
 fn a_body_is_told_how_many_sources_of_its_own_row_are_shown_withheld_and_gone_and_nothing_else() {
     let mut v = Vault::new();
     let shown_source = record(&mut v, 10, "a public sighting", "act-1/1");
-    let restricted = NewRecord {
-        place: whole(),
-        text: "a restricted sighting".into(),
-        fields: Default::default(),
-        source: Source::UserStated,
+    let withheld = NewRecord {
         level: level::RESTRICTED,
-        written_from: vec![],
-        origin: b"act-1/2".to_vec(),
-        occurred: None,
+        ..super::fixture::stated(whole(), "a restricted sighting", "act-1/2")
     };
-    let (rid, batch) = put_record(&v.view(), &super::body_moves::record_kind(), &human(11), restricted).expect("the restricted record");
-    v.apply(&human(11), batch);
-    let withheld_source = record_key(rid);
+    let withheld_source = v.put(&human(11), withheld);
     let gone_source = record(&mut v, 12, "a sighting that is deleted later", "act-1/3");
     let all = |_: &RowKey| true;
     let card = RowKey::new(card_kind().table, &b"card-of-three"[..]);

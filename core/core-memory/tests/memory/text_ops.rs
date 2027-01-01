@@ -1,19 +1,12 @@
-//! Need G37: the text operations of a document. Three promises: two machines that took disconnected edits fold
-//! alike once they hold each other's operations; a fork and an import land while the head moves, and the old door
-//! writes the same head; an old version, a fork or a cursor never shows or brings back a word that is erased or
-//! that the reader is not shown.
-
-use super::body_moves::{Vault, everyone, human, id, page, page_kind};
+use super::fixture::{Vault, everyone, human, id, page, page_kind};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_key, read_at};
 use core_memory::*;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::store::{Batch, View, Want};
 
-/// A page whose document reads `text`, put through the old door (one edit of the old form).
 pub(super) fn a_page(v: &mut Vault, origin: &str, text: &str) -> DocumentId {
-    let (entity, batch) = put_entity_with_document(&v.view(), &|_| true, &page_kind(), &human(10), page(origin, Some(text), vec![])).expect("the page");
-    v.apply(&human(10), batch);
+    let entity = v.open_page(10, page(origin, Some(text), vec![]));
     DocumentId::head(entity)
 }
 
@@ -21,7 +14,6 @@ pub(super) fn read(v: &Vault, document: DocumentId, at: Option<&Version>) -> Doc
     read_at(&v.view(), document, at).expect("the document reads")
 }
 
-/// The change that replaces the characters `from..to` of a read with `insert`.
 pub(super) fn replace(r: &DocumentRead, from: usize, to: usize, insert: &str) -> TextChange {
     TextChange { from: r.cursor(from), to: r.cursor(to), insert: insert.into() }
 }

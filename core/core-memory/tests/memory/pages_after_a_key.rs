@@ -1,7 +1,4 @@
-//! A page of one table's rows after a key and under a prefix of the key (the fan-out's needs TASK-READ-AFTER,
-//! VIEWS-N5, BCACHE-N6): `MemoryCalls::read_rows_after`, by Memory's range read and by the contract's default body.
-
-use super::body_moves::{Vault, everyone, record};
+use super::fixture::{Vault, everyone, record};
 use core_memory::narrowed::{NarrowedMemory, ScopedMemory};
 use core_memory::*;
 use core_rows::memory::{MemoryCalls, TABLE_RECORD};

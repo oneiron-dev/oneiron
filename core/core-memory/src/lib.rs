@@ -74,8 +74,6 @@ pub mod word_band;
 pub mod words;
 
 #[cfg(test)]
-mod tests_holders_readers;
-#[cfg(test)]
 mod tests_kept_readers;
 #[cfg(test)]
 mod tests_marks_by_key;

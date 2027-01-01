@@ -1,34 +1,31 @@
-//! The erase of ONE edit of an entity's document (the core audit of 2 Dec 2026, memory finding 4): the entity stays,
-//! and its index entry is built again in the commit of the erase, from the document as it reads without the edit.
-
-use super::body_moves::{Vault, everyone, human, id, page, page_kind, record, record_kind, whole};
-use super::erased_with::register;
-use core_memory::shapes::{KIND_ERASE_MARK, TABLE_DOCUMENT};
+use super::fixture::{
+    Vault, everyone, human, indexed_page_kind, page, record, record_kind, register,
+};
+use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::*;
-use core_rows::memory::Query;
 use core_rows::scope::Moment;
-use core_rows::store::{KindDecl, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{RowKey, View, Want};
 
-/// A pack's kind of entity with a text document, indexed by its words and by a vector (which keeps the whole text).
-fn note_kind() -> KindDecl {
-    let mut kind = page_kind();
-    kind.indexed.vector = true;
-    kind
-}
-
-/// An entity whose document reads "the heron stands zebra-quartz": the last word by an edit written from `source`.
 fn note_with_an_edit_from(v: &mut Vault, source: &RowKey) -> (EntityId, RowKey) {
-    let (entity, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &note_kind(), &human(20), page("act-2/note", Some("the heron stands"), vec![])).expect("the note");
+    let note = page("act-2/note", Some("the heron stands"), vec![]);
+    let kind = indexed_page_kind();
+    let (entity, batch) = put_entity_with_document(&v.view(), &|_| true, &kind, &human(20), note).unwrap();
     v.apply(&human(20), batch);
-    let change = DocumentChange { offset: 16, remove: 0, insert: " zebra-quartz".into(), source: Source::UserStated, written_from: vec![source.clone()] };
-    let batch = edit_document(&v.view(), &note_kind(), &human(30), entity, change).expect("the edit");
+    let change = DocumentChange {
+        offset: 16,
+        remove: 0,
+        insert: " zebra-quartz".into(),
+        source: Source::UserStated,
+        written_from: vec![source.clone()],
+    };
+    let batch = edit_document(&v.view(), &kind, &human(30), entity, change).unwrap();
     v.apply(&human(30), batch);
     let edit = v.view().scan(&TABLE_DOCUMENT, &entity.0.to_stored()).into_iter().map(|(key, _)| RowKey::new(TABLE_DOCUMENT, key)).next_back().expect("the edit's row");
     (entity, edit)
 }
 
 fn found(v: &Vault, word: &str) -> Vec<RowKey> {
-    plain_search(&v.view(), &everyone(), &Query { words: Some(word.into()), limit: 5, ..Query::default() }).into_iter().map(|f| f.hit.row).collect()
+    v.word_rows(&everyone(), word, None, 5)
 }
 
 /// True when a stored row of one of the index's tables holds the bytes.
@@ -51,10 +48,8 @@ fn an_erase_of_one_edit_that_arrives_builds_the_entitys_index_entry_again() {
     let mut v = Vault::new();
     let source = record(&mut v, 10, "a sighting", "act-1/1");
     let (entity, _) = note_with_an_edit_from(&mut v, &source);
-    let mark = Mark::Erased { at: Moment(40), case: source.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![source.clone()], ..EraseCase::default() }), kind: None };
-    let sender = Stamp { who: id("a"), when: Moment(40), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind: KIND_ERASE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&mark), readers: None };
-    let arrived = erase_arrived(&v.view(), &mark_key_of(&source), &row, MarkLanding::InBatch).expect("the erase arrives");
+    let (key, row) = super::asked_key::arriving_erase(&source, Moment(40));
+    let arrived = erase_arrived(&v.view(), &key, &row, MarkLanding::InBatch).unwrap();
     v.apply(&human(40), arrived.batch);
     assert_the_entry_was_built_again(&v, entity);
 }
@@ -78,13 +73,9 @@ fn a_sealed_edit_takes_its_words_out_of_its_entitys_index_entry() {
     }
 }
 
-/// The promise "an entity that is shown is found by the words that stand" after a seal and then an erase (the second
-/// reading of 2 Dec 2026, MED 1): the seal of an edit took the entity's entry out; when the sealed edit goes (the
-/// erase of its source reaches it, or a delete by its key), the commit owes the entity's entry and the tick builds
-/// it. Before the mend nothing was owed, and the entity was found by no word until someone wrote it again.
 #[test]
 fn an_entity_whose_sealed_edit_goes_is_owed_its_index_entry_and_is_found_again() {
-    let kinds = register(kinds().into_iter().chain([note_kind()]).collect());
+    let kinds = register(kinds().into_iter().chain([indexed_page_kind()]).collect());
     for by_erase in [true, false] {
         let mut v = Vault::new();
         let source = record(&mut v, 10, "a sighting", "act-1/1");

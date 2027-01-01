@@ -1,110 +1,16 @@
-//! Memory's rows, through a store in memory, as the Gate would apply the batches.
-
-use core_base::fingerprint::{Id, Purpose};
-use core_rows::memory::{TABLE_CLAIM};
+use super::fixture::{
+    Vault, agent, claim, entity, erase_fully, human, kind, record_at as record,
+    sourced_claim as new_claim, whole,
+};
 use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
 use core_memory::words as w;
 use core_memory::*;
-use core_base::register::{Name};
-use core_rows::scope::{Moment, Place, Window};
-use core_rows::store::{Batch, Change, DocumentForm, KindDecl, RowKey, Shape, Stamp, View};
-use core_store::{Snapshot, Store, WriteHandle};
-
-const P: Purpose = Purpose::new("test.memory");
-fn id(s: &str) -> Id {
-    Id::of(P, &[s.as_bytes()])
-}
-
-struct Vault {
-    store: Store,
-    handle: WriteHandle,
-}
-
-impl Vault {
-    fn new() -> Vault {
-        let (store, handle) = Store::open_in_memory();
-        Vault { store, handle }
-    }
-    fn view(&self) -> Snapshot {
-        self.store.snapshot()
-    }
-    fn apply(&mut self, cx: &WriteContext, batch: Batch) {
-        let stamp = Stamp { who: cx.writer.id, when: cx.at, basis: id("act"), machine: id("machine") };
-        self.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
-    }
-}
-
-fn whole() -> Place {
-    Place::whole_world(id("world"))
-}
-fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
-}
-fn agent(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
-}
-fn kind(name: Name) -> KindDecl {
-    kinds().into_iter().find(|k| k.name == name).expect("a kind of Memory")
-}
-fn note_kind() -> KindDecl {
-    KindDecl::new(Name::new("test.note"), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
-}
-
-fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> RowKey {
-    let new = NewRecord {
-        place,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::Observed,
-        level: 0,
-        written_from: from,
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
-    };
-    let (rid, b) = put_record(&v.view(), &kind(KIND_RECORD), cx, new).expect("the record is put");
-    v.apply(cx, b);
-    record_key(rid)
-}
-
-fn entity(v: &mut Vault, cx: &WriteContext, place: Place, label: &str) -> EntityId {
-    // The rule of ids: an origin outside the content (here a made-up act and a number), never the label.
-    let eid = entity_id(&note_kind().name, format!("act-1/{label}").as_bytes());
-    let b = put_entity(&v.view(), &note_kind(), cx, eid, place, &EntityBody::new(note_kind().name, label), &[]).unwrap();
-    v.apply(cx, b);
-    eid
-}
-
-fn new_claim(subject: EntityId, predicate: &'static str, value: &str, source: Source, stake: Stake, origin: &str) -> NewClaim {
-    NewClaim {
-        subject,
-        predicate: Name::new(predicate),
-        value: value.into(),
-        holds: Window::ALWAYS,
-        place: whole(),
-        source,
-        stake,
-        level: 0,
-        written_from: Vec::new(),
-        origin: origin.as_bytes().to_vec(),
-    }
-}
-
-fn claim(v: &mut Vault, cx: &WriteContext, new: NewClaim) -> (ClaimId, RowKey) {
-    let subject = new.subject;
-    let (cid, b) = state_claim(&v.view(), &kind(KIND_CLAIM), cx, new).expect("the claim is stated");
-    v.apply(cx, b);
-    (cid, claim_key(subject, cid))
-}
+use core_rows::memory::TABLE_CLAIM;
+use core_rows::scope::Moment;
+use core_rows::store::{RowKey, View};
 
 fn body_of(v: &Vault, key: &RowKey) -> ClaimBody {
     v.view().get(key).unwrap().body::<ClaimBody>().unwrap()
-}
-
-fn erase_fully(v: &mut Vault, key: &RowKey, at: u64) {
-    let (_, b) = erase_begin(&v.view(), &human(at), key).unwrap();
-    v.apply(&human(at), b);
-    let b = purge(&v.view(), &human(at + 1), key).unwrap();
-    v.apply(&human(at + 1), b);
 }
 
 #[test]
@@ -137,8 +43,6 @@ fn an_agents_tool_and_import_claims_keep_their_labels_and_only_critical_ones_wai
     }
 }
 
-/// A record keeps the moment its writer says it occurred beside the moment the vault learned it, which is the write's
-/// own; one whose writer says none has none. A redaction of its words leaves when it occurred as it was.
 #[test]
 fn a_record_keeps_when_it_occurred_beside_when_the_vault_learned_it() {
     let mut v = Vault::new();
@@ -166,7 +70,6 @@ fn a_record_keeps_when_it_occurred_beside_when_the_vault_learned_it() {
     }
 }
 
-/// ME15: a late arrival and a write made again never bring back a deleted or an erased row.
 #[test]
 fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {
     let mut v = Vault::new();
@@ -185,8 +88,6 @@ fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {
     assert_eq!(admit_way_in(&v.view(), &e, WayIn::Arrival).unwrap_err().word, w::ROW_ERASED);
 }
 
-/// ME22: the owed purge is a marker on disk before the purge is tried, and a purge tried again after it
-/// landed changes nothing.
 #[test]
 fn me_12_an_owed_purge_is_recorded_in_the_first_commit() {
     let mut v = Vault::new();
@@ -257,4 +158,55 @@ fn a_row_is_not_built_on_a_proposed_or_rejected_claim() {
     v.apply(&human(12), b);
     assert_eq!(body_of(&v, &k).approval, ApprovalState::Rejected);
     assert_eq!(build(&v).unwrap_err().word, w::SOURCE_NOT_APPROVED);
+}
+
+#[test]
+fn receipt_words_and_work_markers_match_the_public_catalogue() {
+    let list = w::words();
+    assert!(list.iter().map(|word| word.as_str()).eq([
+        "memory.layout_not_declared",
+        "memory.layout_mismatch",
+        "memory.freeze_not_declared",
+        "memory.wrong_shape",
+        "memory.row_exists",
+        "memory.no_such_row",
+        "memory.not_shown",
+        "memory.source_moved",
+        "memory.changed_since",
+        "memory.not_one_place",
+        "memory.input_unreadable",
+        "memory.not_archivable",
+        "memory.setting_unreadable",
+        "memory.row_deleted",
+        "memory.row_erased",
+        "memory.source_not_memory",
+        "memory.source_not_approved",
+        "memory.source_not_the_writers",
+        "memory.model_over_person",
+        "memory.not_the_same_belief",
+        "memory.erase_begun",
+        "memory.no_such_erase",
+        "memory.holders_unconfirmed",
+        "memory.not_redactable",
+        "memory.weight_not_finite",
+        "memory.id_from_content",
+        "memory.writes_no_content",
+        "memory.states_no_belief",
+        "memory.not_a_mark",
+        "memory.source_not_shown",
+        "memory.no_source_named",
+        "memory.id_taken",
+        "memory.move_not_made",
+        "memory.side_rows_not_handed",
+        "memory.children_need_a_pick"
+    ]));
+    let work = w::work();
+    assert!(work.iter().map(|word| word.as_str()).eq([
+        "memory.erase.purge",
+        "memory.erase.sweep",
+        "memory.erase.carry",
+        "memory.index.vector",
+        "memory.index.owed",
+        "memory.erase.sweep_arrived"
+    ]));
 }
