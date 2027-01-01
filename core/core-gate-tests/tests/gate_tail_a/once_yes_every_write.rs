@@ -840,9 +840,8 @@ fn ordinary_approve_once_with_quorum_two_commits_once_yes_only_on_settlement() {
     use core_rows::store::{Batch, Draft, Expected};
     let mut lab = door_lab();
     lab.open_to_all(&ADD_TO_ROOM, true);
-    let [hana, nora] = ["Hana", "Nora"].map(|label| {
-        lab.let_in_member(label, &[powers::READ, powers::WORK, ANSWER])
-    });
+    let [hana, nora] = ["Hana", "Nora"]
+        .map(|label| lab.let_in_member(label, &[powers::READ, powers::WORK, ANSWER]));
     let kael = lab.let_in("Kael", &[powers::READ]);
     let agent = lab.let_in_agent("Eve", &[]);
     lab.give_proposal(agent.holder(), &[powers::WORK, opening_of(&ADD_TO_ROOM).1]);

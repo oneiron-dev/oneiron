@@ -441,6 +441,13 @@ enum Plan {
     },
 }
 
+impl Plan {
+    fn launch(amount: u64, unit: &str) -> Plan {
+        let unit = unit.into();
+        Plan::Launch { amount, unit }
+    }
+}
+
 fn planner() -> Pack {
     // The planner integration recognizes these named fields in each owning form.
     #[derive(Serialize)]
@@ -675,6 +682,10 @@ impl Lab {
         self.measured(&rec)
     }
 
+    fn plan(&mut self, plan: Id, task: Id, proposal: Plan, place: Place) -> RunMeasure {
+        self.produce(VERB_PLAN_EMIT, &(plan, task, proposal), place)
+    }
+
     fn recent_receipts(&mut self, actor: Option<Holder>, acts_only: bool) -> Vec<ReceiptListed> {
         let ask = ReceiptsFilterAsk {
             from: Moment(0),
@@ -827,11 +838,7 @@ fn test_2_stand_in_planner_team_redundancy_positive_solo_expected_spend_and_conf
     let mut lab = unrooted_producers();
     let place = world("plan-world");
     let plan = id("plan-1");
-    let launch = Plan::Launch {
-        amount: 4_200,
-        unit: "tokens".into(),
-    };
-    let m = lab.produce(VERB_PLAN_EMIT, &(plan, id("task-1"), launch), place);
+    let m = lab.plan(plan, id("task-1"), Plan::launch(4_200, "tokens"), place);
     let [
         ProducerMeasure::Plan {
             team,
@@ -852,11 +859,7 @@ fn test_2_stand_in_planner_team_redundancy_positive_solo_expected_spend_and_conf
             unit: Some(Name::new("tokens"))
         })
     );
-    let m = lab.produce(
-        VERB_PLAN_EMIT,
-        &(id("plan-2"), id("task-2"), Plan::Solo),
-        place,
-    );
+    let m = lab.plan(id("plan-2"), id("task-2"), Plan::Solo, place);
     assert!(matches!(
         m.producer_facts.as_slice(),
         [ProducerMeasure::Plan { team, .. }] if team.team.is_none() && team.redundancy == Alone
@@ -881,7 +884,7 @@ fn test_2_stand_in_planner_team_redundancy_positive_solo_expected_spend_and_conf
             pattern: pattern.into(),
             members: members.clone(),
         };
-        let m = lab.produce(VERB_PLAN_EMIT, &(plan, id(task), proposal), place);
+        let m = lab.plan(plan, id(task), proposal, place);
         let [ProducerMeasure::Plan { team: actual, .. }] = m.producer_facts.as_slice() else {
             panic!("expected one plan")
         };
@@ -1488,21 +1491,11 @@ fn test_9_rmw_producer_acts_record_post_write_versions_and_refused_reads_keep_ca
     let plan = id("rmw-plan");
     let plan_task = id("rmw-plan-task");
     let plan_key = RowKey::by_id(KIND_LAUNCH_ROW, plan);
-    let launch = |amount, unit: &str| {
-        (
-            plan,
-            plan_task,
-            Plan::Launch {
-                amount,
-                unit: unit.into(),
-            },
-        )
-    };
-    lab.produce(VERB_PLAN_EMIT, &launch(500, "tokens"), place);
+    lab.plan(plan, plan_task, Plan::launch(500, "tokens"), place);
     let old = lab.rows().get(&plan_key).unwrap().version();
-    let updated = lab.produce(VERB_PLAN_EMIT, &launch(900, "credits"), place);
+    let updated = lab.plan(plan, plan_task, Plan::launch(900, "credits"), place);
     assert_post_write(&lab, &updated, &plan_key, old);
-    let joined = lab.produce(VERB_PLAN_EMIT, &(plan, plan_task, Plan::Solo), place);
+    let joined = lab.plan(plan, plan_task, Plan::Solo, place);
     assert!(matches!(
         joined.producer_facts.as_slice(),
         [ProducerMeasure::Plan { expected_spend: Some(ExpectedSpend { amount: 900, unit: Some(unit), .. }), .. }]
@@ -1525,11 +1518,7 @@ fn test_9_rmw_producer_acts_record_post_write_versions_and_refused_reads_keep_ca
     lab.plant(Batch::new().delete(plan_key));
     lab.assert_visible(&[updated.receipt], false);
     lab.assert_visible(&[closed.receipt], true);
-    let fresh = lab.produce(
-        VERB_PLAN_EMIT,
-        &(id("new-plan"), plan_task, Plan::Solo),
-        place,
-    );
+    let fresh = lab.plan(id("new-plan"), plan_task, Plan::Solo, place);
     assert!(matches!(
         fresh.producer_facts.as_slice(),
         [ProducerMeasure::Plan {
