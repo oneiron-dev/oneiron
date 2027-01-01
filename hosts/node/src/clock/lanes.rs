@@ -23,6 +23,7 @@
 //! clock's standard error.
 
 use super::{ClockError, ClockResult, Profile, fresh_name, stopping};
+use crate::vault_ids::whole_id;
 use core_base::Id;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
@@ -514,8 +515,7 @@ impl StandingState {
         {
             let mut seen_worlds = BTreeSet::from([p.place.world]);
             for w in &set.worlds {
-                if let Some(world) =
-                    core_base::hex::decode::<33>(w).and_then(|b| Id::from_stored(&b))
+                if let Some(world) = whole_id(w)
                     && seen_worlds.insert(world)
                 {
                     additional.push(WorldStanding {

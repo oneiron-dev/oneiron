@@ -1,6 +1,7 @@
 //! Outstanding return holds are a projection of admission and completion, not a
 //! second budget. A journal rename publishes both the decision and its effect.
 use super::{Profile, current_euid, protected_home, record};
+use crate::vault_ids::whole_id;
 use core_base::Id;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
@@ -39,16 +40,12 @@ pub(super) struct Scope {
 
 impl Scope {
     pub(super) fn of(p: &Profile) -> Option<Self> {
-        let parse = |s: &str| {
-            let id = Id::from_stored(&core_base::hex::decode_vec(s)?)?;
-            (id.to_hex() == s).then_some(id)
-        };
         Some(Self {
-            vault: parse(&p.vault)?,
+            vault: whole_id(&p.vault)?,
             place: p.place,
-            room: parse(&p.room)?,
-            lead: parse(&p.lead)?,
-            carrier: parse(&p.carrier)?,
+            room: whole_id(&p.room)?,
+            lead: whole_id(&p.lead)?,
+            carrier: whole_id(&p.carrier)?,
         })
     }
 

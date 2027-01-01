@@ -12,6 +12,7 @@
 
 use crate::native_job::{self, BoundJob};
 use crate::outside::local_scope::{self, LocalScope};
+use crate::vault_ids::whole_id;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_gate::effect::rows::read_intent;
@@ -280,8 +281,7 @@ impl NativeServing {
 
     /// Whether the run `actor` (the act's proved actor, as hex) asked may start now.
     pub(crate) fn admit_run(self: &Arc<Self>, actor: &str) -> Admission {
-        let person = core_base::hex::decode_vec(actor).and_then(|bytes| Id::from_stored(&bytes));
-        person.map_or(Admission::Ordinary, |person| self.admission(person))
+        whole_id(actor).map_or(Admission::Ordinary, |person| self.admission(person))
     }
 
     /// Whether the named send under `sent_under` may start now, read from the intent the Gate kept for it. A send
@@ -506,26 +506,21 @@ impl CompiledBody for Tap {
 /// The Gate's id of a native builder's model ask, from its name: the six parts [`CallId::of`] is made of, as
 /// `native.attempt:<session>:<turn>:<ordinal>:<operation>:<digest>`. `None`: the name is an ordinary call's.
 pub(crate) fn id_of_ask(name: &str) -> Option<CallId> {
-    let id = |hex: &str| {
-        core_base::hex::decode_vec(hex)
-            .and_then(|bytes| Id::from_stored(&bytes))
-            .filter(|id| id.to_hex() == hex)
-    };
-    let parts: Vec<&str> = name.split(':').collect();
-    let ["native.attempt", session, turn, ordinal, operation, digest] = parts[..] else {
-        return None;
-    };
+    let (session, rest) = name.strip_prefix("native.attempt:")?.split_once(':')?;
+    let (turn, rest) = rest.split_once(':')?;
+    let (ordinal, rest) = rest.split_once(':')?;
+    let (operation, digest) = rest.split_once(':')?;
     let number: u32 = ordinal.parse().ok()?;
     if number.to_string() != ordinal || operation.is_empty() {
         return None;
     }
     Some(CallId::of(&[
         b"native.attempt",
-        &id(session)?.to_stored(),
-        &id(turn)?.to_stored(),
+        &whole_id(session)?.to_stored(),
+        &whole_id(turn)?.to_stored(),
         &number.to_le_bytes(),
         operation.as_bytes(),
-        &id(digest)?.to_stored(),
+        &whole_id(digest)?.to_stored(),
     ]))
 }
 

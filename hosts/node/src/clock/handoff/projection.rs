@@ -2,6 +2,7 @@
 //! routing decision. Every sweep, including recovery, uses fresh proved calls.
 use super::{Binding, Fault, Id, ItemKey, Moment, Profile, Wake, source_revision};
 use crate::clock::{READ, id, stopping};
+pub(super) use crate::vault_ids::whole_id as parse;
 use core_gate::types::{CallId, Receipt, ReceiptEnd};
 use host_door_client::{OwnKey, ask_calls, fresh_name, fresh_proofs_as};
 use serde::{Deserialize, Serialize};
@@ -117,11 +118,6 @@ fn route(p: &Profile, item: Item, d: ItemDecision) -> Option<Candidate> {
         text: item.text,
         at: item.at,
     })
-}
-
-pub(super) fn parse(s: &str) -> Option<Id> {
-    let value = Id::from_stored(&core_base::hex::decode_vec(s)?)?;
-    (value.to_hex() == s).then_some(value)
 }
 
 pub(super) fn routed(p: &Profile, result: &Value) -> Option<Vec<Candidate>> {

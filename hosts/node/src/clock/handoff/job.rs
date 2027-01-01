@@ -1,6 +1,7 @@
 //! H2 owns the frozen dispatch, brief, limits and return path checks. The
 //! carrier supplies only the exact handle; the lead alone can reconcile it.
 use super::{Binding, Fault, Id, Profile, projection};
+use crate::vault_ids::whole_id;
 use serde_json::json;
 
 pub(super) fn place(p: &Profile, b: &Binding, ticket: Id) -> Result<Id, Fault> {
@@ -267,7 +268,7 @@ fn parse_next_cursor(val: Option<&serde_json::Value>) -> Option<(core_rows::scop
         return None;
     }
     let at = arr[0].as_u64()?;
-    let report = arr[1].as_str().and_then(projection::parse)?;
+    let report = arr[1].as_str().and_then(whole_id)?;
     Some((core_rows::scope::Moment(at), report))
 }
 
@@ -308,10 +309,10 @@ fn fetch_received_intakes(
             break;
         };
         for item in items {
-            let Some(report) = item["report"].as_str().and_then(projection::parse) else {
+            let Some(report) = item["report"].as_str().and_then(whole_id) else {
                 continue;
             };
-            let Some(intake) = item["intake"].as_str().and_then(projection::parse) else {
+            let Some(intake) = item["intake"].as_str().and_then(whole_id) else {
                 continue;
             };
             found.push((report, intake));

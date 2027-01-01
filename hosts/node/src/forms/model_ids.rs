@@ -15,6 +15,7 @@
 //! the lookups do not know stays as it was written and is refused there. Every host's forms carry
 //! their own lookups ([`ModelIds`]); nothing here is the process's.
 
+use crate::vault_ids::whole_id;
 use core_base::Id;
 use core_rows::scope::Place;
 use serde::de::value::{
@@ -176,11 +177,6 @@ const READ_AGAIN: usize = 1 << 20;
 
 const TOO_MANY: &str = "more short references than one call of this size may hold in a part that \
     the form reads by itself: write the ids there in full";
-
-/// The id `text` is the whole text of.
-fn whole_id(text: &str) -> Option<Id> {
-    Id::from_stored(&core_base::hex::decode::<33>(text)?)
-}
 
 /// `place` as the object every form reads.
 fn whole_place(place: Place) -> Option<Value> {
