@@ -5,8 +5,14 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Loss;
 use core_pack_api::{Callers, CompiledBody, Declaration, FormNames, Quote};
 
-#[path = "../../declaration_pin.rs"]
+#[path = "../../../declaration_pin.rs"]
 mod declaration_pin;
+
+mod chain;
+mod fold;
+mod made_up;
+mod rank;
+mod spec;
 
 #[test]
 fn declaration_pin() {
