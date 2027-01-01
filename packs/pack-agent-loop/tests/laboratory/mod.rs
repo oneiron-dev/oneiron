@@ -1,43 +1,41 @@
 //! A run of the loop in a rooted vault: the real packs it reads, a dispatcher that hands it its tries, and a model
 //! that answers what the test says and keeps every request it was sent.
-#![allow(dead_code)]
 
+#[path = "../../../test_agent_pack.rs"]
+pub mod harness;
 mod requests;
+#[path = "../../../test_model.rs"]
+pub mod wire;
 
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::host::CallAnswer;
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers::{READ, WORK};
 use core_pack_api::decls::grant::{Holder, Reach as GrantReach};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_RECORD};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Indexed, KindDecl, RowKey, Shape, View};
+use core_pack_api::rows::store::{Indexed, KindDecl, RowKey, Shape};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo,
-    VerbDecl, Version,
+    ActInput, Answer, BodyForm, CoreCalls, Declaration, EffectDecl, PortAnswer, PortCall, PortDecl,
+    PortOperation, Reach, Undo, VerbDecl, Version,
 };
-use pack_agent_definitions::AgentDefinitionsBody;
 use pack_agent_loop::forms::{
     Cause, MessageClass, RunRef, SeatEnd, SeatEnded, SeatRun, StepRow, WakeCarried, Window,
     WindowAsked, names as form,
 };
 use pack_agent_loop::{kinds, outside, verbs};
 use pack_model_routing::forms::{
-    CacheWindows, CallKind, Finish, Locality, Model, ModelHere, OfferRow, PaidBy, Part, Prices,
-    Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal, names as slot,
+    CallKind, ModelAbility, PaidBy, RowsChanged, SlotAnswer, SlotRequest,
 };
-use pack_model_routing::{port, verbs as routing};
+use pack_model_routing::verbs as routing;
+pub use proofs_host::models::id;
+use proofs_host::openings::overlaid;
 use proofs_host::{Build, KeyHandle, LetIn, Steered, Steps, Vault, decode};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-
-pub fn id(text: &str) -> Id {
-    Id::of(Purpose::new("loop.tests"), &[text.as_bytes()])
-}
 
 pub fn home() -> Place {
     Place::whole_world(id("home"))
@@ -53,38 +51,7 @@ pub fn bytes(value: &(impl Serialize + ?Sized)) -> Vec<u8> {
 
 pub type Answers = Box<dyn Fn(&SlotRequest) -> SlotAnswer + Send + Sync>;
 
-/// A pack of the tests: its declaration and what its verbs answer.
-struct Stand<F>(Declaration, F);
-
-impl<F> CompiledBody for Stand<F>
-where
-    F: Fn(&Name, &[u8], &dyn CoreCalls) -> Result<Answer, Refusal>,
-{
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        (self.1)(name, &decode::<ActInput>(input).args, core)
-    }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-fn answers(output: Vec<u8>) -> Result<Answer, Refusal> {
+pub fn answers(output: Vec<u8>) -> Result<Answer, Refusal> {
     Ok(Answer {
         output,
         ..Answer::default()
@@ -170,7 +137,7 @@ fn dispatch() -> Declaration {
     d
 }
 
-fn hand_on(_: &Name, run: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+fn hand_on(run: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let port = PortCall::new(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN);
     match core.call_port(&port.filled_by(pack_agent_loop::PACK), run, None) {
         PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
@@ -184,44 +151,8 @@ fn hand_on(_: &Name, run: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal
     }
 }
 
-const WIRE: Name = Name::new("wire");
-
-/// Fills `model.slot` as an endpoint does that keeps no answer.
-fn wire() -> Declaration {
-    let effect = Name::new("wire.request_rows");
-    let mut d = declared("wire", effect.clone());
-    let (describe, serve) = (Name::new("wire.describe"), Name::new("wire.serve"));
-    d.grant_asked.powers = [describe.clone(), serve.clone()].into();
-    let (request, answer) = (slot::SLOT_REQUEST, slot::SLOT_ANSWER);
-    let serve = VerbDecl::write(
-        serve,
-        request,
-        answer,
-        REVERSIBLE_WORK,
-        Undo::Unstated,
-        &[effect],
-    );
-    let mut serve = serve.filling(port::SLOT, port::SERVE);
-    serve.answer_not_kept = true;
-    let describe = VerbDecl::read(describe, slot::NOTHING, slot::SLOT_DESCRIBED);
-    d.verbs = vec![describe.filling(port::SLOT, port::DESCRIBE), serve];
-    d.ports_filled = vec![port::SLOT];
-    d
-}
-
-/// The model's reply, served whole.
 pub fn replies(text: &str) -> SlotAnswer {
-    let (text, signature) = (text.to_string(), None);
-    let terminal = Terminal {
-        finish: Finish::Stop,
-        usage: None,
-        model_answered: None,
-        partial: None,
-    };
-    SlotAnswer::Served {
-        parts: vec![Part::Text { text, signature }],
-        terminal,
-    }
+    wire::served(text, None)
 }
 
 /// A reply whose program is no step of its own: the run keeps the step and asks for the next one.
@@ -238,50 +169,41 @@ pub enum Definitions {
     Resolving(BTreeMap<Id, Vec<u8>>),
 }
 
-struct Resolving(Declaration, AgentDefinitionsBody, BTreeMap<Id, Vec<u8>>);
-
-impl CompiledBody for Resolving {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        if *name != outside::AGENTDEF_RESOLVE {
-            return self.1.call(name, cx, view, input, core);
+impl Definitions {
+    fn install(self, build: Build) -> Build {
+        let mut decl = pack_agent_definitions::declaration();
+        let real = pack_agent_definitions::body();
+        match self {
+            Self::Absent => build,
+            Self::Before => {
+                decl.verbs.retain(|v| v.name != outside::AGENTDEF_RESOLVE);
+                let body = Steered::pinned(decl.pin(), real, Steps::default());
+                build.with_pack(decl, body)
+            }
+            Self::Landed => build.with_pack(decl, real),
+            Self::Resolving(contexts) => {
+                let body = overlaid(&decl, real, move |_, name, _, _, input, _| {
+                    if name != &outside::AGENTDEF_RESOLVE {
+                        return None;
+                    }
+                    // The run query is the second variant, followed by the child's id.
+                    let (case, child): (u8, Id) = decode(&decode::<ActInput>(input).args);
+                    assert_eq!(case, 1);
+                    let answer = match contexts.get(&child) {
+                        Some(own) => [&[1], &own[..]].concat(),
+                        None => vec![0],
+                    };
+                    Some(answers(answer))
+                });
+                build.with_pack(decl, body)
+            }
         }
-        // The published question of a run: the second case, with the child's id.
-        let (case, child): (u8, Id) = decode(&decode::<ActInput>(input).args);
-        assert_eq!(
-            case, 1,
-            "a run asks for its recorded context and for no other"
-        );
-        let none = bytes(&None::<()>);
-        answers(
-            self.2
-                .get(&child)
-                .map_or(none, |own| [&[1], &own[..]].concat()),
-        )
-    }
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.1.hook(hook, cx, view, point)
     }
 }
 
 pub struct Loop {
     pub v: Vault,
-    steps: Steps,
+    pub steps: Steps,
     sent: Arc<Mutex<Vec<SlotRequest>>>,
     last_ended: Arc<Mutex<Option<SeatEnded>>>,
 }
@@ -306,44 +228,49 @@ impl Loop {
         Self::build(Build::default(), serve, paid, definitions)
     }
 
+    pub fn scripted(build: Build, lines: &'static [&'static str]) -> Loop {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let at = AtomicUsize::new(0);
+        let serve = move |_: &SlotRequest| replies(lines[at.fetch_add(1, Ordering::Relaxed)]);
+        Self::build(build, Box::new(serve), PaidBy::Free, Definitions::Landed)
+    }
+
     pub fn build(build: Build, serve: Answers, paid: PaidBy, definitions: Definitions) -> Loop {
         let sent = Arc::<Mutex<Vec<SlotRequest>>>::default();
         let kept = sent.clone();
-        let model = move |name: &Name, args: &[u8], _: &dyn CoreCalls| {
-            if name.as_str() == "wire.describe" {
-                let here = |offer: &(&str, &str)| ModelHere {
-                    model: offer.0.into(),
-                    ready: true,
-                    kinds: vec![CallKind::Generate],
-                };
-                return answers(bytes(&SlotDescribed {
-                    models: HOUSE.iter().map(here).collect(),
-                    serve_keeps_no_answer: true,
-                }));
-            }
-            let request: SlotRequest = decode(args);
-            let reply = bytes(&serve(&request));
-            kept.lock().unwrap().push(request);
-            answers(reply)
-        };
+        let models = HOUSE.map(|(wire_model, _)| wire_model);
+        let slot = wire::slot(
+            "wire",
+            CallKind::Generate,
+            &models,
+            false,
+            move |_, _, request| {
+                let reply = serve(&request);
+                kept.lock().unwrap().push(request);
+                (reply, Default::default())
+            },
+        );
         let last_ended = Arc::<Mutex<Option<SeatEnded>>>::default();
         let recorded = last_ended.clone();
-        let dispatch_body = move |name: &Name, run: &[u8], core: &dyn CoreCalls| {
-            let ans = hand_on(name, run, core)?;
+        let declaration = dispatch();
+        let dispatch_body = harness::probe(&declaration, move |call| {
+            assert_eq!(call.name, &TRY);
+            let frame: ActInput = decode(call.input);
+            let ans = hand_on(&frame.args, call.core)?;
             if ans.waits_on.is_none() && !ans.output.is_empty() {
                 *recorded.lock().unwrap() = Some(decode(&ans.output));
             }
             Ok(ans)
-        };
+        });
         let steps = Steps::default();
         let seat = Steered::new(pack_agent_loop::body(), steps.clone());
-        let mut build = build
+        let build = build
             .with_pack(
                 pack_model_routing::declaration(),
                 pack_model_routing::body(),
             )
-            .with_pack(wire(), Stand(wire(), model))
-            .with_pack(dispatch(), Stand(dispatch(), dispatch_body))
+            .with_pack(slot.declaration.clone(), slot)
+            .with_pack(declaration, dispatch_body)
             .with_pack(pack_agent_loop::declaration(), seat)
             .with_pack(
                 pack_recall_ranking::declaration(),
@@ -353,26 +280,8 @@ impl Loop {
                 pack_context_board::declaration(),
                 pack_context_board::body(),
             );
-        let mut agentdef = pack_agent_definitions::declaration();
-        let real = pack_agent_definitions::body();
-        build = match definitions {
-            Definitions::Absent => build,
-            Definitions::Before => {
-                let read = outside::AGENTDEF_RESOLVE;
-                agentdef.verbs.retain(|verb| verb.name != read);
-                let nothing = BTreeMap::new();
-                build.with_pack(agentdef.clone(), Resolving(agentdef, real, nothing))
-            }
-            Definitions::Landed => build.with_pack(agentdef, real),
-            Definitions::Resolving(contexts) => {
-                build.with_pack(agentdef.clone(), Resolving(agentdef, real, contexts))
-            }
-        };
-        let packs = build.compiled.clone();
-        let mut v = Vault::open(build);
-        for pack in &packs {
-            v.install(pack);
-        }
+        let build = definitions.install(build);
+        let mut v = harness::installed(build);
         bind_the_house(&mut v, paid);
         Loop {
             v,
@@ -407,44 +316,15 @@ impl Loop {
         self.v.owner(verbs::WINDOW, &WindowAsked { run }, home())
     }
 
-    pub fn try_once(&mut self, run: &mut SeatRun) -> SeatEnd {
-        let ended: SeatEnded = self.v.owner(TRY, run, home());
-        run.landed += 1;
-        if let SeatEnd::Parked { left, .. } = &ended.end {
-            run.left = Some(left.clone());
-        }
-        ended.end
-    }
-
-    /// Admits an agent at `home()` with the stand-in dispatcher's onward powers but `WORK`, and sets
-    /// reversible work to never ask so effect-targeted Check-In rules isolate the moment verbs.
     pub fn admit_seat_agent(&mut self, label: &str) -> LetIn {
         let agent = self.v.let_in_agent(label, Some(home()));
-        let powers: Vec<Name> = [
-            TRY,
-            READ,
-            verbs::STEPS,
-            verbs::WINDOW,
-            verbs::MOMENT_WAKE,
-            verbs::MOMENT_GENERATE,
-            verbs::MOMENT_REPLY,
-            verbs::MOMENT_REST,
-            outside::MODEL_HEAL_REPORT,
-            outside::CODEMODE_EXECUTE,
-            outside::CODEMODE_RESUME,
-            outside::RECALL_ASK,
-            outside::AGENTDEF_GET,
-            outside::AGENTDEF_SEAT_OF,
-            outside::FOLD_WINDOW,
-            outside::BOARD_FRAME_PEEK,
-            outside::TALK_READ_ROOM,
-            outside::TALK_READ_TURN,
-            outside::TALK_READ_SPAN,
-            outside::TALK_TURN_POST,
-        ]
-        .into_iter()
-        .chain(outside::MODEL_CALL_POWERS)
-        .collect();
+        let powers = dispatch()
+            .grant_asked
+            .powers
+            .into_iter()
+            .filter(|v| *v != WORK)
+            .chain([TRY, verbs::STEPS, verbs::WINDOW])
+            .collect::<Vec<_>>();
         self.v.give(
             Holder::person(agent.person),
             None,
@@ -455,8 +335,7 @@ impl Loop {
         agent
     }
 
-    pub fn try_as(&mut self, key: &KeyHandle, run: &mut SeatRun) -> SeatEnd {
-        let ended: SeatEnded = self.v.done_by(Some(*key), TRY, run, home());
+    fn landed(run: &mut SeatRun, ended: SeatEnded) -> SeatEnd {
         run.landed += 1;
         if let SeatEnd::Parked { left, .. } = &ended.end {
             run.left = Some(left.clone());
@@ -464,56 +343,33 @@ impl Loop {
         ended.end
     }
 
-    /// Hands one try as `key` and returns the raw Gate `CallAnswer` so tests can observe
-    /// `CallAnswer::Held` while the Owner inspects and settles the resulting Check-In ask.
-    pub fn try_held_as(&mut self, key: &KeyHandle, run: &mut SeatRun) -> CallAnswer {
+    pub fn try_by(&mut self, key: Option<KeyHandle>, run: &mut SeatRun) -> SeatEnd {
+        let ended = self.v.done_by(key, TRY, run, home());
+        Self::landed(run, ended)
+    }
+
+    pub fn try_held_as(&mut self, key: &KeyHandle, run: &SeatRun) -> CallAnswer {
         self.last_ended.lock().unwrap().take();
-        let answer = self.v.call_as(key, TRY, run, home());
-        if let CallAnswer::Done { output, .. } = &answer {
-            let ended: SeatEnded = decode(output);
-            run.landed += 1;
-            if let SeatEnd::Parked { left, .. } = &ended.end {
-                run.left = Some(left.clone());
-            }
-        }
-        answer
+        self.v.call_as(key, TRY, run, home())
     }
 
-    pub fn drive_as(&mut self, key: &KeyHandle, run: &mut SeatRun) -> SeatEnd {
-        for _ in 0..24 {
-            let end = self.try_as(key, run);
-            if !matches!(end, SeatEnd::Parked { after_ms: 0, .. }) {
-                return end;
-            }
-        }
-        panic!("the run neither ended nor waited after 24 tries")
-    }
-
-    /// Consumes the `SeatEnded` produced once Gate ticks have resumed a held try.
     pub fn take_resumed(&mut self, run: &mut SeatRun) -> SeatEnd {
-        let ended = self
-            .last_ended
-            .lock()
-            .unwrap()
-            .take()
-            .expect("resumed try produced SeatEnded");
-        run.landed += 1;
-        if let SeatEnd::Parked { left, .. } = &ended.end {
-            run.left = Some(left.clone());
-        }
-        ended.end
+        let ended = self.last_ended.lock().unwrap().take().expect("resumed try");
+        Self::landed(run, ended)
     }
 
-    /// The tries of a run as the dispatcher hands them, until one ends or waits; the run becomes what the next one
-    /// would be handed.
-    pub fn drive(&mut self, run: &mut SeatRun) -> SeatEnd {
+    pub fn drive_by(&mut self, key: Option<KeyHandle>, run: &mut SeatRun) -> SeatEnd {
         for _ in 0..24 {
-            let end = self.try_once(run);
+            let end = self.try_by(key, run);
             if !matches!(end, SeatEnd::Parked { after_ms: 0, .. }) {
                 return end;
             }
         }
         panic!("the run neither ended nor waited after 24 tries")
+    }
+
+    pub fn drive(&mut self, run: &mut SeatRun) -> SeatEnd {
+        self.drive_by(None, run)
     }
 
     pub fn step_rows(&mut self) -> Vec<StepRow> {
@@ -567,65 +423,18 @@ pub fn woken_by(cause: &RowKey) -> SeatRun {
 
 /// The catalogue of [`HOUSE`], put through model-routing's own verbs and bound to our agents' role.
 fn bind_the_house(v: &mut Vault, paid: PaidBy) {
-    let mut put = |verb: Name, row: &dyn Fn() -> Vec<u8>| {
-        let frame = ActInput {
-            args: row(),
-            ..ActInput::default()
-        };
-        proofs_host::done(v.owner_frame(verb.clone(), frame, home()), &verb);
-    };
-    let provider = Provider {
-        name: "wire".into(),
-        filler: WIRE,
-        locality: Locality::ThirdParty,
-        host: Some("model.example.com".into()),
-        base_path: "/v1".into(),
-        login: None,
-        codecs: [(CallKind::Generate, "openai.chat".into())].into(),
-        requests_a_minute: 0,
-        cache: CacheWindows::default(),
-        prepaid: false,
-        sends_output_cap: false,
-        max_output_tokens: 0,
-    };
-    put(routing::PROVIDER_PUT, &|| bytes(&provider));
-    for (wire_model, model) in HOUSE {
-        let kinds = vec![CallKind::Generate];
-        let row = Model {
-            id: model.into(),
-            kinds: kinds.clone(),
-            takes_images: false,
-            takes_audio: false,
-            context_tokens: 100_000,
-            max_output_tokens: 1_000,
-            prices: Prices::default(),
-            descriptions: [model, "", "", ""].map(String::from),
-            scores: Vec::new(),
-            retires_at: None,
-            abilities: vec![pack_model_routing::forms::ModelAbility::ToolCalling],
-        };
-        put(routing::MODEL_PUT, &|| bytes(&row));
-        let offer = OfferRow {
-            name: format!("offer-{wire_model}"),
-            model: model.into(),
-            provider: "wire".into(),
-            wire_model: wire_model.into(),
-            kinds,
-            paid,
-            outside_agent: false,
-            question_prefix: String::new(),
-            document_prefix: String::new(),
-            question_fields: BTreeMap::new(),
-            document_fields: BTreeMap::new(),
-        };
-        put(routing::OFFER_PUT, &|| bytes(&offer));
-    }
-    let offers = HOUSE.map(|(wire_model, _)| format!("offer-{wire_model}"));
-    let season = Season {
-        name: "latest".into(),
-        roles: [(outside::MODEL_ROLE.to_string(), offers.to_vec())].into(),
-        replaced: None,
-    };
-    put(routing::SEASON_PUT, &|| bytes(&season));
+    let provider = wire::provider("wire", Some("model.example.com"));
+    wire::put(v, home(), routing::PROVIDER_PUT, &provider);
+    let offers = HOUSE.map(|(wire_model, model)| {
+        let mut row = wire::model(model, CallKind::Generate);
+        row.descriptions[0] = model.into();
+        row.abilities.push(ModelAbility::ToolCalling);
+        wire::put(v, home(), routing::MODEL_PUT, &row);
+        let mut offer = wire::offer(&format!("offer-{wire_model}"), "wire", &row, wire_model);
+        offer.paid = paid;
+        wire::put(v, home(), routing::OFFER_PUT, &offer);
+        offer.name
+    });
+    wire::bind(v, home(), outside::MODEL_ROLE, offers.into());
     let _: RowsChanged = v.owner(routing::HERE_REPORT, &(), home());
 }

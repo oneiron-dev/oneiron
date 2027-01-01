@@ -9,7 +9,7 @@ use core_pack_api::rows::conversation::{
     message_key, turn_key,
 };
 use core_pack_api::rows::form::decode as decode_stored_form;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
 use forms_talk::{
@@ -18,69 +18,36 @@ use forms_talk::{
 };
 use std::collections::BTreeSet;
 
-pub(crate) const PURPOSE_TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
+const PURPOSE_TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
 
-pub(crate) fn conversation_of(room: Id) -> ConversationId {
+fn conversation_of(room: Id) -> ConversationId {
     ConversationId(Id::of(
         PURPOSE_TALK_CONVERSATION,
         &[room.to_stored().as_slice()],
     ))
 }
 
-pub(crate) fn turn_row_key(room: Id, turn: Id) -> RowKey {
+fn turn_row_key(room: Id, turn: Id) -> RowKey {
     turn_key(conversation_of(room), TurnId(turn))
 }
 
-pub(crate) fn message_row_key(room: Id, turn: Id, message: Id) -> RowKey {
+fn message_row_key(room: Id, turn: Id, message: Id) -> RowKey {
     message_key(conversation_of(room), TurnId(turn), MessageId(message))
 }
 
-/// One validated, complete, readable Talk turn with all of its room-derived source keys.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ValidatedTurn {
+pub(super) struct ReplyTo {
     pub room: Id,
     pub turn: Id,
-    pub session: Id,
-    pub author: Id,
-    pub at: Moment,
     pub place: Place,
-    pub follows: Option<Id>,
     pub thread: Option<Id>,
-    pub turn_key: RowKey,
-    pub message_keys: Vec<RowKey>,
+}
+
+pub(super) struct Wake {
     pub text: String,
-}
-
-impl ValidatedTurn {
-    /// All kept row keys that back this turn's words: `memory.turn` followed by every ordered
-    /// `memory.message` row.
-    pub(crate) fn source_keys(&self) -> Vec<RowKey> {
-        let mut keys = Vec::with_capacity(1 + self.message_keys.len());
-        keys.push(self.turn_key.clone());
-        keys.extend(self.message_keys.iter().cloned());
-        keys
-    }
-}
-
-/// Validated Talk wake turn together with its direct shown predecessor and oldest shown branch
-/// anchor in the same branch/session, exposed internally for the history reader.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ValidatedWake {
-    pub wake: ValidatedTurn,
-    /// Direct shown predecessor on the selected branch/session, if any.
-    pub predecessor: Option<Id>,
-    /// Oldest shown anchor on the selected branch/session (`wake.turn` for a single-turn wake).
-    pub anchor: Id,
+    pub sources: Vec<RowKey>,
     seen: TurnSeen,
-}
-
-/// Validated branch ending at `wake`: `predecessors` holds only earlier complete, readable turns
-/// of the selected branch/session, oldest first (never containing `wake` itself, siblings, or
-/// unrelated threads).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ResolvedBranch {
-    pub anchor: Id,
-    pub predecessors: Vec<ValidatedTurn>,
+    place: Place,
+    anchor: Id,
 }
 
 // Reactions can change independently of the turn and its ordered messages.
@@ -132,28 +99,14 @@ fn call_talk_span(
     Some(span)
 }
 
-fn read_stored_turn(
-    view: &dyn View,
-    expected_place: Option<Place>,
-    room: Id,
-    turn: Id,
-) -> Option<(Place, TurnBody)> {
-    let key = turn_row_key(room, turn);
-    let row = view.get(&key)?;
-    if row.kind != TABLE_TURN {
-        return None;
-    }
-    if let Some(place) = expected_place
-        && row.place != place
-    {
+fn read_stored_turn(view: &dyn View, place: Place, room: Id, turn: Id) -> Option<TurnBody> {
+    let row = view.get(&turn_row_key(room, turn))?;
+    if row.kind != TABLE_TURN || row.place != place {
         return None;
     }
     let body: TurnBody = row.read_in_form().ok()?;
     let kept: TalkTurnKept = decode_stored_form(&body.kept).ok()?;
-    if kept.room != room || conversation_of(room) != body.conversation {
-        return None;
-    }
-    Some((row.place, body))
+    (kept.room == room && conversation_of(room) == body.conversation).then_some(body)
 }
 
 fn resolve_cause_coords(
@@ -200,13 +153,14 @@ fn resolve_cause_coords(
     (expected_key == *source).then_some((kept.room, turn, turn_row.place, message))
 }
 
-fn validate_complete_turn(
+fn visit_complete_turn(
     view: &dyn View,
-    expected_place: Option<Place>,
+    place: Place,
     room: Id,
     turn: Id,
     seen: &TurnSeen,
-) -> Option<ValidatedTurn> {
+    mut part: impl FnMut(RowKey, &str),
+) -> Option<()> {
     if seen.turn != turn || seen.row.room != room {
         return None;
     }
@@ -217,29 +171,27 @@ fn validate_complete_turn(
         return None;
     }
 
-    let (turn_place, t_body) = read_stored_turn(view, expected_place, room, turn)?;
+    let t_body = read_stored_turn(view, place, room, turn)?;
     // Talk may hide a link only when the linked row is also absent from this view.
     let matches_link = |stored: Option<TurnId>, shown: Option<Id>| match shown {
         Some(id) => stored == Some(TurnId(id)),
-        None => {
-            stored.is_none_or(|id| read_stored_turn(view, Some(turn_place), room, id.0).is_none())
-        }
+        None => stored.is_none_or(|id| read_stored_turn(view, place, room, id.0).is_none()),
     };
+    let follows = matches_link(t_body.follows, seen.row.follows);
+    let thread = matches_link(t_body.thread, seen.row.thread);
     if t_body.session.0 != seen.row.session
         || t_body.author != seen.row.author
         || t_body.at != seen.row.at
-        || !matches_link(t_body.follows, seen.row.follows)
-        || !matches_link(t_body.thread, seen.row.thread)
+        || !follows
+        || !thread
     {
         return None;
     }
 
     let conv = conversation_of(room);
-    let t_key = turn_row_key(room, turn);
-    let mut message_keys = Vec::with_capacity(seen.messages.len());
     let mut seen_msg_ids = BTreeSet::new();
     let mut expected_parent: Option<Id> = None;
-    let mut full_text = String::new();
+    let mut has_text = false;
     let last_idx = seen.messages.len() - 1;
 
     for (idx, m) in seen.messages.iter().enumerate() {
@@ -254,11 +206,10 @@ fn validate_complete_turn(
         if idx < last_idx && m.row.end == Some(TalkEnd::Complete) {
             return None;
         }
-        // Known missing body (`None`) is NOT empty text: fail closed.
         let part_text = m.text.as_deref()?;
         let m_key = message_row_key(room, turn, m.message);
         let m_row = view.get(&m_key)?;
-        if m_row.kind != TABLE_MESSAGE || m_row.place != turn_place {
+        if m_row.kind != TABLE_MESSAGE || m_row.place != place {
             return None;
         }
         let m_body: MessageBody = m_row.read_in_form().ok()?;
@@ -272,156 +223,119 @@ fn validate_complete_turn(
         {
             return None;
         }
-        full_text.push_str(part_text);
-        message_keys.push(m_key);
+        has_text |= !part_text.trim().is_empty();
+        part(m_key, part_text);
         expected_parent = Some(m.message);
     }
 
-    if full_text.trim().is_empty() {
-        return None;
-    }
-
-    Some(ValidatedTurn {
-        room,
-        turn,
-        session: seen.row.session,
-        author: seen.row.author,
-        at: seen.row.at,
-        place: turn_place,
-        follows: seen.row.follows,
-        thread: seen.row.thread,
-        turn_key: t_key,
-        message_keys,
-        text: full_text,
-    })
+    has_text.then_some(())
 }
 
-/// The branch in reverse order, stopping at the session or thread boundary.
-fn shown_branch_ancestors(view: &dyn View, wake: &ValidatedTurn) -> Option<Vec<Id>> {
-    let mut ancestors = Vec::new();
-    let mut visited = BTreeSet::from([wake.turn]);
-    let mut cursor = wake.follows;
-
-    while let Some(prev_id) = cursor {
-        if !visited.insert(prev_id) {
+/// Stop at the oldest shown turn of this session and thread, including a shown thread root.
+fn shown_anchor(view: &dyn View, place: Place, wake: &TurnSeen) -> Option<Id> {
+    let mut anchor = wake.turn;
+    let mut visited = BTreeSet::from([anchor]);
+    let mut cursor = wake.row.follows;
+    while let Some(id) = cursor {
+        if !visited.insert(id) {
             return None;
         }
-        let Some((_, prev_body)) = read_stored_turn(view, Some(wake.place), wake.room, prev_id)
-        else {
+        let Some(prior) = read_stored_turn(view, place, wake.row.room, id) else {
             break;
         };
-        if prev_body.session.0 != wake.session {
+        if prior.session.0 != wake.row.session {
             break;
         }
-        let prev_thread = prev_body.thread.map(|t| t.0);
-        if prev_thread == wake.thread {
-            ancestors.push(prev_id);
-            cursor = prev_body.follows.map(|t| t.0);
-        } else if prev_thread.is_none() && wake.thread == Some(prev_id) {
-            ancestors.push(prev_id);
-            break;
-        } else {
+        if prior.thread.map(|t| t.0) != wake.row.thread {
+            if prior.thread.is_none() && wake.row.thread == Some(id) {
+                anchor = id;
+            }
             break;
         }
+        anchor = id;
+        cursor = prior.follows.map(|t| t.0);
     }
-
-    Some(ancestors)
+    Some(anchor)
 }
 
-pub(crate) fn read_cause_turn(
+pub(super) fn read_cause_turn(
     expected_place: Option<Place>,
     view: &dyn View,
     core: &dyn CoreCalls,
     source: &RowKey,
-) -> Option<ValidatedWake> {
-    let (room, turn, turn_place, required_message) =
-        resolve_cause_coords(expected_place, view, source)?;
+) -> Option<Wake> {
+    let (room, turn, place, required_message) = resolve_cause_coords(expected_place, view, source)?;
     let seen = call_talk_turn(core, room, turn)?;
-    let wake = validate_complete_turn(view, Some(turn_place), room, turn, &seen)?;
-    if required_message.is_some() && !wake.message_keys.contains(source) {
+    let mut text = String::new();
+    let mut sources = Vec::with_capacity(1 + seen.messages.len());
+    sources.push(turn_row_key(room, turn));
+    visit_complete_turn(view, place, room, turn, &seen, |key, words| {
+        text.push_str(words);
+        sources.push(key);
+    })?;
+    if required_message.is_some() && !sources.contains(source) {
         return None;
     }
-    let ancestors = shown_branch_ancestors(view, &wake)?;
-    let predecessor = ancestors.first().copied();
-    let anchor = ancestors.last().copied().unwrap_or(wake.turn);
-    Some(ValidatedWake {
-        wake,
-        predecessor,
-        anchor,
+    let anchor = shown_anchor(view, place, &seen)?;
+    Some(Wake {
+        text,
+        sources,
         seen,
+        place,
+        anchor,
     })
 }
 
-/// Talk spans exclude their anchor and include the waking turn.
-pub(crate) fn resolve_branch(
-    expected_place: Option<Place>,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    validated: &ValidatedWake,
-    explicit_anchor: Option<Id>,
-) -> Option<ResolvedBranch> {
-    let wake = &validated.wake;
-    let place = expected_place.unwrap_or(wake.place);
-    if wake.place != place {
-        return None;
-    }
-
-    let anchor = explicit_anchor.unwrap_or(validated.anchor);
-    if anchor != validated.anchor
-        && anchor != wake.turn
-        && !shown_branch_ancestors(view, wake)?.contains(&anchor)
-    {
-        return None;
-    }
-
-    if anchor == wake.turn {
-        return Some(ResolvedBranch {
-            anchor,
-            predecessors: Vec::new(),
-        });
-    }
-
-    let anchor_seen = call_talk_turn(core, wake.room, anchor)?;
-    if anchor_seen.turn != anchor
-        || anchor_seen.row.room != wake.room
-        || anchor_seen.row.session != wake.session
-    {
-        return None;
-    }
-    let anchor_thread_ok = anchor_seen.row.thread == wake.thread
-        || (anchor_seen.row.thread.is_none() && wake.thread == Some(anchor));
-    if !anchor_thread_ok {
-        return None;
-    }
-    read_stored_turn(view, Some(place), wake.room, anchor)?;
-
-    let span = call_talk_span(core, wake.room, anchor, wake.turn, wake.session)?;
-    let last = span.turns.last()?;
-    if last != &validated.seen {
-        return None;
-    }
-
-    let mut prev_id = anchor;
-    let mut visited = BTreeSet::from([anchor]);
-    for t in &span.turns {
-        if t.row.room != wake.room
-            || t.row.session != wake.session
-            || t.row.thread != wake.thread
-            || t.row.follows != Some(prev_id)
-            || !visited.insert(t.turn)
+impl Wake {
+    /// Talk spans exclude their anchor and include the waking turn. Check they agree with
+    /// the turn read before using this branch for a model request or room post.
+    pub(super) fn reply_to(&self, view: &dyn View, core: &dyn CoreCalls) -> Option<ReplyTo> {
+        let room = self.seen.row.room;
+        let session = self.seen.row.session;
+        let thread = self.seen.row.thread;
+        let turn = self.seen.turn;
+        let target = ReplyTo {
+            room,
+            turn,
+            thread,
+            place: self.place,
+        };
+        if self.anchor == turn {
+            return Some(target);
+        }
+        let root = call_talk_turn(core, room, self.anchor)?;
+        if root.turn != self.anchor || root.row.room != room || root.row.session != session {
+            return None;
+        }
+        if root.row.thread != thread && !(root.row.thread.is_none() && thread == Some(self.anchor))
         {
             return None;
         }
-        prev_id = t.turn;
+        read_stored_turn(view, self.place, room, self.anchor)?;
+        let span = call_talk_span(core, room, self.anchor, turn, session)?;
+        let (last, earlier) = span.turns.split_last()?;
+        if last != &self.seen {
+            return None;
+        }
+        let mut previous = self.anchor;
+        let mut visited = BTreeSet::from([previous]);
+        for t in &span.turns {
+            if t.row.room != room
+                || t.row.session != session
+                || t.row.thread != thread
+                || t.row.follows != Some(previous)
+                || !visited.insert(t.turn)
+            {
+                return None;
+            }
+            previous = t.turn;
+        }
+        // The Gate records which rows a reader was served. Keep the reads of
+        // earlier turns even though only the wake contributes text. A missing
+        // or incomplete predecessor still leaves the wake usable.
+        for seen in std::iter::once(&root).chain(earlier) {
+            let _ = visit_complete_turn(view, self.place, room, seen.turn, seen, |_, _| {});
+        }
+        Some(target)
     }
-
-    let predecessors = std::iter::once(&anchor_seen)
-        .chain(&span.turns[..span.turns.len() - 1])
-        .filter_map(|seen| validate_complete_turn(view, Some(place), wake.room, seen.turn, seen))
-        .collect();
-
-    Some(ResolvedBranch {
-        anchor,
-        predecessors,
-    })
 }

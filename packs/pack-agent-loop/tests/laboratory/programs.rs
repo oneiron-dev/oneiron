@@ -5,7 +5,6 @@ use super::*;
 use core_gate::types::Receipt;
 use pack_agent_loop::forms::{StepClosed, StepPart};
 use pack_code_mode::forms::{RunAnswer, RunState};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub fn seat(replies_to_send: &'static [&'static str], code: Option<&Steps>) -> (Loop, SeatRun) {
     let build = match code {
@@ -17,9 +16,7 @@ pub fn seat(replies_to_send: &'static [&'static str], code: Option<&Steps>) -> (
             )
             .with_javascript(100_000_000),
     };
-    let n = AtomicUsize::new(0);
-    let model = move |_: &SlotRequest| replies(replies_to_send[n.fetch_add(1, Ordering::Relaxed)]);
-    let mut seat = Loop::build(build, Box::new(model), PaidBy::Free, Definitions::Landed);
+    let mut seat = Loop::scripted(build, replies_to_send);
     let mut run = woken_by(&seat.message("program", "Use the vault, then rest."));
     let agent = seat.v.owner_person().0;
     run.agent = agent;
@@ -43,7 +40,7 @@ impl Loop {
             .rows_and_reopen()
             .into_iter()
             .filter(|(key, _)| key.table == core_gate::kinds::TABLE_RECEIPT)
-            .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
+            .map(|(_, row)| row.read_in_form::<Receipt>().expect("valid receipt"))
             .filter(|r| r.verb == verb && r.outer.is_some())
             .count()
     }

@@ -4,7 +4,7 @@
 //! without sending the model request again.
 
 use super::program;
-use super::talk::{self, ValidatedTurn};
+use super::talk::{self, ReplyTo};
 use super::window::{self, Built, LocalToolSource, Rode};
 use super::{decode, encode};
 use crate::forms::*;
@@ -49,17 +49,17 @@ pub fn source_of(run: &SeatRun) -> Option<RowKey> {
 
 /// Validated cause words together with every kept row key they depend on and, for a Talk wake,
 /// the validated branch ending at the waking turn.
-pub(crate) struct ShownCause {
+pub(super) struct ShownCause {
     pub text: String,
     pub primary: RowKey,
     pub sources: Vec<RowKey>,
-    pub talk: Option<ValidatedTurn>,
+    pub talk: Option<ReplyTo>,
 }
 
 /// Talk requires a complete turn, tasks a visible brief. Never send row keys or IDs.
 pub fn shown_text(view: &dyn View, core: &dyn CoreCalls, source: &RowKey) -> Option<String> {
     if source.table == TABLE_TURN || source.table == TABLE_MESSAGE {
-        return talk::read_cause_turn(None, view, core, source).map(|w| w.wake.text);
+        return talk::read_cause_turn(None, view, core, source).map(|w| w.text);
     }
     let row = view.get(source)?;
     let text = if source.table == TABLE_RECORD {
@@ -79,21 +79,20 @@ pub fn shown_text(view: &dyn View, core: &dyn CoreCalls, source: &RowKey) -> Opt
     (!text.trim().is_empty()).then_some(text)
 }
 
-pub(crate) fn shown_cause(
+pub(super) fn shown_cause(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
     source: &RowKey,
 ) -> Option<ShownCause> {
     if source.table == TABLE_TURN || source.table == TABLE_MESSAGE {
-        let validated = talk::read_cause_turn(Some(cx.place), view, core, source)?;
-        talk::resolve_branch(Some(cx.place), view, core, &validated, None)?;
-        let wake = validated.wake;
+        let wake = talk::read_cause_turn(Some(cx.place), view, core, source)?;
+        let target = wake.reply_to(view, core)?;
         return Some(ShownCause {
-            text: wake.text.clone(),
-            primary: wake.turn_key.clone(),
-            sources: wake.source_keys(),
-            talk: Some(wake),
+            text: wake.text,
+            primary: wake.sources.first()?.clone(),
+            sources: wake.sources,
+            talk: Some(target),
         });
     }
     let text = shown_text(view, core, source)?;
@@ -490,7 +489,7 @@ impl Try<'_> {
         if opened.calls_at < self.run.landed {
             let fallback =
                 talk::read_cause_turn(Some(self.cx.place), self.view, self.core, &self.source)
-                    .map(|w| w.wake.source_keys())
+                    .map(|w| w.sources)
                     .unwrap_or_else(|| vec![self.source.clone()]);
             return self.close_failed(step, StepEnd::NotConfirmed, &fallback);
         }

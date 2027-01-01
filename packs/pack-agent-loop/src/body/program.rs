@@ -2,7 +2,7 @@
 //! step can advance here: Execute has no run yet, Resume names the one Code Mode already
 //! journalled, and Post never enters Code Mode again.
 
-use super::talk::ValidatedTurn;
+use super::talk::ReplyTo;
 use super::{encode, steps};
 use crate::forms::{SeatRun, StepClosed, StepEnd};
 use crate::replay::speech_id;
@@ -210,7 +210,7 @@ fn configured_language(cx: &ActContext) -> ArmersProgramLanguage {
 }
 
 pub(super) struct RoomTarget<'a> {
-    pub turn: &'a ValidatedTurn,
+    pub turn: &'a ReplyTo,
     pub last_posted: Option<Id>,
 }
 
