@@ -635,12 +635,16 @@ pub fn plan(
         .filter(|(id, kept)| !kept.sent && !lower.contains(id))
         .map(|(id, _)| id.clone())
         .collect();
-    // The deltas: the files in the order of their ids, cut by count and by bytes; what is gone rides in the last.
+    // The deltas: the files in the order of their ids, cut by count and by bytes; what is gone rides in the last,
+    // but for a draft whose page is sent: that rides WITH the page's draft. A replacement that went ahead of the word
+    // that the standing draft is gone is a lower draft the vault passes over, and the word alone then takes the page.
+    // A name that is gone stays in the state until the state after the delta that says so: a stop before that delta
+    // leaves it to be said again.
     let mut items: Vec<FolderItem> = Vec::new();
     let mut sending = state.clone();
-    sending
-        .files
-        .retain(|id, _| !(complete && gone.contains(id)));
+    let mut unsaid = if complete { gone } else { Vec::new() };
+    let mut deleted: Vec<String> = Vec::new();
+    let family = |id: &str| route::draft_of(&drafts, id).map(|(family, _)| family);
     let mut weight = 0usize;
     let close =
         |items: &mut Vec<FolderItem>, deleted: Vec<String>, sending: &State, plan: &mut Plan| {
@@ -667,12 +671,16 @@ pub fn plan(
                 Some(Ok(bytes)) if core_base::hex::encode(&sha256(&bytes)) == kept.sha256 => bytes,
                 _ => {
                     plan.unread += 1;
+                    // Its page's drafts that are gone are not said gone without it: the next tick says both.
+                    if let Some(page) = family(&id) {
+                        unsaid.retain(|gone| family(gone).as_ref() != Some(&page));
+                    }
                     continue;
                 }
             },
         };
         if !items.is_empty() && (items.len() >= DELTA_FILES || weight + bytes.len() > DELTA_BYTES) {
-            close(&mut items, Vec::new(), &sending, &mut plan);
+            close(&mut items, std::mem::take(&mut deleted), &sending, &mut plan);
             weight = 0;
         }
         weight += bytes.len();
@@ -685,9 +693,22 @@ pub fn plan(
             mtime_ms: kept.mtime_ms,
             tags: kept.tags.clone(),
         });
+        if let Some(page) = family(&id) {
+            let (with_it, rest) = unsaid
+                .into_iter()
+                .partition(|gone| family(gone).as_ref() == Some(&page));
+            unsaid = rest;
+            for gone in &with_it {
+                sending.files.remove(gone);
+            }
+            deleted.extend::<Vec<String>>(with_it);
+        }
         sending.files.insert(id, Kept { sent: true, ..kept });
     }
-    let deleted = if complete { gone } else { Vec::new() };
+    for gone in &unsaid {
+        sending.files.remove(gone);
+    }
+    deleted.append(&mut unsaid);
     if verify && complete && plan.unread == 0 {
         sending.verified_ms = now_ms;
     }
@@ -1442,5 +1463,92 @@ mod tests {
                 .all(|id| !sent.iter().any(|s| s == id))
         );
         assert_eq!(tick(&watch, &mut vault, NOW + 2_000).unwrap().deltas, 0);
+    }
+
+    /// A vault that takes `takes` deltas and then is busy.
+    fn busy_after(
+        takes: usize,
+        taken: &mut Vec<FolderDelta>,
+    ) -> impl FnMut(&FolderDelta) -> Result<Ran, String> + '_ {
+        move |delta| {
+            if taken.len() == takes {
+                return Err("gate.busy".to_owned());
+            }
+            taken.push(delta.clone());
+            Taken::default().send(delta)
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_gone_is_still_said_gone_when_a_split_update_stopped_before_its_delta() {
+        let desk = Desk::new();
+        let watch = desk.watch(plain());
+        desk.write("gone.md", "# Gone\n", 60);
+        tick(&watch, &mut Taken::default(), NOW).unwrap();
+        desk.remove("gone.md");
+        let page = "word ".repeat(DELTA_BYTES / 5 / 2);
+        for n in 0..3 {
+            desk.write(&format!("page-{n}.md"), &format!("# {n}\n\n{page}"), 60);
+        }
+        let mut taken = Vec::new();
+        let first = tick(&watch, &mut busy_after(1, &mut taken), NOW + 1_000).unwrap();
+        assert!(first.refused.is_some() && taken.len() == 1 && taken[0].deleted.is_empty());
+        let kept = State::load(&watch.state, watch.source);
+        assert!(
+            kept.files.contains_key("gone.md"),
+            "the vault was not told yet"
+        );
+        // A new process, from the state on the disk: the rest, and the page that is gone, once.
+        let mut vault = Taken::default();
+        tick(&watch, &mut vault, NOW + 2_000).unwrap();
+        let said: Vec<&String> = vault.0.iter().flat_map(|delta| &delta.deleted).collect();
+        assert_eq!(said, ["gone.md"]);
+        assert!(
+            !State::load(&watch.state, watch.source)
+                .files
+                .contains_key("gone.md")
+        );
+        assert_eq!(tick(&watch, &mut vault, NOW + 3_000).unwrap().deltas, 0);
+    }
+
+    #[test]
+    fn a_draft_that_takes_the_place_of_one_that_is_gone_rides_in_one_delta_with_that_word() {
+        let desk = Desk::new();
+        let watch = desk.watch(akari_delta());
+        let draft = |n: u32| format!("wonder-brief-muon-hits-DRAFT-00{n}.md");
+        desk.write(&draft(3), "# Brief\n\nDraft 3.\n", 60);
+        desk.write(&draft(4), "# Brief\n\nDraft 4.\n", 60);
+        desk.write("old.md", "# Old\n", 60);
+        tick(&watch, &mut Taken::default(), NOW).unwrap();
+        // The standing draft and a page leave, and enough comes in for several deltas after the draft's.
+        desk.remove(&draft(4));
+        desk.remove("old.md");
+        let page = "word ".repeat(DELTA_BYTES / 5 / 2);
+        for n in 0..3 {
+            desk.write(&format!("x-page-{n}.md"), &format!("# {n}\n\n{page}"), 60);
+        }
+        let mut taken = Vec::new();
+        let first = tick(&watch, &mut busy_after(1, &mut taken), NOW + 1_000).unwrap();
+        assert!(first.refused.is_some());
+        assert!(ids(&taken[0]).contains(&draft(3).as_str()));
+        assert_eq!(
+            taken[0].deleted,
+            [draft(4)],
+            "the two in one delta, and no other page"
+        );
+        let kept = State::load(&watch.state, watch.source).files;
+        assert!(!kept.contains_key(&draft(4)) && kept.contains_key("old.md"));
+        // The rest says the other page gone, and nothing of the draft again.
+        let mut vault = Taken::default();
+        tick(&watch, &mut vault, NOW + 2_000).unwrap();
+        assert!(
+            vault
+                .0
+                .iter()
+                .all(|delta| !ids(delta).contains(&draft(3).as_str()))
+        );
+        let said: Vec<&String> = vault.0.iter().flat_map(|delta| &delta.deleted).collect();
+        assert_eq!(said, ["old.md"]);
+        assert_eq!(tick(&watch, &mut vault, NOW + 3_000).unwrap().deltas, 0);
     }
 }
