@@ -132,9 +132,8 @@ fn edit_step(act: &Act, entry: &BundleEntryV1, head: &Head) -> Result<ImportStep
             }
             let (changes, copied) = edit::changes_to(&head.read, text);
             edits.text = changes;
-            if let Some((start, end)) = copied {
-                written_from =
-                    forks::sources_of_words(act, entry.entity, &head.read.places[start..end])?;
+            if let Some(range) = copied {
+                written_from = forks::sources_of_words(act, entry.entity, &head.read.places[range])?;
             }
         }
     }
