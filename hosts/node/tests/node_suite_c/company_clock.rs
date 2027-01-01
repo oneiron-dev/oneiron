@@ -599,7 +599,9 @@ fn shown(brief: &str, words: &[&str]) {
             assert_eq!(block.matches(&quoted(said)).count(), 1, "{brief}");
         }
     }
+}
 
+impl Lab {
     fn answered(&self, attempt: &[Value], name: &str, note: &Value) {
         let end = &attempt[3];
         assert_eq!((&end["code"], &end["signal"]), (&json!(0), &Value::Null));
