@@ -266,6 +266,35 @@ impl Vault {
         invited.person
     }
 
+    pub(crate) fn approve(&mut self, answer: CallAnswer) {
+        let CallAnswer::Held { held, .. } = answer else {
+            done(answer);
+            return;
+        };
+        let t = self.next_time();
+        let report =
+            crate::walk::bench::confirm_held(&mut self.gate, &held, t, |gate, args, ts| {
+                let call = CallId::of(&[b"confirm", &ts.recording.0.to_le_bytes()]);
+                let req = Caller::Owner.request(gate, call, ANSWER, plain(args).encode(), ts);
+                gate.call(req, ts)
+            });
+        assert!(report.refused.is_empty(), "{report:?}");
+    }
+
+    pub(crate) fn enrol_local(&mut self, person: PersonId) -> KeyHandle {
+        let key = self.gate.keystore.generate();
+        let args = enrol_args(
+            self.gate.folded.vault.vault(),
+            person,
+            &self.gate.keystore,
+            &key,
+        );
+        let enrol = self.call(crate::core_body::part_b::people::ENROL_KEY, &args);
+        assert!(matches!(enrol, CallAnswer::Held { .. }), "{enrol:?}");
+        self.approve(enrol);
+        key
+    }
+
     pub(crate) fn join(
         &mut self,
         kind: PersonKind,

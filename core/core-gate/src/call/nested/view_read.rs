@@ -510,20 +510,19 @@ mod tests {
     use super::*;
     use crate::call::nested::tests::{core_facts, with_nested_call};
     use crate::call::tests::{
-        args_frame, at, done, encode, held_of,
-        rooted::{Caller, Vault, enrol_args, open_args},
+        args_frame, at, done, encode,
+        rooted::{Caller, Vault, open_args},
     };
     use crate::core_body::part_a::memory::{
         DocumentAt, DocumentSeen, KindSelection, READ_BY_KIND, READ_BY_PLACE, READ_BY_TIME,
         READ_DOCUMENT, READ_DOCUMENT_AT, READ_ROW, SEARCH, SearchHit, SearchQuery, SeenRow,
         TableSelection, TimeSelection,
     };
-    use crate::core_body::part_a::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
     use crate::core_body::part_b::grant::GIVE;
-    use crate::core_body::part_b::people::ENROL_KEY;
     use crate::open::{OpenArgs, StoreAt, vault_place};
     use crate::types::{CallAnswer, CallId};
     use crate::view::{BodyOf, NarrowedView};
+    use crate::walk::conversation::Session;
     use crate::walk::verbs::verbs;
     use core_base::fingerprint::{Id, Purpose};
     use core_decls::grant::{Holder, Reach, powers};
@@ -538,10 +537,8 @@ mod tests {
     use core_rows::scope::{Axis, Moment, Place, Window, level};
     use core_rows::store::{Batch, Change, Draft, Indexed, KindDecl, Shape, Stamp};
     use core_scope::disclosure::DisclosureProfile;
-    use core_scope::log::History;
     use core_scope::reader::Sources;
     use core_secret::{KeyHandle, Keystore};
-    use proofs_host::openings::at as frame_at;
     use serde::{Serialize, de::DeserializeOwned};
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -646,30 +643,21 @@ mod tests {
                 relationship: Axis::One(Id::of(MH_PURPOSE, &[b"room"])),
                 ..vault_place()
             };
-            let make = frame_at(room_place, &Nothing);
-            let (bytes, _) = done(vault.call_at(MAKE_ROOM, make, vault_place()));
+            let (room_id, _) = vault.room_at(room_place, None);
             Self {
                 vault,
                 owner,
                 owner_id,
                 room_place,
-                room_id: postcard::from_bytes(&bytes).unwrap(),
+                room_id,
                 _dir: dir,
             }
         }
 
         fn add_member(&mut self, label: &str, granted: &[Name]) -> Id {
             let person = self.vault.admit(PersonKind::Human, label).0;
-            let input = frame_at(
-                self.room_place,
-                &RoomAdd {
-                    room: self.room_id,
-                    who: person,
-                    history: History::Full,
-                    role: None,
-                },
-            );
-            done(self.vault.call_at(ADD_TO_ROOM, input, vault_place()));
+            self.vault
+                .add_to_room(self.room_id, self.room_place, person);
             done(self.vault.call(
                 GIVE,
                 &core_grant::fold::Give::new(
@@ -684,33 +672,8 @@ mod tests {
         }
 
         fn enrol(&mut self, person: Id) -> SignedBy {
-            let gate = &mut self.vault.gate;
-            let key = gate.keystore.generate();
-            let args = enrol_args(
-                gate.folded.vault.vault(),
-                core_people::PersonId(person),
-                &gate.keystore,
-                &key,
-            );
-            let (held, _) = held_of(self.vault.call(ENROL_KEY, &args));
-            let time = self.vault.next_time();
-            let confirmed = crate::walk::bench::confirm_held(
-                &mut self.vault.gate,
-                &held,
-                time,
-                |gate, args, t| {
-                    Caller::Owner.call(
-                        gate,
-                        "confirm-key",
-                        crate::core_body::part_b::checkin::ANSWER,
-                        args_frame(args),
-                        t,
-                    )
-                },
-            );
-            assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
             SignedBy {
-                key,
+                key: self.vault.enrol_local(core_people::PersonId(person)),
                 for_whom: None,
             }
         }
@@ -749,10 +712,7 @@ mod tests {
         }
 
         fn put_private_thread_turn(&mut self, starter: Id, tag: &str, when: u64) -> RowKey {
-            use core_rows::conversation::{
-                ConversationBody, ConversationId, SessionId, TABLE_CONVERSATION, TABLE_TURN,
-                TurnBody, TurnId, Within, conversation_key, turn_key,
-            };
+            use core_rows::conversation::{ConversationId, SessionId, TurnId, Within};
             use core_scope::thread::PrivateThread;
             use core_scope::{Actor, ActorKind, KIND_THREAD_AUDIENCE, TABLE_THREAD};
 
@@ -770,26 +730,21 @@ mod tests {
             )
             .expect("start thread")
             .roster;
-            let conversation = ConversationId::of(&[b"conv", tag.as_bytes()]);
-            let tkey = turn_key(conversation, TurnId::of(&[b"turn", tag.as_bytes()]));
-            let conv_body = ConversationBody {
-                person: starter,
-                at: Moment(when),
-                level: level::PRIVATE,
-                within: Some(Within::Thread(thread_id)),
-                kept: Vec::new(),
-            };
-            let turn_body = TurnBody {
-                conversation,
+            let session = Session {
+                conv: ConversationId::of(&[b"conv", tag.as_bytes()]),
                 session: SessionId::of(&[b"sess", tag.as_bytes()]),
                 author: starter,
                 at: Moment(when),
-                follows: None,
-                thread: None,
-                text: format!("kept turn {tag}"),
+                place: self.room_place,
                 level: level::PRIVATE,
-                kept: Vec::new(),
             };
+            let turn = session.turn(
+                TurnId::of(&[b"turn", tag.as_bytes()]),
+                &format!("kept turn {tag}"),
+                None,
+                None,
+            );
+            let tkey = turn.key.clone();
             let batch = Batch::new()
                 .put(Draft::new(
                     RowKey::by_id(TABLE_THREAD, thread_id),
@@ -797,19 +752,8 @@ mod tests {
                     self.room_place,
                     thread.to_bytes(),
                 ))
-                .put(
-                    Draft::in_form(
-                        conversation_key(conversation),
-                        TABLE_CONVERSATION,
-                        self.room_place,
-                        &conv_body,
-                    )
-                    .expect("conv encodes"),
-                )
-                .put(
-                    Draft::in_form(tkey.clone(), TABLE_TURN, self.room_place, &turn_body)
-                        .expect("turn encodes"),
-                );
+                .put(session.conversation(Some(Within::Thread(thread_id))))
+                .put(turn);
             self.apply_and_refold(starter, batch, when, tag);
             tkey
         }

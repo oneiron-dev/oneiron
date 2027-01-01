@@ -398,7 +398,7 @@ fn batched_vector_drain_mixed_no_answer_blocked_and_nothing_owed() {
 #[test]
 fn batched_vector_drain_conflict_falls_back_without_stalling_siblings() {
     use crate::commit::{GroupWriteRequest, SubmitOutcome, WriteClass};
-    use crate::types::{ActHeader, CommitPlan, Origin};
+    use crate::types::Origin;
 
     let embedder = SpyEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
     let (mut gate, _) = bound_gate(embedder.clone());
@@ -416,31 +416,22 @@ fn batched_vector_drain_conflict_falls_back_without_stalling_siblings() {
     edited.text = "after edit".into();
     let draft = core_memory::stored::draft(key.clone(), KIND_RECORD, world(), &edited);
     let actor = Holder::person(gate.first_person().unwrap());
+    let mut plan = crate::open::plan_of(
+        CallId::of(&[b"queued-edit"]),
+        Name::new("gate.test_model_index"),
+        actor,
+        Origin::Host,
+        ReceiptEnd::Applied,
+        Batch::new().put(draft),
+    );
+    plan.header.place = world();
     let edit = GroupWriteRequest {
         logical_write_id: proofs_host::seats::id("queued edit"),
         request_digest: proofs_host::seats::id("edit request"),
         write_class: WriteClass::PageData,
         enqueued_at: at(22),
         payload_commitment: None,
-        plan: CommitPlan {
-            header: ActHeader {
-                call: CallId::of(&[b"queued-edit"]),
-                verb: Name::new("gate.test_model_index"),
-                actor,
-                for_whom: actor,
-                place: world(),
-                origin: Origin::Host,
-                under: Vec::new(),
-                proved: None,
-            },
-            end: ReceiptEnd::Applied,
-            word: None,
-            batch: Batch::new().put(draft),
-            acts: Vec::new(),
-            arrived: Vec::new(),
-            clear: Vec::new(),
-            keep_answer: None,
-        },
+        plan,
     };
     assert!(matches!(
         gate.submit_group_write(edit).unwrap(),

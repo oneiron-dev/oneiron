@@ -90,6 +90,9 @@ fn wasm_requires_the_runner_even_with_a_linked_body_claiming_its_pin() {
     let mut pack = mail(Version::new(1, 0, 0));
     pack.body = BodyForm::Wasm { module };
     install_active(&store, &mut w, &pack);
+    let mut js = Declaration::new(n("script"), Version::new(1, 0, 0));
+    js.body = BodyForm::Sandboxed { code: module };
+    install_active(&store, &mut w, &js);
     let (_, verbs) = table_for(&store, &[], &[body_of(&pack)]);
     assert_eq!(verbs.here_of(&pack.name), Some(Here::PassedOn));
     let name = n("mail.message.list");
@@ -97,6 +100,8 @@ fn wasm_requires_the_runner_even_with_a_linked_body_claiming_its_pin() {
 
     verbs.attach_runner();
     assert_eq!(verbs.here_of(&pack.name), Some(Here::Active));
+    assert_eq!(verbs.sandbox_code(&js.name), Some(module));
+    assert_eq!(verbs.sandbox_code(&pack.name), None);
     let row = verbs.get(&name).unwrap();
     assert!(matches!(row.body, VerbBody::Wasm { module: pin } if pin == module));
     let verb = &row.entry.decl;
@@ -115,23 +120,6 @@ fn wasm_requires_the_runner_even_with_a_linked_body_claiming_its_pin() {
             .word,
         crate::words::STALE
     );
-}
-
-#[test]
-fn only_a_javascript_pin_can_supply_sandbox_hook_source() {
-    let (store, mut w) = store_with_core();
-    let code = ContentHash::of(b"shared bytes");
-    let version = Version::new(1, 0, 0);
-    let mut js = Declaration::new(n("script"), version);
-    js.body = BodyForm::Sandboxed { code };
-    let mut wasm = Declaration::new(n("component"), version);
-    wasm.body = BodyForm::Wasm { module: code };
-    install_active(&store, &mut w, &js);
-    install_active(&store, &mut w, &wasm);
-    let (_, verbs) = table_for(&store, &[], &[]);
-    verbs.attach_runner();
-    assert_eq!(verbs.sandbox_code(&js.name), Some(code));
-    assert_eq!(verbs.sandbox_code(&wasm.name), None);
 }
 
 // PK6, PK22. A callable organ needs both a pinned build and its matching host declaration.

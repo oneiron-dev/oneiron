@@ -164,6 +164,7 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     assert_eq!(gate.machine, MachineId::of_key(&key).0, "one name, the key's, from the first commit on");
     assert_eq!(gate.folded.machine.everyone_in(), vec![MachineId(gate.machine)], "the one machine is in");
     assert!(gate.folded.machine.record(&MachineId(gate.machine)).is_none(), "and has no profile");
+    assert_eq!(gate.ws_door_signer().unwrap().public(), key);
     assert!(gate.signing_key.is_none());
     assert!(gate.copy.joined, "a vault made here is joined");
 
@@ -186,13 +187,6 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     assert_eq!(gate.verbs.len(), crate::core_body::all().len());
     assert!(gate.verbs.iter().all(|r| matches!(r.body, VerbBody::Core(_))));
     assert_eq!(read_local(&view).map(|l| l.made_with), Some(MadeWith::NoRootYet));
-}
-
-#[test]
-fn a_machine_with_no_profile_proves_its_outside_door_with_the_key_that_names_it() {
-    let gate = open(Start::NoRootYet);
-    let signer = gate.ws_door_signer().expect("a signer for the outside door");
-    assert_eq!(MachineId::of_key(&signer.public()).0, gate.machine);
 }
 
 #[test]
@@ -1298,19 +1292,11 @@ mod crash_recovery {
         let d = Disk::new();
         let mut gate = opened(Gate::open(d.args(Start::OwnersKey)));
 
-        let put_args = crate::core_body::part_b::secret::PutArgs {
-            bindings: vec![core_secret::broker::Binding {
-                account: Id::of(crate::judge::PURPOSE_EFFECT, &[b"account"]),
-                destination: core_secret::broker::Destination {
-                    host: "api.example.com".into(),
-                    subdomains: false,
-                },
-                purpose: Name::new("test.purpose"),
-            }],
-            placement: core_secret::broker::Placement::BearerHeader,
-            paid: false,
-            value: SECRET_VAL.to_vec(),
-        };
+        let put_args = crate::call::tests::secret_args(
+            Id::of(crate::judge::PURPOSE_EFFECT, &[b"account"]),
+            Name::new("test.purpose"),
+            SECRET_VAL,
+        );
         let input = proofs_host::openings::plain(&put_args);
         let verb = crate::core_body::part_b::secret::PUT;
         done(crate::walk::bench::owner(&mut gate, verb, input, 2_000));

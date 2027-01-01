@@ -19,7 +19,7 @@ use core_secret::{
     DualSuite::{Ed25519MlDsa87 as ML, Ed25519SlhDsa as SLH},
     Keystore,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const P: Purpose = Purpose::new("test.gate.p19.commit");
 const PUT: Name = Name::new("gate.page_data.put");
@@ -47,30 +47,19 @@ pub(crate) fn enroll_machine_pq_pins(gate: &mut Gate, ms: u64) {
     let machine_handle = core_secret::KeyHandle(machine_pub.id());
     let pinned = core_vault::signer_pinned(&gate.keystore, &machine_handle, vault)
         .expect("machine key PQ pins");
-    let possession_msg = core_people::acts::possession_message(
-        Some(vault),
-        first,
-        machine_pub,
-        core_people::acts::KeyClass::Device,
-    );
-    let possession = gate
-        .keystore
-        .sign(
-            &machine_handle,
-            core_people::acts::PURPOSE_KEY_POSSESSION,
-            &possession_msg,
-        )
-        .expect("machine possession proof");
+    let enrol =
+        crate::call::tests::rooted::enrol_args(Some(vault), first, &gate.keystore, &machine_handle);
+    assert_eq!(enrol.key, machine_pub);
 
     let offer = core_vault::part::PinOffered {
         pinned,
         key: machine_pub,
     };
     let enrol = core_people::acts::KeyEnrolment {
-        person: first,
-        key: machine_pub,
-        class: core_people::acts::KeyClass::Device,
-        possession: Some(possession),
+        person: enrol.person,
+        key: enrol.key,
+        class: enrol.class,
+        possession: enrol.possession,
     };
     let call = CallId::of(&[b"p19-enroll-machine-pq-pins", &machine_pub.id().to_stored()]);
     let mut plan = host_plan(
@@ -857,6 +846,7 @@ fn p19_trusted_pins_reject_unpinned_keystore_keys_and_ack_plus_barrier_archival_
 
 #[test]
 fn group_commit_restores_pending_on_failure_and_prune_rejects_unread_fault() {
+    use crate::walk::pages::{compact_new_files, corrupt_all_pages};
     use core_rows::store::words::{BLOB_MISSING, DAMAGED};
 
     fn fixture(ms: u64) -> (tempfile::TempDir, Gate) {
@@ -866,42 +856,6 @@ fn group_commit_restores_pending_on_failure_and_prune_rejects_unread_fault() {
         (dir, gate)
     }
 
-    fn pages(dir: &tempfile::TempDir, gate: &mut Gate) -> Vec<PathBuf> {
-        let files = || {
-            std::fs::read_dir(dir.path().join("data"))
-                .unwrap()
-                .map(|entry| entry.unwrap())
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_str()
-                        .unwrap()
-                        .starts_with("oneiron.pages.")
-                })
-                .map(|entry| entry.path())
-                .collect::<std::collections::BTreeSet<_>>()
-        };
-        let before = files();
-        gate.writer.handle.compact().unwrap();
-        let added: Vec<_> = files().difference(&before).cloned().collect();
-        assert!(!added.is_empty(), "compaction wrote no page file");
-        added
-    }
-
-    // Keep the header and index readable so the failure occurs on a page read.
-    fn corrupt_all_pages(path: &Path) -> Vec<u8> {
-        let orig = std::fs::read(path).expect("read page file");
-        let mut bytes = orig.clone();
-        let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-        let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
-        let start = 44 + head_len;
-        assert!(index_at > start, "page file holds at least one page byte");
-        for b in &mut bytes[start..index_at] {
-            *b ^= 0x55;
-        }
-        std::fs::write(path, &bytes).expect("write corrupted page file");
-        orig
-    }
     fn seed(gate: &mut Gate, ms: u64, draft: Draft) {
         let stamp = Stamp {
             who: gate.machine,
@@ -965,7 +919,7 @@ fn group_commit_restores_pending_on_failure_and_prune_rejects_unread_fault() {
     {
         let (dir, mut gate) = fixture(1_000);
         let key = probe(&mut gate, 1_010);
-        let files = pages(&dir, &mut gate);
+        let files = compact_new_files(&dir.path().join("data"), &mut gate);
         let saved: Vec<_> = files.iter().map(|path| corrupt_all_pages(path)).collect();
         let ids = [
             queue_page(&mut gate, "restore-k1", b"v1", 1_100),
@@ -1011,7 +965,7 @@ fn group_commit_restores_pending_on_failure_and_prune_rejects_unread_fault() {
                 core_rows::form::encode(&cursor).unwrap(),
             ),
         );
-        for path in pages(&dir, &mut gate) {
+        for path in compact_new_files(&dir.path().join("data"), &mut gate) {
             corrupt_all_pages(&path);
         }
         let key = RowKey::new(
@@ -1053,7 +1007,7 @@ fn group_commit_restores_pending_on_failure_and_prune_rejects_unread_fault() {
         let (dir, mut gate) = fixture(3_000);
         let id = queue_page(&mut gate, "prune-fault-k1", b"v1", 3_100);
         let seq = flush(&mut gate, 3_400).committed_seq.unwrap();
-        let files = pages(&dir, &mut gate);
+        let files = compact_new_files(&dir.path().join("data"), &mut gate);
         retention(&mut gate, 3_450);
         gate.writer.handle.hold_pages_under(Some(0));
         for path in files {
@@ -1065,7 +1019,7 @@ fn group_commit_restores_pending_on_failure_and_prune_rejects_unread_fault() {
     {
         let (dir, mut gate) = fixture(4_000);
         let key = probe(&mut gate, 4_060);
-        let files = pages(&dir, &mut gate);
+        let files = compact_new_files(&dir.path().join("data"), &mut gate);
         retention(&mut gate, 4_080);
         let id = queue_page(&mut gate, "prune-unread-k2", b"v2", 4_100);
         let seq = flush(&mut gate, 4_400).committed_seq.unwrap();

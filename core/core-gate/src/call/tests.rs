@@ -8,6 +8,7 @@ use crate::kinds::TABLE_RECEIPT;
 use crate::open::vault_place;
 use crate::types::{CallAnswer, CallId, CallReq, Ports};
 use crate::verbs::build_verb_table;
+pub(crate) use crate::walk::bench::{at, done};
 use crate::walk::verbs::{Call, verbs};
 use core_base::fingerprint::Purpose;
 use core_checkin::{AskId, ProofKind, Reply};
@@ -17,7 +18,7 @@ use core_grant::{GrantId, GrantKind, Reach};
 use core_pack::{PackState, Verdict};
 use core_pack_api::{
     ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, HookOutcome, HookPoint,
-    PlaceFrom, Undo, VerbDecl, Version,
+    Undo, VerbDecl, Version,
 };
 use core_people::person::{PersonRow, first_person, part_from_rows, person_draft};
 use core_people::{PersonId, PersonKind, Presented, Standing};
@@ -56,12 +57,6 @@ pub(super) fn id(s: &str) -> Id {
 }
 pub(super) fn world() -> Place {
     Place::whole_world(id("world"))
-}
-pub(crate) fn at(ms: u64) -> Times {
-    Times {
-        recording: Moment(ms),
-        authority: Moment(ms),
-    }
 }
 pub(super) fn ann() -> PersonId {
     PersonId::of(&[b"ann"])
@@ -222,16 +217,46 @@ fn guard_note(point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
     })
 }
 
+pub(crate) fn secret_args(
+    account: Id,
+    purpose: Name,
+    value: &[u8],
+) -> crate::core_body::part_b::secret::PutArgs {
+    use core_secret::broker::{Binding, Destination, Placement};
+
+    crate::core_body::part_b::secret::PutArgs {
+        bindings: vec![Binding {
+            account,
+            destination: Destination {
+                host: "api.example.com".into(),
+                subdomains: false,
+            },
+            purpose,
+        }],
+        placement: Placement::BearerHeader,
+        paid: false,
+        value: value.to_vec(),
+    }
+}
+
+pub(crate) fn record(text: &str, origin: &[u8]) -> PutRecordInput {
+    PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: 0,
+        written_from: vec![],
+        origin: origin.to_vec(),
+        occurred: None,
+    }
+}
+
 fn put_record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
     let args = PutRecordInput {
         kind: MEMO,
-        text: text.into(),
-        fields: BTreeMap::new(),
-        source: Source::UserStated,
         level: level::PRIVATE,
-        written_from: Vec::new(),
-        origin: origin.to_vec(),
-        occurred: None,
+        ..record(text, origin)
     };
     proofs_host::openings::at(world(), &args).encode()
 }
@@ -388,13 +413,6 @@ pub(super) fn text_frame(text: &str) -> Vec<u8> {
     args_frame(&text)
 }
 
-pub(crate) fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
-    match answer {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("the act was not applied: {other:?}"),
-    }
-}
-
 pub(crate) fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
     match answer {
         CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
@@ -488,20 +506,26 @@ impl Vault {
         ))
     }
 
-    pub(super) fn room_at(&mut self, place: Place, guest: Option<PersonId>) -> (Id, RowKey) {
-        use crate::core_body::part_a::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
-        use proofs_host::openings::at as room_frame;
+    pub(super) fn add_to_room(&mut self, room: Id, place: Place, who: Id) {
+        use crate::core_body::part_a::scope::{ADD_TO_ROOM, RoomAdd};
 
-        let answer = done(self.call_at(MAKE_ROOM, room_frame(place, &Nothing), vault_place())).0;
+        let add = RoomAdd {
+            room,
+            who,
+            history: core_scope::log::History::Full,
+            role: None,
+        };
+        let frame = proofs_host::openings::at(place, &add);
+        done(self.call_at(ADD_TO_ROOM, frame, vault_place()));
+    }
+
+    pub(super) fn room_at(&mut self, place: Place, guest: Option<PersonId>) -> (Id, RowKey) {
+        use crate::core_body::part_a::scope::{MAKE_ROOM, Nothing};
+        let frame = proofs_host::openings::at(place, &Nothing);
+        let answer = done(self.call_at(MAKE_ROOM, frame, vault_place())).0;
         let room = postcard::from_bytes(&answer).expect("room id");
         if let Some(guest) = guest {
-            let add = RoomAdd {
-                room,
-                who: guest.0,
-                history: core_scope::log::History::Full,
-                role: None,
-            };
-            done(self.call_at(ADD_TO_ROOM, room_frame(place, &add), vault_place()));
+            self.add_to_room(room, place, guest.0);
         }
         let key = RowKey::by_id(core_scope::TABLE_ROOM, room);
         assert!(self.gate.store.snapshot().get(&key).is_some());
@@ -1138,11 +1162,11 @@ fn the_verbs_that_need_the_gates_hands_are_routed() {
 
 #[test]
 fn a_verb_that_needs_the_keystore_runs_with_the_gates_keystore_and_no_row_holds_the_value() {
-    use super::tests_joins::{no_row_holds, secret_args};
-    use crate::core_body::part_b::secret::{PUT, PutDone};
+    use super::tests_joins::no_row_holds;
+    use crate::core_body::part_b::secret::{PUT, PutDone, USE};
     let mut gate = bench();
     let value = b"sk-trialfake-start-c-0001";
-    let args = secret_args(id("account"), value);
+    let args = secret_args(id("account"), USE, value);
     let request = req("put a secret", PUT, args_frame(&args), None);
     let (output, receipt) = done(gate.call(request, at(30)));
     let put: PutDone = postcard::from_bytes(&output).expect("put");

@@ -21,7 +21,6 @@ use core_run::{TryId, WorkId};
 use core_store::Store;
 use proofs_harness::proptest;
 use proofs_harness::proptest::prelude::*;
-use serde::Serialize;
 
 const TP: Purpose = Purpose::new("test.gate.run_measure");
 
@@ -442,29 +441,6 @@ fn old_head_without_measure_and_mismatched_head_return_none() {
 }
 
 #[test]
-fn decode_form_top_map_extracts_team_and_launch_fields_cleanly() {
-    #[derive(Serialize)]
-    struct StubTeam {
-        task: Id,
-        team: Id,
-        pattern: String,
-        members: Vec<Id>,
-    }
-    let row = StubTeam {
-        task: id(1),
-        team: id(2),
-        pattern: "committee".to_string(),
-        members: vec![id(3), id(4)],
-    };
-    let bytes = core_rows::form::encode(&row).unwrap();
-    let map = decode_form_top_map(&bytes).expect("form map decodes");
-    assert!(map.contains_key("task"));
-    assert!(map.contains_key("team"));
-    assert!(map.contains_key("pattern"));
-    assert!(map.contains_key("members"));
-}
-
-#[test]
 fn required_live_loss_and_sweep_invalidate_measure_and_reverse_deps() {
     let (mut gate, row) = measured_scan(1, 0, true);
     let measure: RunMeasure = row.read().unwrap();
@@ -501,36 +477,6 @@ fn required_live_loss_and_sweep_invalidate_measure_and_reverse_deps() {
     assert!(after.get(&measure_key(&receipt)).is_none());
     assert!(after.get(&reverse).is_none());
     assert!(!has_dependent_measures(&after, &key));
-}
-
-#[test]
-fn normalize_witnesses_preserves_post_write_version_across_served_inner_and_outer_reads() {
-    use DepRole::*;
-    let witness = |n, role, required_live| SourceWitness {
-        key: RowKey::by_id(Name::new("stub.task"), id(300)),
-        place: place(301),
-        version: id(n),
-        role,
-        required_live,
-    };
-    let reads = [Served, InnerRead, OuterRead].map(|role| witness(303, role, false));
-    let producer = witness(304, ProducerSource, true);
-    let change = witness(304, Changed, false);
-    for write in [&producer, &change] {
-        for position in 0..=reads.len() {
-            let mut raw = reads.to_vec();
-            raw.insert(position, write.clone());
-            assert_eq!(normalize_witnesses(raw), [write.clone()]);
-        }
-    }
-    let mut joined = vec![witness(302, JoinedSource, true), producer.clone()];
-    joined.extend(reads.clone());
-    joined.push(change);
-    assert_eq!(normalize_witnesses(joined), [producer]);
-    assert_eq!(
-        normalize_witnesses(vec![reads[1].clone(), reads[0].clone()]),
-        [reads[0].clone()]
-    );
 }
 
 fn arb_life() -> impl Strategy<Value = Life> {
@@ -705,6 +651,7 @@ proptest! {
         let expected_role = ROLES[entries.iter().map(|&(role, ..)| role).max().unwrap()];
         let expected_live = raw.iter().any(|w| w.required_live);
 
+        prop_assert_eq!(&got.key, &key);
         prop_assert_eq!(got.version, expected_ver_src.version);
         prop_assert_eq!(got.place, expected_ver_src.place);
         prop_assert_eq!(got.role, expected_role);

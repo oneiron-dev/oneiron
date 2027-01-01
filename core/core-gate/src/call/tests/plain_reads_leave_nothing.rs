@@ -1,6 +1,6 @@
 //! Any persisted residue of an ordinary read, including a deferred commit,
 //! would disclose that read after a restart.
-use super::line_of_calls::{by_owner, owner_input, put, read, vault, verify_write};
+use super::line_of_calls::{by_owner, owner_input, put, read, vault};
 use super::*;
 use crate::commit::{
     Said, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, commit_at, commit_plain_read_at,
@@ -84,22 +84,6 @@ fn two_hundred_plain_reads_leave_no_byte_and_no_receipt_and_give_their_exact_ans
         receipts(&gate).iter().all(|kept| kept.verb != READ_ROW),
         "no receipt in the vault names a read"
     );
-}
-
-#[test]
-fn a_write_after_a_plain_read_leaves_its_receipt_and_the_machines_dual_signature() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let mut gate = vault(dir.path());
-    let read = crate::core_body::part_b::vault::READ;
-    done(by_owner(&mut gate, "a read", read, &(), at(2_000)));
-    let before = gate.seq();
-    let (key, receipt) = put(&mut gate, "the tide table hangs in the shed", 2_100);
-    assert_eq!(
-        (gate.seq(), gate.durable_seq()),
-        (before + 1, before + 1),
-        "one commit, on the disk at its answer"
-    );
-    verify_write(&gate, &key, &receipt);
 }
 
 #[test]

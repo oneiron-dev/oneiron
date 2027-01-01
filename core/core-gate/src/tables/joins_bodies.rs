@@ -159,14 +159,8 @@ fn a_sealed_row_is_read_by_the_owner_and_by_no_holder_of_a_vault_wide_read_grant
         (level::SEALED, "a sealed word"),
     ] {
         let record = PutRecordInput {
-            kind: core_memory::shapes::KIND_RECORD,
-            text: text.into(),
-            fields: Default::default(),
-            source: core_rows::memory::Source::UserStated,
             level,
-            written_from: Vec::new(),
-            origin: vec![level],
-            occurred: None,
+            ..crate::call::tests::record(text, &[level])
         };
         done(b.sign(b.owner, PUT_RECORD, &record, home()));
     }

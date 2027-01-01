@@ -425,30 +425,16 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::call::tests::{at, rooted::open_args};
     use crate::tick::{self, CoreCommit};
-
-    fn at(ms: u64) -> Times {
-        Times {
-            authority: Moment(ms),
-            recording: Moment(ms),
-        }
-    }
 
     #[test]
     fn sealed_egress_decision_hides_details_outside_capsule_and_tracks_policy_digest() {
         let times = at(1000);
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![],
-            bodies: vec![],
-            ports: Default::default(),
-            start: Start::OwnersKey,
-            first_person: "Anne".into(),
-            times,
-        })
-        .unwrap();
+        let mut gate = open_args(vec![], vec![])
+            .first_person("Anne")
+            .open()
+            .unwrap();
         let place = core_vault::log::log_place();
         let effect = Id::of(Purpose::new("test.egress.decision"), &[b"effect-1"]);
         let call = CallId(effect);

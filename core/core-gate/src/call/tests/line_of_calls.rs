@@ -60,23 +60,8 @@ pub(super) fn by_owner(
     args: &impl Serialize,
     t: Times,
 ) -> CallAnswer {
-    let place = gate
-        .tables
-        .verbs
-        .get(&verb)
-        .filter(|entry| entry.decl.place == PlaceFrom::Input)
-        .map(|_| home());
-    owner_input(
-        gate,
-        name,
-        verb,
-        ActInput {
-            args: encode(args),
-            place,
-            ..ActInput::default()
-        },
-        t,
-    )
+    let input = crate::walk::bench::placed_input(gate, &verb, encode(args), home());
+    owner_input(gate, name, verb, input, t)
 }
 
 pub(super) fn owner_input(
@@ -94,14 +79,8 @@ pub(super) fn owner_input(
 
 pub(super) fn put(gate: &mut Gate, text: &str, ms: u64) -> (RowKey, Receipt) {
     let record = PutRecordInput {
-        kind: core_memory::shapes::KIND_RECORD,
-        text: text.to_string(),
-        fields: BTreeMap::new(),
         source: Source::Observed,
-        level: 0,
-        written_from: Vec::new(),
-        origin: ms.to_be_bytes().to_vec(),
-        occurred: None,
+        ..super::record(text, &ms.to_be_bytes())
     };
     let (output, receipt) = done(by_owner(gate, text, PUT_RECORD, &record, at(ms)));
     let key = postcard::from_bytes(&output).expect("a write of a record gives its key");
@@ -127,7 +106,7 @@ pub(super) fn read(gate: &mut Gate, key: &RowKey, ms: u64) -> String {
     record.text
 }
 
-pub(super) fn verify_write(gate: &Gate, key: &RowKey, receipt: &Receipt) {
+fn verify_write(gate: &Gate, key: &RowKey, receipt: &Receipt) {
     let view = gate.store.snapshot();
     let stored = read_receipt(&view, &receipt.id).expect("write receipt");
     assert_eq!(
@@ -165,8 +144,15 @@ fn assert_every_receipt_is_signed(view: &dyn View, folded: &Folded) {
 fn a_line_of_forty_writes_is_signed_write_by_write_and_is_on_the_disk_at_its_end() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut gate = vault(dir.path());
-    let (key, alone) = put(&mut gate, "a write outside a line", 2_000);
-    assert_eq!(gate.seq(), gate.durable_seq(), "on the disk at its answer");
+    let read_vault = crate::core_body::part_b::vault::READ;
+    done(by_owner(&mut gate, "a read", read_vault, &(), at(2_000)));
+    let next = gate.seq() + 1;
+    let (key, alone) = put(&mut gate, "a write outside a line", 2_100);
+    assert_eq!(
+        (gate.seq(), gate.durable_seq()),
+        (next, next),
+        "one commit, on disk at its answer"
+    );
     verify_write(&gate, &key, &alone);
 
     let before = counted(&gate.store.snapshot());

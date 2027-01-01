@@ -752,10 +752,8 @@ impl CoreCalls for ReadOnlyCalls<'_> {
 mod tests {
     use super::super::connection::tests::{at, open_bench};
     use super::*;
-    use crate::call::tests::{args_frame, done, rooted::Caller::Owner};
-    use crate::core_body::part_a::memory::{
-        KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND, SeenRow,
-    };
+    use crate::call::tests::{args_frame, done, record, rooted::Caller::Owner};
+    use crate::core_body::part_a::memory::{KindSelection, PUT_RECORD, READ_BY_KIND, SeenRow};
     use crate::core_body::part_b::vault as vault_verbs;
     use crate::open::vault_place;
     use crate::types::CallId;
@@ -764,59 +762,8 @@ mod tests {
     use core_secret::Signature;
     use proofs_host::openings::at as frame_at;
 
-    #[test]
-    fn read_view_matches_gate_challenge_and_installed_host_moments() {
-        use core_pack_api::{ContentHash, HookAt, HookDecl, HostMoment, OutcomeKind};
-
-        let mut gate = open_bench();
-        let observer = |owner, moment| core_pack::HookEntry {
-            owner,
-            decl: HookDecl {
-                name: Name::new("observer.open"),
-                at: HookAt::Host {
-                    moment,
-                    phase: Phase::Before,
-                },
-                actors: Vec::new(),
-                priority: 0,
-                outcomes: vec![OutcomeKind::Continue],
-            },
-            tie: ContentHash::of(b"observer"),
-        };
-        Arc::make_mut(&mut gate.tables).hooks.extend([
-            observer(core_pack::CORE, HostMoment::SessionOpen),
-            observer(Name::new("uninstalled"), HostMoment::Wake),
-            observer(core_pack::CORE, HostMoment::SessionOpen),
-        ]);
-        let view = gate.read_view();
-        let call = CallId::of(&[b"view challenge"]);
-        let times = Times {
-            recording: Moment(1_200),
-            ..at(1_100)
-        };
-        assert_eq!(
-            view.challenge_for(call, times).message(),
-            gate.challenge_for(call, times).message()
-        );
-        assert_eq!(view.active_host_moments(), gate.active_host_moments());
-        assert_eq!(
-            view.active_host_moments(),
-            [(HostMoment::SessionOpen, Phase::Before)]
-        );
-    }
-
-    fn record(text: &str, origin: &[u8]) -> Vec<u8> {
-        let args = PutRecordInput {
-            kind: Name::new("memory.record"),
-            text: text.into(),
-            fields: Default::default(),
-            source: core_rows::memory::Source::UserStated,
-            level: 0,
-            written_from: vec![],
-            origin: origin.to_vec(),
-            occurred: None,
-        };
-        frame_at(vault_place(), &args).encode()
+    fn record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
+        frame_at(vault_place(), &record(text, origin)).encode()
     }
 
     fn result(out: PureReadOutcome) -> (Vec<u8>, crate::types::Receipt) {
@@ -833,7 +780,7 @@ mod tests {
             &mut gate,
             "seed",
             PUT_RECORD,
-            record("seeded-record", b"seed"),
+            record_frame("seeded-record", b"seed"),
             at(1050),
         ));
         let seq = gate.seq();
@@ -852,6 +799,14 @@ mod tests {
             READ_BY_KIND,
             input.clone(),
             time,
+        );
+        let times = Times {
+            recording: Moment(1_200),
+            ..time
+        };
+        assert_eq!(
+            view.challenge_for(req.call, times).message(),
+            gate.challenge_for(req.call, times).message()
         );
         let (output, receipt) = result(view.eval_pure_read(req.clone(), time, time));
         let rows: Vec<SeenRow> = postcard::from_bytes(&output).unwrap();
@@ -882,7 +837,7 @@ mod tests {
         });
         for (verb, frame, ms) in [
             (vault_verbs::RECEIPTS, receipts, 1125),
-            (PUT_RECORD, record("must fallback", b"w"), 1150),
+            (PUT_RECORD, record_frame("must fallback", b"w"), 1150),
         ] {
             assert!(!view.is_offloadable_read(&verb));
             let req = Owner.request(

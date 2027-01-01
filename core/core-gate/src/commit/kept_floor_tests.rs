@@ -1,12 +1,11 @@
 use super::*;
+use crate::walk::conversation::{Session, insert};
 use core_base::fingerprint::Purpose;
 use core_rows::conversation::{
-    ConversationBody, ConversationId, MessageBody, MessageId, SessionBody, SessionId,
-    TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN, TurnBody, TurnId, Within,
-    conversation_key, message_key, session_key, turn_key,
+    ConversationId, SessionId, TurnId, Within, conversation_key, turn_key,
 };
 use core_rows::scope::{Axis, Moment, level};
-use core_rows::store::{Change, Expected, Stamp};
+use core_rows::store::{Change, Stamp};
 use core_scope::reader::Sources;
 use core_store::{Store, WriteHandle};
 
@@ -30,93 +29,6 @@ fn apply(w: &mut WriteHandle, at: u64, batch: Batch) {
     };
     w.apply(Change::from_batch(batch, &stamp))
         .expect("the batch applies");
-}
-
-#[derive(Clone, Copy)]
-struct Session {
-    conv: ConversationId,
-    session: SessionId,
-    author: Id,
-    place: Place,
-    at: Moment,
-    level: u8,
-}
-
-impl Session {
-    fn conversation(self, within: Option<Within>) -> Draft {
-        let body = ConversationBody {
-            person: self.author,
-            at: self.at,
-            level: self.level,
-            within,
-            kept: vec![],
-        };
-        Draft::in_form(
-            conversation_key(self.conv),
-            TABLE_CONVERSATION,
-            self.place,
-            &body,
-        )
-        .unwrap()
-    }
-
-    fn session(self) -> Draft {
-        let body = SessionBody {
-            conversation: self.conv,
-            at: self.at,
-            anchor: None,
-            seated: None,
-            level: self.level,
-            kept: vec![],
-        };
-        Draft::in_form(
-            session_key(self.conv, self.session),
-            TABLE_SESSION,
-            self.place,
-            &body,
-        )
-        .unwrap()
-    }
-
-    fn turn(
-        self,
-        turn: TurnId,
-        text: &str,
-        follows: Option<TurnId>,
-        thread: Option<TurnId>,
-    ) -> Draft {
-        let body = TurnBody {
-            conversation: self.conv,
-            session: self.session,
-            author: self.author,
-            at: self.at,
-            follows,
-            thread,
-            text: text.into(),
-            level: self.level,
-            kept: vec![],
-        };
-        Draft::in_form(turn_key(self.conv, turn), TABLE_TURN, self.place, &body).unwrap()
-    }
-
-    fn message(self, turn: TurnId, text: &str) -> Draft {
-        let key = message_key(self.conv, turn, MessageId::of(&[b"m"]));
-        let body = MessageBody {
-            conversation: self.conv,
-            turn,
-            order: 0,
-            text: text.into(),
-            level: self.level,
-            kept: vec![],
-        };
-        Draft::in_form(key, TABLE_MESSAGE, self.place, &body).unwrap()
-    }
-}
-
-fn insert(drafts: impl IntoIterator<Item = Draft>) -> Batch {
-    drafts.into_iter().fold(Batch::new(), |batch, draft| {
-        batch.expect(draft.key.clone(), Expected::Absent).put(draft)
-    })
 }
 
 fn private(name: &str, place: Place) -> Session {

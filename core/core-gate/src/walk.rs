@@ -1,6 +1,7 @@
 //! Shared fixtures for calls through the Gate. The walk crate depends on this crate,
 //! so its tests cannot supply fixtures to unit tests here.
 
+pub(crate) mod conversation;
 pub(crate) mod pages;
 pub(crate) mod paired;
 pub(crate) mod verbs;
@@ -28,6 +29,19 @@ pub(crate) mod bench {
         Times {
             recording: Moment(ms),
             authority: Moment(ms),
+        }
+    }
+
+    pub(crate) fn placed_input(gate: &Gate, verb: &Name, args: Vec<u8>, place: Place) -> ActInput {
+        let from_input = gate
+            .tables
+            .verbs
+            .get(verb)
+            .is_some_and(|entry| entry.decl.place == PlaceFrom::Input);
+        ActInput {
+            place: from_input.then_some(place),
+            args,
+            ..ActInput::default()
         }
     }
 
@@ -255,17 +269,7 @@ pub(crate) mod bench {
             ms: u64,
         ) -> CallAnswer {
             let (t, call) = (at(ms), CallId::of(&[name.as_bytes()]));
-            let from_input = self
-                .gate
-                .tables
-                .verbs
-                .get(&verb)
-                .is_some_and(|e| e.decl.place == PlaceFrom::Input);
-            let input = ActInput {
-                place: from_input.then_some(place),
-                args,
-                ..ActInput::default()
-            };
+            let input = placed_input(&self.gate, &verb, args, place);
             signed_call(&mut self.gate, key, call, verb, place, input, t)
         }
     }

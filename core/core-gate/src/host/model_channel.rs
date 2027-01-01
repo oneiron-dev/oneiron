@@ -391,17 +391,18 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    #[test]
-    fn registry_and_witness_are_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Registry>();
-        assert_send_sync::<ModelChannel>();
-        assert_send_sync::<Link>();
-        assert_send_sync::<ModelPath>();
-        assert_send_sync::<Session>();
-        assert_send_sync::<Transport>();
-        assert_send_sync::<ChannelKind>();
-    }
+    const _: fn() = || {
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<(
+            Registry,
+            ModelChannel,
+            Link,
+            ModelPath,
+            Session,
+            Transport,
+            ChannelKind,
+        )>();
+    };
 
     #[test]
     fn external_channel_validates_exact_target_generation_and_vault_with_no_home_fallback() {

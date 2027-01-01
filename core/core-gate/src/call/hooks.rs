@@ -1452,7 +1452,7 @@ mod tests {
     use super::*;
     use crate::call::measurement::read_measurement;
     use crate::call::tests::{
-        MEMO, NOTES_WRITE, ann, at, bench_on, done, encode, give, id, req, text_frame, world,
+        MEMO, NOTES_WRITE, ann, at, bench_on, done, give, id, record, req, text_frame, world,
     };
     use crate::call::{admit, judge_flight};
     use crate::core_body::part_a::memory::PutRecordInput;
@@ -1473,7 +1473,7 @@ mod tests {
         ConversationBody, ConversationId, PORT_CONVERSATION_KEEPER, TABLE_CONVERSATION,
         conversation_key,
     };
-    use core_rows::memory::{Source as MemorySource, TABLE_RECORD};
+    use core_rows::memory::TABLE_RECORD;
     use core_rows::scope::{Moment, level};
     use core_rows::store::{Draft, Expected, KindDecl, ReaderRule, Shape};
     use core_scope::reader::Source as ReaderSource;
@@ -1743,20 +1743,10 @@ mod tests {
         crate::tick::land(&mut gate, setup_commit, at(25)).expect("setup batch applies");
         let put_restricted = PutRecordInput {
             kind: MEMO,
-            text: "restricted secret".into(),
-            fields: BTreeMap::new(),
-            source: MemorySource::UserStated,
             level: level::RESTRICTED,
-            written_from: Vec::new(),
-            origin: b"restricted".to_vec(),
-            occurred: None,
+            ..record("restricted secret", b"restricted")
         };
-        let put_frame = ActInput {
-            place: Some(world()),
-            args: encode(&put_restricted),
-            ..ActInput::default()
-        }
-        .encode();
+        let put_frame = proofs_host::openings::at(world(), &put_restricted).encode();
         done(gate.call(
             req(
                 "put-restricted-record",
@@ -1823,7 +1813,18 @@ mod tests {
             verbs(decl.pin(), |_| panic!("observer has no verbs"))
                 .with_hook(|_, _, _, _| Ok(vec![HookOutcome::Continue])),
         );
-        let gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        Arc::make_mut(&mut gate.tables)
+            .hooks
+            .push(core_pack::HookEntry {
+                owner: Name::new("uninstalled"),
+                decl: host(Name::new("observer.gone"), Wake, Before, 0, &[]),
+                tie: core_pack_api::ContentHash::of(b"observer"),
+            });
+        assert_eq!(
+            gate.read_view().active_host_moments(),
+            gate.active_host_moments()
+        );
         assert_eq!(
             gate.active_host_moments(),
             [

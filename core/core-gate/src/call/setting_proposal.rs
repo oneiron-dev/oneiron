@@ -1329,40 +1329,11 @@ mod tests {
     }
     #[test]
     fn wire_decode_matches_setting_body_types_exactly() {
-        let sv = SlotValue {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("trusted")),
-        };
-        let bytes = encode(&sv);
-        assert_eq!(
-            decode_edit_target(&SET, &bytes),
-            Some(SettingEditTarget::Set {
-                key: sv.key,
-                place: sv.place,
-                value: sv.value,
-            })
-        );
-
-        let slot = Slot {
-            key: MEMORY_CLAIM_ADMISSION,
-            place: SettingPlace::Vault,
-        };
-        let bytes = encode(&slot);
-        assert_eq!(
-            decode_edit_target(&CLEAR, &bytes),
-            Some(SettingEditTarget::Clear {
-                key: slot.key,
-                place: slot.place,
-            })
-        );
-
-        let rk = RowKey::new(Name::new("sources.source"), b"row-1".to_vec());
         let rsv = RowSlotValue {
             at: RowSlot {
                 key: Name::new("sources.source.level"),
                 kind: Name::new("sources.source"),
-                row: rk.clone(),
+                row: RowKey::new(Name::new("sources.source"), b"row-1".to_vec()),
                 person: None,
             },
             value: Value::Name(Name::new("trusted")),

@@ -385,8 +385,8 @@ pub(super) mod tests {
         Gate::open(open_args(vec![], vec![])).expect("rooted vault")
     }
 
-    fn bind(gate: &Gate, ms: u64) -> BoundKey {
-        let call = CallId::of(&[b"handshake"]);
+    pub(in crate::call) fn bind(gate: &Gate, ms: u64) -> BoundKey {
+        let call = CallId::of(&[b"handshake", &ms.to_le_bytes()]);
         let proof = gate.present_signing_key(call, at(ms)).expect("owner proof");
         gate.bind_key(call, &proof, at(ms))
             .expect("fresh handshake")
@@ -445,6 +445,10 @@ pub(super) mod tests {
         }
 
         let mut other = open_bench();
+        let fresh = bind(&gate, 1_124);
+        assert_ne!(bound, fresh);
+        assert_eq!(bound.eval_identity(), fresh.eval_identity());
+        assert_ne!(bound.eval_identity(), bind(&other, 1_100).eval_identity());
         check_refused(&mut other, &bound, "different vault", 1_125, BAD_PROOF);
         let owner = other.first_person().expect("other owner");
         Arc::make_mut(&mut other.folded).people.bind_key(owner, key);
@@ -515,25 +519,16 @@ pub(super) mod tests {
         use crate::core_body::part_b::secret as secret_verbs;
         use crate::tick::{CoreCommit, land};
         use core_rows::store::{Batch, RowKey};
-        use core_secret::broker::{Binding, Destination, Placement};
         let mut gate = open_bench();
         let owner_key = gate
             .keystore
             .public(&gate.signing_key.expect("owner key"))
             .expect("owner pub");
-        let put_args = secret_verbs::PutArgs {
-            bindings: vec![Binding {
-                account: Id::of(crate::judge::PURPOSE_EFFECT, &[b"acct"]),
-                destination: Destination {
-                    host: "api.example.com".into(),
-                    subdomains: false,
-                },
-                purpose: Name::new("test.purpose"),
-            }],
-            placement: Placement::BearerHeader,
-            paid: false,
-            value: b"connection-bound-secret-value-0123456789".to_vec(),
-        };
+        let put_args = crate::call::tests::secret_args(
+            Id::of(crate::judge::PURPOSE_EFFECT, &[b"acct"]),
+            Name::new("test.purpose"),
+            b"connection-bound-secret-value-0123456789",
+        );
         let write_call = CallId::of(&[b"bound write"]);
         let req = Owner.request(
             &gate,

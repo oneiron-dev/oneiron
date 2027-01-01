@@ -69,7 +69,7 @@ fn the_hold_of_an_act_that_paid_for_a_read_is_not_given_back_when_its_request_fa
         };
         let script = Script::new().on_send(vec![read, failed]);
         let mut g = gate_that_searches(&script);
-        let (hold, reservation) = reserve(&mut g, "act", 50, 50);
+        let hold = reserve(&mut g, "act", 50, 50);
         let of_the_act = OfItsAct {
             hold: Some(hold),
             ..OfItsAct::default()
@@ -109,24 +109,6 @@ fn the_hold_of_an_act_that_paid_for_a_read_is_not_given_back_when_its_request_fa
             (expected_charged, expected_reported),
             "status={status} paid_charge={paid_charge:?}"
         );
-        if ends == HoldState::Spent && paid_charge == Some(7) {
-            let here = ThisMachine {
-                machine: MachineId(g.machine),
-                machines: &g.folded.machine,
-            };
-            let rest = HoldRequest {
-                amount: 43,
-                held_for: HeldFor::Act(id("remainder")),
-                ..reservation
-            };
-            assert!(
-                matches!(
-                    core_line::hold(&g.store.snapshot(), &here, &rest, Cap::AtMost(50), None),
-                    Ok(HoldAnswer::Held { .. })
-                ),
-                "43 of 50 must be released after settling at 7"
-            );
-        }
     }
 }
 

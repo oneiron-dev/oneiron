@@ -5,6 +5,8 @@
 use super::rows::{KIND_SEND_WORK, read_intent};
 use super::step::SEND_LEASE_MS;
 use super::*;
+use crate::call::tests::args_frame as input_of;
+pub(super) use crate::call::tests::at as times;
 use crate::commit;
 use crate::folded::Folded;
 use crate::types::{CommitPlan, Ports, ReceiptEnd};
@@ -50,10 +52,6 @@ pub(super) fn person(text: &str) -> Holder {
 fn owner() -> PersonId {
     PersonId(id("owner"))
 }
-pub(super) fn times(at: u64) -> Times {
-    Times { recording: Moment(at), authority: Moment(at) }
-}
-
 #[derive(Default)]
 pub(crate) struct Script {
     sends: Mutex<Vec<(Id, Vec<u8>)>>,
@@ -340,10 +338,10 @@ pub(super) fn commit_rows(g: &mut Gate, batch: Batch, at: u64) -> Receipt {
 
 /// A line this machine issues and the act's one hold on it (LN-6), each in a commit of its own.
 fn hold_for(g: &mut Gate, call: &str) -> HoldId {
-    reserve(g, call, 500, 10_000).0
+    reserve(g, call, 500, 10_000)
 }
 
-fn reserve(g: &mut Gate, call: &str, amount: u64, cap: u64) -> (HoldId, HoldRequest) {
+fn reserve(g: &mut Gate, call: &str, amount: u64, cap: u64) -> HoldId {
     let unit = Unit::new(UnitClass::Cash, Name::new("usd"));
     let spec = LineSpec { payer: id("payer"), unit: unit.clone(), place: place(), issuer: None };
     let here = ThisMachine { machine: MachineId(g.machine), machines: &g.folded.machine };
@@ -355,7 +353,7 @@ fn reserve(g: &mut Gate, call: &str, amount: u64, cap: u64) -> (HoldId, HoldRequ
         panic!("this machine is the issuer, so the hold is written here")
     };
     commit_rows(g, batch, 11);
-    (hold.hold, ask)
+    hold.hold
 }
 
 fn hold_state(g: &Gate, hold: &HoldId) -> HoldState {
@@ -1308,86 +1306,33 @@ fn open_disk_home(dir: &tempfile::TempDir, script: Option<&Arc<Script>>, at: u64
     if let Some(s) = script {
         ports.outside.insert(SMTP, s.clone());
     }
-    crate::open::OpenArgs::new(
-        crate::open::StoreAt::Folder(dir.path().join("data")),
-        Keystore::open(&dir.path().join("keys")).expect("keystore opens"),
-        times(at),
-    )
-    .compiled(vec![mail_decl(true)])
-    .ports(ports)
-    .start(crate::open::Start::OwnersKey)
-    .first_person("Owner")
-    .open()
-    .expect("sole home opens")
+    crate::walk::paired::disk(dir.path(), crate::open::Start::OwnersKey, at)
+        .compiled(vec![mail_decl(true)])
+        .ports(ports)
+        .open()
+        .expect("sole home opens")
 }
 
 fn pair_mail_home(home: &mut Gate) -> MachineId {
-    use crate::call::tests::{
-        done,
-        rooted::{Caller, open_args},
-    };
-    use crate::core_body::part_b::machine;
-    use crate::open::Start;
-    let mut args = open_args(vec![], vec![]);
+    let mut args = crate::call::tests::rooted::open_args(vec![], vec![]);
     args.times = times(2);
-    let mut peer = args.start(Start::Joining).open().unwrap();
-    let link = machine::ShowLinkArgs {
-        reach: core_grant::Reach::Vault,
-        answer: None,
-        temporary: None,
-    };
-    let offer = done(Caller::Owner.call(
-        home,
-        "mail-link",
-        machine::SHOW_LINK,
-        input_of(&link),
-        times(3),
-    ))
-    .0;
-    let answer = peer
-        .answer_pairing(&postcard::from_bytes(&offer).unwrap(), times(4))
-        .unwrap();
-    done(Caller::Owner.call(
-        home,
-        "mail-redeem",
-        machine::REDEEM,
-        input_of(&answer),
-        times(5),
-    ));
+    let mut peer = args.start(crate::open::Start::Joining).open().unwrap();
+    crate::walk::paired::pair(home, &mut peer, None, 3);
     crate::receive::exchange(home, &mut peer, times(6));
     MachineId(peer.machine)
 }
 
 fn reconnect_mail_home(g: &mut Gate, peer: MachineId) {
-    use core_replica::{BehindMove, BehindState};
+    use crate::walk::paired::{compare, proof};
+    use core_replica::behind::{StoredBehind, peer_copy};
 
     assert_eq!(g.reconnect_state().phase, crate::ReconnectPhase::Fenced);
-    let exchange = crate::ReconnectExchange {
-        peer,
-        home_term: 1,
-        cut: id("mail cut"),
-        exchange_id: id("mail exchange"),
-        authenticated_at: Moment(31),
-        expires_at: Some(Moment(131)),
-    };
-    let fill = core_replica::behind::move_copy(
-        &g.store.snapshot(),
-        peer,
-        BehindMove::Fill,
-        BehindState::Behind,
-        None,
-    )
-    .unwrap();
-    commit_rows(g, fill, 31);
-    let compared = core_replica::exchanged(
-        &g.store.snapshot(),
-        peer,
-        exchange.cut,
-        exchange.cut,
-        exchange.authenticated_at,
-    )
-    .unwrap();
-    commit_rows(g, compared, 31);
+    assert_eq!(
+        peer_copy(&g.store.snapshot(), peer).state,
+        StoredBehind::NotFilled
+    );
+    let exchange = proof(peer, 31);
+    compare(g, exchange);
     let report = g
         .reconnect_and_replay(exchange, vec![], times(31), None, false)
         .unwrap();
@@ -1684,10 +1629,6 @@ fn balances(g: &Gate, hold: HoldId, script: &Script, expected: (u64, u64, usize)
     let line = core_line::read_hold(&view, &hold).unwrap().line;
     let count = core_line::read_line_count(&view, &line).unwrap();
     assert_eq!((count.held, count.spent, script.sends()), expected);
-}
-
-fn input_of(args: &impl serde::Serialize) -> Vec<u8> {
-    proofs_host::openings::plain(args).encode()
 }
 
 // Exercise the registered Setting and Check-in bodies with the lab's Grant fold.

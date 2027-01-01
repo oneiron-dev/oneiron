@@ -9,7 +9,6 @@ use crate::core_body::part_b::secret as secret_verbs;
 use crate::open::{plan_of, vault_place};
 use crate::types::{CallAnswer, CallId};
 use core_rows::scope::Moment;
-use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::custody::TABLE_CUSTODY;
 use core_vault::{
     end::{self, EndAct, KIND_END, TABLE_END, VaultEnd},
@@ -48,20 +47,11 @@ fn put(gate: &mut Gate, ms: u64) -> CallAnswer {
 }
 
 fn put_args() -> secret_verbs::PutArgs {
-    let binding = Binding {
-        account: Id::of(crate::judge::PURPOSE_EFFECT, &[b"account"]),
-        destination: Destination {
-            host: "api.example.com".into(),
-            subdomains: false,
-        },
-        purpose: Name::new("test.purpose"),
-    };
-    secret_verbs::PutArgs {
-        bindings: vec![binding],
-        placement: Placement::BearerHeader,
-        paid: false,
-        value: VALUE.to_vec(),
-    }
+    super::tests::secret_args(
+        Id::of(crate::judge::PURPOSE_EFFECT, &[b"account"]),
+        Name::new("test.purpose"),
+        VALUE,
+    )
 }
 
 #[test]

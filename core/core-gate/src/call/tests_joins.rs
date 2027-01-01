@@ -15,7 +15,6 @@ use core_pack_api::{
 };
 use core_people::Presented;
 use core_rows::scope::Moment;
-use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::custody::{LendBasis, LendTarget, RevealBasis};
 use proofs_harness::recording::{Taken, holds};
 use serde::Serialize;
@@ -232,27 +231,11 @@ fn custody(gate: &Gate, secret: core_secret::SecretId) -> core_secret::CustodyRe
 
 fn put_value(b: &mut Vault, t: Times) -> core_secret::SecretId {
     let account = Id::of(crate::judge::PURPOSE_EFFECT, &[b"account"]);
-    let a = secret_args(account, FAKE_KEY);
+    let a = super::tests::secret_args(account, secret_verbs::USE, FAKE_KEY);
     let (output, receipt) = done(b.signed_at("put", secret_verbs::PUT, &a, t));
     assert_eq!(receipt.end, ReceiptEnd::Applied);
     let put: secret_verbs::PutDone = postcard::from_bytes(&output).expect("the put's answer");
     put.secret
-}
-
-pub(super) fn secret_args(account: Id, value: &[u8]) -> secret_verbs::PutArgs {
-    secret_verbs::PutArgs {
-        bindings: vec![Binding {
-            account,
-            destination: Destination {
-                host: "api.example.com".into(),
-                subdomains: false,
-            },
-            purpose: secret_verbs::USE,
-        }],
-        placement: Placement::BearerHeader,
-        paid: false,
-        value: value.to_vec(),
-    }
 }
 
 pub(super) fn no_row_holds(gate: &Gate, value: &[u8]) {

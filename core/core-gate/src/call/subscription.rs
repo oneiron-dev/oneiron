@@ -588,15 +588,13 @@ impl Gate {
 mod tests {
     use super::*;
     use crate::call::{
-        connection::tests::open_bench as open_gate,
+        connection::tests::{bind, open_bench as open_gate},
         tests::{
-            at, done,
+            at, done, record,
             rooted::{Caller, Vault, open_args},
         },
     };
-    use crate::core_body::part_a::memory::{
-        KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND,
-    };
+    use crate::core_body::part_a::memory::{KindSelection, PUT_RECORD, READ_BY_KIND};
     use crate::core_body::part_b::vault as vault_verbs;
     use crate::open::{OpenArgs, StoreAt, vault_place};
     use crate::walk::verbs::verbs;
@@ -637,19 +635,6 @@ mod tests {
         .encode()
     }
 
-    fn record(text: &str, origin: &[u8]) -> PutRecordInput {
-        PutRecordInput {
-            kind: Name::new("memory.record"),
-            text: text.into(),
-            fields: Default::default(),
-            source: core_rows::memory::Source::UserStated,
-            level: 0,
-            written_from: vec![],
-            origin: origin.to_vec(),
-            occurred: None,
-        }
-    }
-
     fn feed_item(table: &'static str, key: &[u8], place: Place, seq: u64) -> FeedItem {
         let name = Name::new(table);
         FeedItem {
@@ -664,31 +649,11 @@ mod tests {
         }
     }
 
-    fn bind_owner(gate: &Gate, tag: &[u8], ms: u64) -> BoundKey {
-        let call = CallId::of(&[b"sub-bind", tag]);
-        let presented = gate
-            .present_signing_key(call, at(ms))
-            .expect("owner signing key");
-        gate.bind_key(call, &presented, at(ms))
-            .expect("owner key binds")
-    }
-
-    #[test]
-    fn subscription_identity_spans_fresh_handshakes_but_not_other_vaults() {
-        let gate = open_gate();
-        let first = bind_owner(&gate, b"first", 1_100);
-        let second = bind_owner(&gate, b"second", 1_200);
-        let other = bind_owner(&open_gate(), b"first", 1_100);
-        assert_ne!(first, second);
-        assert_eq!(first.eval_identity(), second.eval_identity());
-        assert_ne!(first.eval_identity(), other.eval_identity());
-    }
-
     #[test]
     fn oauth_list_tracks_even_the_first_issuer_commit_and_never_writes() {
         use crate::core_body::part_b::oauth::{APPROVE, LIST};
         let mut gate = open_gate();
-        let owner = bind_owner(&gate, b"oauth", 1_100);
+        let owner = bind(&gate, 1_100);
         let empty = ActInput::default().encode();
         let read = evaluate(&mut gate, &owner, &LIST, empty.clone(), 1_200);
         let SubscriptionEval::Done { deps, .. } = read else {
@@ -707,7 +672,7 @@ mod tests {
     fn subscription_eval_writes_nothing_captures_receipt_deps_and_refuses_writes() {
         use crate::kinds::TABLE_RECEIPT;
         let mut gate = open_gate();
-        let owner = bind_owner(&gate, b"owner", 1_100);
+        let owner = bind(&gate, 1_100);
         let rows = |gate: &Gate| gate.store_snapshot().scan(&TABLE_RECEIPT, b"").len();
         let before = rows(&gate);
         let eval = evaluate(&mut gate, &owner, &vault_verbs::RECEIPTS, receipts(), 1_200);
@@ -785,7 +750,7 @@ mod tests {
     #[test]
     fn subscription_rejects_core_only_and_port_filler_reads_before_execution() {
         let (mut gate, calls) = open_gate_with_subsec_pack();
-        let owner = bind_owner(&gate, b"owner-fill", 1_100);
+        let owner = bind(&gate, 1_100);
         let check = |gate: &mut Gate, verb: &Name, fills: bool, ms: u64| {
             let row = gate.verbs.get(verb).expect("registered read");
             let decl = &row.entry.decl;
@@ -897,7 +862,7 @@ mod tests {
         gate.writer.handle.hold_pages_under(Some(0));
         gate.writer.handle.compact().expect("initial compact");
 
-        let owner = bind_owner(&gate, b"owner-fault", 1_100);
+        let owner = bind(&gate, 1_100);
         let home = Place::whole_world(Id::of(Purpose::new("test.sub.fault"), &[b"home"]));
         let t = at(1_150);
         let input = frame_at(home, &record("backed by flushed page", b"sub-fault-record")).encode();
@@ -906,22 +871,7 @@ mod tests {
         req.place = home;
         done(gate.call(req, t));
 
-        let page_files = |dir: &std::path::Path| -> BTreeSet<String> {
-            std::fs::read_dir(dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .filter(|name| name.starts_with("oneiron.pages."))
-                .collect()
-        };
-        let before_files = page_files(&vault_dir);
-        gate.writer.handle.compact().expect("delta compact");
-        let after_files = page_files(&vault_dir);
-        let added_files: Vec<String> = after_files.difference(&before_files).cloned().collect();
-        assert!(
-            !added_files.is_empty(),
-            "compacting PUT_RECORD must write at least one new page file"
-        );
-
+        let added_files = crate::walk::pages::compact_new_files(&vault_dir, &mut gate);
         let selection = KindSelection {
             kind: Name::new("memory.record"),
             limit: 0,
@@ -938,22 +888,8 @@ mod tests {
             );
         }
 
-        // Corrupt every page payload byte in the flushed delta page file(s) while leaving front,
-        // head, and index intact so the open file stays valid and reads fault with `store.damaged`.
-        for file in &added_files {
-            let path = vault_dir.join(file);
-            let mut bytes = std::fs::read(&path).unwrap();
-            let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-            let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
-            let start = 44 + head_len;
-            assert!(
-                index_at > start,
-                "page file must hold at least one page byte"
-            );
-            for b in &mut bytes[start..index_at] {
-                *b ^= 0x55;
-            }
-            std::fs::write(&path, &bytes).unwrap();
+        for file in added_files {
+            crate::walk::pages::corrupt_all_pages(&file);
         }
 
         for (verb, input, _, ms) in cases {

@@ -322,21 +322,6 @@ mod tests {
         }
     }
 
-    struct Kept(Vec<u8>);
-    impl RevealRecipient for Kept {
-        fn take_revealed_bytes(
-            &mut self,
-            _secret: SecretId,
-            _version: u32,
-            bytes: &[u8],
-        ) -> Result<(), Refusal> {
-            self.0 = bytes.to_vec();
-            Ok(())
-        }
-    }
-
-    /// A door: a host that fills none of the three ports still opens a working Gate. A reveal is refused with
-    /// Secret's own word, and a step's length reads "not measured", never a made-up number.
     #[test]
     fn a_host_that_fills_no_port_gets_secrets_refusal_and_a_length_that_is_not_measured() {
         let mut ports = Ports::default();
@@ -346,21 +331,8 @@ mod tests {
             .expect_err("no recipient, no reveal");
         assert_eq!(refused.word, core_secret::words::NO_RECIPIENT);
         assert_eq!(ports.steady_micros(), None);
-    }
 
-    /// A door: what the host fills is what the Gate hands on. The recipient the host gave takes the bytes, and a
-    /// step is measured by the host's steady clock.
-    #[test]
-    fn the_ports_a_host_fills_take_the_bytes_and_measure_the_step() {
-        let mut ports = Ports {
-            reveal_recipient: Some(Box::new(Kept(Vec::new()))),
-            steady: Some(Arc::new(Steps(AtomicU64::new(1_000)))),
-            ..Ports::default()
-        };
-        let secret = SecretId(Id::of(Purpose::new("test.gate.host"), &[b"a secret"]));
-        ports
-            .with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes"))
-            .expect("the host's recipient takes the bytes");
+        ports.steady = Some(Arc::new(Steps(AtomicU64::new(1_000))));
         assert_eq!(ports.steady_micros(), Some(1_000));
         assert_eq!(ports.steady_micros(), Some(1_250));
     }

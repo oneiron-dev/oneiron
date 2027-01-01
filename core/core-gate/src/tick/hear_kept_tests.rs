@@ -9,6 +9,7 @@ use crate::core_body::part_a::scope::{
 use crate::open::vault_place;
 use crate::types::ReceiptEnd;
 use crate::walk::bench::{Bench, at, done, done_as, open_with};
+use crate::walk::conversation::{Session, insert};
 use crate::walk::verbs::{Call, verbs};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -19,13 +20,10 @@ use core_pack_api::{
     InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery, Undo, VerbDecl, Version,
 };
 use core_people::{PersonId, PersonKind};
-use core_rows::conversation::{
-    ConversationBody, ConversationId, SessionBody, SessionId, TABLE_CONVERSATION, TABLE_SESSION,
-    TABLE_TURN, TurnBody, TurnId, Within, conversation_key, session_key, turn_key,
-};
+use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId, Within};
 use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_rows::scope::{Axis, Moment, Place, ScopeValue, Window, level};
-use core_rows::store::{Batch, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
 use proofs_host::openings::at as frame_at;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -391,51 +389,33 @@ impl Room {
     ) -> RowKey {
         let gate = &mut b.gate;
         let tag = format!("turn {ms}");
-        let room = self.id;
-        let conv_place = self.place;
-        let conv_id = ConversationId::of(&[b"conv", &room.to_stored()]);
-        let conv_key = conversation_key(conv_id);
-        let sess_id = SessionId::of(&[b"sess", tag.as_bytes()]);
-        let sess_key = session_key(conv_id, sess_id);
-        let turn_id = TurnId::of(&[b"turn", tag.as_bytes()]);
-        let t_key = turn_key(conv_id, turn_id);
-        let mut batch = Batch::new();
-        if gate.store.snapshot().get(&conv_key).is_none() {
-            let conv = ConversationBody {
-                person: stamp_who,
-                at: Moment(ms),
-                level: level::PUBLIC,
-                within: Some(Within::Room(room)),
-                kept: Vec::new(),
-            };
-            batch = batch
-                .expect(conv_key.clone(), Expected::Absent)
-                .put(Draft::in_form(conv_key, TABLE_CONVERSATION, conv_place, &conv).unwrap());
-        }
-        let sess = SessionBody {
-            conversation: conv_id,
-            at: Moment(ms),
-            anchor: None,
-            seated: None,
-            level: band,
-            kept: Vec::new(),
-        };
-        let turn = TurnBody {
-            conversation: conv_id,
-            session: sess_id,
+        let session = Session {
+            conv: ConversationId::of(&[b"conv", &self.id.to_stored()]),
+            session: SessionId::of(&[b"sess", tag.as_bytes()]),
             author: body_author,
+            place: turn_place,
             at: Moment(ms),
-            follows: None,
-            thread: None,
-            text: format!("body of {tag}"),
             level: band,
-            kept: Vec::new(),
         };
-        batch = batch
-            .expect(sess_key.clone(), Expected::Absent)
-            .put(Draft::in_form(sess_key, TABLE_SESSION, turn_place, &sess).unwrap())
-            .expect(t_key.clone(), Expected::Absent)
-            .put(Draft::in_form(t_key.clone(), TABLE_TURN, turn_place, &turn).unwrap());
+        let conversation = Session {
+            author: stamp_who,
+            place: self.place,
+            level: level::PUBLIC,
+            ..session
+        }
+        .conversation(Some(Within::Room(self.id)));
+        let turn = session.turn(
+            TurnId::of(&[b"turn", tag.as_bytes()]),
+            &format!("body of {tag}"),
+            None,
+            None,
+        );
+        let t_key = turn.key.clone();
+        let batch = if gate.store.snapshot().get(&conversation.key).is_none() {
+            insert([conversation, session.session(), turn])
+        } else {
+            insert([session.session(), turn])
+        };
         let mut c = CoreCommit::new(gate, Name::new("test.turn"), tag.as_bytes()).batch(batch);
         c.actor = Holder::person(stamp_who);
         c.place = turn_place;

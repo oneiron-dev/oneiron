@@ -552,11 +552,11 @@ mod tests {
     };
     use core_people::PersonKind;
     use core_rows::conversation::{PORT_CONVERSATION_KEEPER, TABLE_TURN};
-    use core_rows::memory::{Source, TABLE_RECORD};
+    use core_rows::memory::TABLE_RECORD;
     use core_rows::scope::{Place, level};
     use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Shape};
     use proofs_host::openings::{at as frame_at, plain};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     const ALPHA: Name = Name::new("alpha");
@@ -869,13 +869,8 @@ mod tests {
 
         let rec_input = PutRecordInput {
             kind: ALPHA_REC,
-            text: "held secret note".into(),
-            fields: BTreeMap::new(),
-            source: Source::UserStated,
             level: level::SENSITIVE,
-            written_from: Vec::new(),
-            origin: b"origin-1".to_vec(),
-            occurred: None,
+            ..crate::call::tests::record("held secret note", b"origin-1")
         };
         let rec_frame = frame_at(work, &rec_input);
         let (record, receipt) = bob.write("mem-1", PUT_RECORD, rec_frame, TABLE_RECORD);
