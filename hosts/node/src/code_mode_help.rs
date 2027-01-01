@@ -500,24 +500,19 @@ pub fn fields_named(args: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_pack_api::{
-        BodyForm, ContentHash, Declaration, FieldDecl, FormDecl, FormShape, VerbDecl, Version,
-    };
+    use crate::guest_tests::sandbox;
+    use core_pack_api::{Declaration, FieldDecl, FormDecl, FormShape, VerbDecl};
+    use std::collections::BTreeSet;
 
-    /// The verbs of `packs` as the Gate lists them to a seat that holds each of them but `kept`.
-    fn listed(packs: &[Declaration], kept: &[&str]) -> Vec<Value> {
-        let verbs = packs.iter().flat_map(|pack| &pack.verbs);
-        verbs
+    fn listing(packs: &[Declaration], denied: &[&str]) -> Vec<Value> {
+        packs
+            .iter()
+            .flat_map(|pack| &pack.verbs)
             .map(|verb| {
-                let granted = !kept.contains(&verb.name.as_str());
-                json!({"name": verb.name, "input": verb.input, "output": verb.output, "granted": granted})
+                json!({"name": verb.name, "input": verb.input, "output": verb.output,
+                   "granted": !denied.contains(&verb.name.as_str())})
             })
             .collect()
-    }
-
-    fn core_and_notes() -> [Declaration; 2] {
-        let core = core_gate::tables::core_decl().unwrap();
-        [core, pack_notes::declaration()]
     }
 
     fn help<'a>(list: &'a [Value], forms: &'a Forms) -> Help<'a, fn() -> Option<Value>> {
@@ -528,74 +523,96 @@ mod tests {
         }
     }
 
+    fn catalogue() -> BTreeSet<String> {
+        verb_lines::BRANCHES
+            .iter()
+            .flat_map(|(branch, _, verbs)| {
+                verbs
+                    .iter()
+                    .map(move |(leaf, _)| format!("{branch}.{leaf}"))
+            })
+            .collect()
+    }
+
     #[test]
-    fn cm2_help_tier0_stays_under_4000_bytes_and_initialize_under_8000() {
+    fn the_guide_shares_the_initialize_budget_even_on_large_catalogues() {
         let forms = Forms::walked(&[]);
-        let guided = |names: Vec<String>| {
-            let verb = |name: &String| json!({"name": name, "granted": true});
-            let list: Vec<Value> = names.iter().map(verb).collect();
-            help(&list, &forms).guided()
+        let overview = |names: BTreeSet<String>| {
+            let list: Vec<_> = names
+                .into_iter()
+                .map(|name| json!({"name":name,"granted":true}))
+                .collect();
+            let text = help(&list, &forms).guided();
+            assert!(text.len() <= 4_000, "{} bytes: {text}", text.len());
+            text
         };
-        let known = verb_lines::BRANCHES.iter().flat_map(|(branch, _, verbs)| {
-            let name = move |(leaf, _): &(&str, &str)| format!("{branch}.{leaf}");
-            verbs.iter().map(name)
-        });
-        let known: Vec<String> = known.collect();
-        assert!(known.len() > 600, "a full catalogue: {}", known.len());
-
-        // `initialize` says the same after words of the server's own, which hosts/mcp holds to the other half of its
-        // 8,000 bytes.
-        let told = guided(known);
-        assert!(told.len() <= 4_000, "{} bytes: {told}", told.len());
-        let (_, lines) = told.split_once(" Granted verbs:\n").unwrap();
-        let lines: Vec<&str> = lines.lines().collect();
-        assert_eq!(lines.len(), verb_lines::BRANCHES.len(), "{told}");
-        assert!(lines.is_sorted(), "{told}");
-        for (branch, says, verbs) in verb_lines::BRANCHES {
-            let start = format!("{branch} ({}): ", verbs.len());
-            let words = lines.iter().find_map(|line| line.strip_prefix(&*start));
-            let words = words.unwrap_or_else(|| panic!("no {start:?}: {told}"));
-            let words = words.trim_end_matches('…');
-            assert!(!words.is_empty() && says.starts_with(words), "{words}");
+        let known = catalogue();
+        assert!(known.len() > 600);
+        let text = overview(known);
+        let (_, lines) = text.split_once(" Granted verbs:\n").unwrap();
+        assert!(lines.lines().is_sorted());
+        assert_eq!(lines.lines().count(), verb_lines::BRANCHES.len());
+        for (branch, description, verbs) in verb_lines::BRANCHES {
+            let prefix = format!("{branch} ({}): ", verbs.len());
+            let shown = lines
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap();
+            let shown = shown.trim_end_matches('…');
+            assert!(
+                !shown.is_empty() && description.starts_with(shown),
+                "{branch}: {shown}"
+            );
         }
-
         let few = [
             "notes.find",
             "talk.turn.post",
             "notes.list",
             "later.box.read_new",
         ];
-        let few = guided(few.map(str::to_owned).to_vec());
-        let lines = "Granted verbs:\nlater (1): box.read_new\n\
-                     notes (2): Markdown notes with history and citations\n\
-                     talk (1): Rooms, threads, and turns";
-        assert!(few.ends_with(lines), "{few}");
+        assert!(overview(few.map(str::to_owned).into()).ends_with(
+            "Granted verbs:\nlater (1): box.read_new\n\
+             notes (2): Markdown notes with history and citations\n\
+             talk (1): Rooms, threads, and turns"
+        ));
         for packs in [100, 1_000] {
-            let many = guided((0..packs).map(|at| format!("pack{at}.read")).collect());
-            assert!(many.len() <= 4_000, "{} bytes: {many}", many.len());
+            overview((0..packs).map(|n| format!("pack{n}.read")).collect());
         }
     }
 
-    /// The name of every field in `schema`, however deep.
-    fn every_field(schema: &Value, names: &mut Vec<String>) {
+    fn assert_fields(schema: &Value, text: &str) {
         if let Some(fields) = schema["properties"].as_object() {
-            names.extend(fields.keys().cloned());
+            for field in fields.keys() {
+                let typed = [": ", "?: ", ":\n", "?:\n"]
+                    .iter()
+                    .any(|mark| text.contains(&format!("{field}{mark}")));
+                assert!(typed, "{field}: {text}");
+            }
         }
         match schema {
-            Value::Object(parts) => parts.values().for_each(|part| every_field(part, names)),
-            Value::Array(parts) => parts.iter().for_each(|part| every_field(part, names)),
+            Value::Object(parts) => parts.values().for_each(|v| assert_fields(v, text)),
+            Value::Array(parts) => parts.iter().for_each(|v| assert_fields(v, text)),
             _ => {}
         }
     }
 
     #[test]
-    fn cm2_help_tier2_shows_ts_input_output_and_distinguishes_empty_object_from_null() {
+    fn typed_help_covers_the_inputs_and_outputs_of_the_whole_listing() {
         let forms = Forms::walked(&[pack_notes::forms]);
-        let list = listed(&core_and_notes(), &[]);
+        let packs = [
+            core_gate::tables::core_decl().unwrap(),
+            pack_notes::declaration(),
+        ];
+        let list = listing(&packs, &[]);
         let help = help(&list, &forms);
         let told = |asked: Value| help.said(Asked::read(&asked).unwrap()).unwrap();
-
-        let find = told(json!({"path": "notes.find"}));
+        for verb in packs.iter().flat_map(|p| &p.verbs) {
+            let text = told(json!({"path":verb.name}));
+            for form in [&verb.input, &verb.output] {
+                assert_fields(&forms.schema(form).unwrap(), &text);
+            }
+        }
+        let find = told(json!({"path":"notes.find"}));
         for part in [
             "\ntype VaultId = string; // an id",
             "\ntype Input = {\n  count?: number | null; // ",
@@ -610,8 +627,7 @@ mod tests {
         for noise in ["notes.form.", "33 bytes", " input: {"] {
             assert!(!find.contains(noise), "{noise}: {find}");
         }
-        // A type of several kinds, and one that stands inside itself.
-        let set = told(json!({"path": "setting.set"}));
+        let set = told(json!({"path":"setting.set"}));
         for part in [
             "\ntype Value = unknown; // ",
             "\n  place:\n    | \"Vault\" | { Project: VaultId } | ",
@@ -619,66 +635,48 @@ mod tests {
         ] {
             assert!(set.contains(part), "{part}: {set}");
         }
-
-        // No field of either form is lost on the way to its type.
-        for verb in &list {
-            let name = verb["name"].as_str().unwrap();
-            let text = told(json!({"path": name}));
-            let mut fields = Vec::new();
-            for side in ["input", "output"] {
-                every_field(&schema_of(verb, side, &forms).unwrap(), &mut fields);
-            }
-            for field in fields {
-                let typed = [": ", "?: ", ":\n", "?:\n"].map(|mark| format!("{field}{mark}"));
-                let typed = typed.iter().any(|field| text.contains(field));
-                assert!(typed, "{field} of {name}: {text}");
-            }
-        }
-
-        // The door reads `{}` as an object that needs no field, and refuses `null` there.
-        for (verb, input) in [
+        for (verb, arg) in [
             ("notes.kinds", "{}"),
             ("notes.list", "{}"),
             ("setting.list", "null"),
         ] {
-            let text = told(json!({"path": verb}));
-            let call = format!("await {verb}({input}).");
-            assert!(text.contains(&call), "{call}: {text}");
+            let text = told(json!({"path":verb}));
+            assert!(text.contains(&format!("await {verb}({arg}).")), "{text}");
         }
-
-        let raw = told(json!({"path": "notes.find", "schema": true}));
-        let schema = input_schema(&json!({"input": "notes.form.find_args"}), &forms).unwrap();
-        let (_, shown) = raw.split_once(" input: ").unwrap();
-        assert_eq!(shown.lines().next(), Some(&*schema.to_string()));
-        assert!(raw.contains("\ntype Input = {\n"), "{raw}");
+        let raw = told(json!({"path":"notes.find", "schema":true}));
+        let schema = input_schema(&json!({"input":"notes.form.find_args"}), &forms).unwrap();
+        assert!(raw.contains(&format!(" input: {schema}\n")));
+        assert!(raw.contains("\ntype Input = {\n"));
         for off in [json!(false), Value::Null] {
-            assert_eq!(told(json!({"path": "notes.find", "schema": off})), find);
+            assert_eq!(told(json!({"path":"notes.find", "schema":off})), find);
         }
-        let wrong = Asked::read(&json!({"path": "notes.find", "schema": "true"})).err();
-        let why = "help.refused: schema is a boolean; it was given a text";
-        assert_eq!(wrong.as_deref(), Some(why));
+        let wrong = Asked::read(&json!({"path":"notes.find", "schema":"true"})).err();
+        assert_eq!(
+            wrong.as_deref(),
+            Some("help.refused: schema is a boolean; it was given a text")
+        );
     }
 
-    /// A sandboxed pack brings no Rust form: `help` reads the shapes it declares, one that comes again among them.
     #[test]
-    fn cm2_help_shows_and_finds_the_forms_a_sandboxed_pack_declares() {
+    fn sandboxed_forms_resolve_repeated_types_and_are_searchable() {
         let [asked, square] = ["chess.asked", "chess.square"].map(Name::new);
-        let record = |name: &Name, fields: [(&str, FormShape); 2]| {
-            let field = |(name, shape): (&str, FormShape)| FieldDecl {
-                name: name.into(),
-                shape,
-            };
-            FormDecl {
-                name: name.clone(),
-                shape: FormShape::Record(fields.map(field).into()),
-            }
+        let record = |name: &Name, fields: [(&str, FormShape); 2]| FormDecl {
+            name: name.clone(),
+            shape: FormShape::Record(
+                fields
+                    .map(|(name, shape)| FieldDecl {
+                        name: name.into(),
+                        shape,
+                    })
+                    .into(),
+            ),
         };
-        let mut chess = Declaration::new(Name::new("chess"), Version::new(1, 0, 0));
-        chess.body = BodyForm::Sandboxed {
-            code: ContentHash::of(b"finish(input)"),
-        };
-        let verb = VerbDecl::read(Name::new("chess.move"), asked.clone(), asked.clone());
-        chess.verbs.push(verb);
+        let mut chess = sandbox("chess", "finish(input)", []);
+        chess.verbs.push(VerbDecl::read(
+            Name::new("chess.move"),
+            asked.clone(),
+            asked.clone(),
+        ));
         let at = FormShape::Form(square.clone());
         chess.forms = vec![
             record(&asked, [("start", at.clone()), ("target", at)]),
@@ -689,91 +687,76 @@ mod tests {
         ];
         let core = core_gate::tables::core_decl().unwrap();
         let forms = Forms::of(&core, std::slice::from_ref(&chess), &[]);
-        let list = listed(&[chess], &[]);
+        let list = listing(&[chess], &[]);
         let help = help(&list, &forms);
-
-        let told = help.said(Asked::Path("chess.move".to_owned())).unwrap();
+        let text = help.said(Asked::Path("chess.move".into())).unwrap();
         let record = "{ start: { file: string; rank: number }; target: chess_square }";
-        for part in [
-            "\ntype chess_square = { file: string; rank: number };\n",
-            &format!("\ntype Input = {record};\ntype Output = {record};\n"),
-        ] {
-            assert!(told.contains(part), "{part}: {told}");
-        }
-        let found = help.said(Asked::Search("target".to_owned())).unwrap();
-        assert!(found.contains("\nchess.move "), "{found}");
+        assert!(text.contains("\ntype chess_square = { file: string; rank: number };\n"));
+        assert!(text.contains(&format!(
+            "\ntype Input = {record};\ntype Output = {record};\n"
+        )));
+        assert!(
+            help.said(Asked::Search("target".into()))
+                .unwrap()
+                .contains("\nchess.move ")
+        );
     }
 
     #[test]
-    fn cm2_help_explains_refusal_words_and_searches_descriptions_and_fields() {
+    fn paths_and_search_never_disclose_ungranted_verbs() {
         let forms = Forms::walked(&[pack_notes::forms]);
-        let kept = ["grant.give_role", "notes.archive", "notes.archived.view"];
-        let list = listed(&core_and_notes(), &kept);
+        let denied = ["grant.give_role", "notes.archive", "notes.archived.view"];
+        let packs = [
+            core_gate::tables::core_decl().unwrap(),
+            pack_notes::declaration(),
+        ];
+        let list = listing(&packs, &denied);
         let help = help(&list, &forms);
-        let told = |path: &str| help.said(Asked::Path(path.to_owned()));
-
-        for (word, says) in refusals::REFUSALS {
-            let text = told(word).unwrap();
+        let path = |name: &str| help.said(Asked::Path(name.into()));
+        let names = catalogue();
+        for &(word, meaning) in refusals::REFUSALS {
+            assert!(!names.contains(word), "{word} is a verb");
             assert_eq!(
-                text,
-                format!("{word} is the word of a refusal, not a verb. {says}")
+                path(word).unwrap(),
+                format!("{word} is the word of a refusal, not a verb. {meaning}")
             );
         }
         for word in ["gate.unknown_kind", "grant.missing_power"] {
-            assert!(refusals::meaning(word).is_some(), "{word}");
+            assert!(path(word).unwrap().contains("is the word of a refusal"));
         }
-        // A verb that is not granted reads as one that is not there, and so does a name that only begins as a word does.
-        let unknown = told("no.such").unwrap_err();
+        let unknown = path("no.such").unwrap_err();
         assert!(unknown.starts_with("help.refused: no granted verb or branch"));
-        for path in [
-            "grant.give_role",
-            "notes.archive",
-            "gate",
-            "gate.unknown",
-            "gate.unknown_kind.x",
-        ] {
-            let why = told(path).unwrap_err();
-            assert_eq!(why.replace(&format!("{path:?}"), "\"no.such\""), unknown);
+        for name in denied
+            .into_iter()
+            .chain(["gate", "gate.unknown", "gate.unknown_kind.x"])
+        {
+            assert_eq!(
+                path(name)
+                    .unwrap_err()
+                    .replace(&format!("{name:?}"), "\"no.such\""),
+                unknown
+            );
         }
-        // Were a word a verb's name too, a seat without that verb would be told of it here.
-        for (word, _) in refusals::REFUSALS {
-            let (branch, leaf) = word.split_once('.').unwrap();
-            let mut verbs = verb_lines::BRANCHES
-                .iter()
-                .filter(|(name, ..)| *name == branch);
-            let named = verbs.any(|(_, _, verbs)| verbs.iter().any(|(name, _)| *name == leaf));
-            assert!(!named, "{word} is a verb");
-        }
-
-        let found = |words: &str| -> Vec<String> {
-            let text = help.said(Asked::Search(words.to_owned())).unwrap();
-            let lines = text.lines().skip(1);
-            lines
-                .map(|line| line.split(' ').next().unwrap().to_owned())
-                .collect()
-        };
-        for (words, verb) in [
+        let search = |terms: &str| help.said(Asked::Search(terms.into())).unwrap();
+        for (terms, verb) in [
             ("notes.find", "notes.find"),
-            // Of what it does, of its input's fields, of its output's, and of two of these at once.
             ("remember", "notes.create"),
             ("approved_only", "notes.list"),
             ("excerpt", "notes.find"),
             ("subject since", "notes.list"),
         ] {
-            assert!(
-                found(words).contains(&verb.to_owned()),
-                "{words}: {:?}",
-                found(words)
-            );
+            let text = search(terms);
+            assert!(text.contains(&format!("\n{verb} ")), "{terms}: {text}");
         }
-        for words in ["archive", "note", "role", "e"] {
-            let found = found(words);
-            assert!(
-                kept.iter().all(|kept| !found.contains(&(*kept).to_owned())),
-                "{words}: {found:?}"
-            );
+        for terms in ["archive", "note", "role", "e"] {
+            let text = search(terms);
+            for verb in denied {
+                assert!(!text.contains(&format!("\n{verb} ")), "{terms}: {text}");
+            }
         }
-        let none = help.said(Asked::Search("zebra".to_owned())).unwrap();
-        assert!(none.starts_with("No granted verb matches \"zebra\"; your top branches are: "));
+        assert!(
+            search("zebra")
+                .starts_with("No granted verb matches \"zebra\"; your top branches are: ")
+        );
     }
 }

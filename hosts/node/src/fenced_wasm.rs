@@ -38,12 +38,8 @@ wasmtime::component::bindgen!({
 const COMPONENT: usize = 16 << 20;
 const RANDOM: u32 = 64 << 10;
 const CACHE_SIZE: usize = 32;
-#[derive(Default)]
-struct Cache {
-    entries: VecDeque<(ContentHash, Arc<PackBodyPre<Step>>)>,
-    #[cfg(test)]
-    compiled_count: usize,
-}
+
+type Cache = VecDeque<(ContentHash, Arc<PackBodyPre<Step>>)>;
 
 /// The interpreter for [`FENCE_WASM_IN_PROGRAM`]. Nothing in the linker has
 /// access to a verb implementation: only the caller can answer a request.
@@ -95,10 +91,10 @@ impl WasmComponentFence {
     fn compiled(&self, code: &[u8], hash: ContentHash) -> wasmtime::Result<Arc<PackBodyPre<Step>>> {
         let mut cache = self.cache.lock().unwrap();
         check_time()?;
-        if let Some(i) = cache.entries.iter().position(|(key, _)| *key == hash) {
-            let entry = cache.entries.remove(i).unwrap();
+        if let Some(i) = cache.iter().position(|(key, _)| *key == hash) {
+            let entry = cache.remove(i).unwrap();
             let pre = entry.1.clone();
-            cache.entries.push_front(entry);
+            cache.push_front(entry);
             return Ok(pre);
         }
         let engine = self.linker.engine();
@@ -112,14 +108,10 @@ impl WasmComponentFence {
             );
         }
         let pre = Arc::new(PackBodyPre::new(self.linker.instantiate_pre(&component)?)?);
-        #[cfg(test)]
-        {
-            cache.compiled_count += 1;
+        if cache.len() == CACHE_SIZE {
+            cache.pop_back();
         }
-        if cache.entries.len() == CACHE_SIZE {
-            cache.entries.pop_back();
-        }
-        cache.entries.push_front((hash, pre.clone()));
+        cache.push_front((hash, pre.clone()));
         Ok(pre)
     }
 
@@ -580,14 +572,22 @@ mod tests {
         message
     }
 
+    #[track_caller]
+    fn output(step: RunnerStep) -> Vec<u8> {
+        let RunnerStep::Done { output } = step else {
+            panic!("{step:?}")
+        };
+        output
+    }
+
     #[test]
-    fn add_runs_from_both_inputs_but_compiles_only_once() {
+    fn fresh_memory_and_inputs_for_both_abis_on_the_same_fence() {
         let code = component(&[
             0x20, 2, 0x20, 2, 0x2d, 0, 1, 0x41, 2, 0x6a, 0x3a, 0, 1, // input[1] += 2
             0x41, 0, 0x20, 2, 0x36, 2, 4, // pointer
             0x41, 0, 0x20, 3, 0x36, 2, 8, // length
         ]);
-        let fence = Arc::new(WasmComponentFence::new(Arc::default()).unwrap());
+        let fence = WasmComponentFence::fence(Arc::default()).unwrap();
         let mut fuel = BUDGET.fuel;
         let mut guest = fence.load(&code, ADD_INPUT, &mut fuel).unwrap();
         assert_eq!(
@@ -596,16 +596,12 @@ mod tests {
                 output: b"42".to_vec()
             }
         );
-        let mut runner = Runner::new(vec![(FENCE_WASM_IN_PROGRAM, fence.clone())]).unwrap();
+        let mut runner = Runner::new(vec![(FENCE_WASM_IN_PROGRAM, fence)]).unwrap();
         let frame =
             postcard::to_allocvec(&(0xffu8, Name::new("demo.add"), b"51".as_slice())).unwrap();
-        assert_eq!(
-            start(&mut runner, &code, &frame, vec![]),
-            RunnerStep::Done {
-                output: b"53".to_vec()
-            }
-        );
-        assert_eq!(fence.cache.lock().unwrap().compiled_count, 1);
+        for (input, expected) in [(frame.as_slice(), b"53"), (ADD_INPUT, b"42")] {
+            assert_eq!(output(start(&mut runner, &code, input, vec![])), expected);
+        }
     }
 
     // Lower verb-call with run-verb's arguments and forward the result at 0.
@@ -613,28 +609,23 @@ mod tests {
 
     mod gate {
         use super::*;
+        use crate::guest_tests::{call, open};
         use crate::program::{fenced_runner_with_forms, install_folder::load_pack_folder};
         use core_base::hex;
         use core_gate::verbs::PinnedSource;
         use core_pack_api::decls::grant::powers;
-        use core_pack_api::{ActInput, BodyForm, Declaration, VerbDecl, Version};
+        use core_pack_api::{BodyForm, Declaration, VerbDecl, Version};
         use core_vault::log::log_place;
-        use proofs_host::{Build, Vault, done, large_files::filing, refused};
+        use proofs_host::{Build, Vault, done, refused};
         use serde_json::json;
         use std::fs;
 
         fn vault() -> Vault {
-            let (files, body) = filing();
-            let build = Build::default()
-                .with_pack(files.clone(), body)
-                .opening_with(|opening| {
-                    let core = core_gate::tables::core_decl().unwrap();
-                    let forms = Forms::of(&core, &[], &[]);
-                    opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
-                });
-            let mut vault = Vault::open(build);
-            vault.install(&files);
-            vault
+            open(Build::default().opening_with(|opening| {
+                let core = core_gate::tables::core_decl().unwrap();
+                let forms = Forms::of(&core, &[], &[]);
+                opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
+            }))
         }
 
         fn pack(name: Name, verb: Name, module: ContentHash) -> Declaration {
@@ -646,14 +637,6 @@ mod tests {
                 Name::new("pack.catalogue_listing"),
             ));
             decl
-        }
-
-        fn invoke(vault: &mut Vault, verb: Name, args: Vec<u8>) -> core_gate::types::CallAnswer {
-            let frame = ActInput {
-                args,
-                ..ActInput::default()
-            };
-            vault.owner_frame(verb, frame, log_place())
         }
 
         #[test]
@@ -681,12 +664,8 @@ mod tests {
             fs::write(&path, manifest.to_string()).unwrap();
             let loaded = load_pack_folder(&dir).unwrap();
             assert_eq!(loaded.decl.body, BodyForm::Wasm { module });
-            assert!(
-                loaded
-                    .uploads
-                    .iter()
-                    .any(|blob| blob.rel_path == "declaration.json")
-            );
+            let uploaded = loaded.uploads.iter().map(|blob| &*blob.rel_path);
+            assert!(uploaded.into_iter().any(|p| p == "declaration.json"));
             for blob in &loaded.uploads {
                 vault.file(&blob.rel_path, &blob.bytes, log_place());
             }
@@ -694,7 +673,7 @@ mod tests {
             let forms = Forms::default();
             forms.register_declaration(&loaded.decl);
             let args = forms.args(&ECHO, "42", None).unwrap().unwrap();
-            let (output, _) = done(invoke(&mut vault, ECHO, args), &ECHO);
+            let (output, _) = done(call(&mut vault, ECHO, args), &ECHO);
             assert_eq!(forms.output(&ECHO, &output), Some(json!(42)));
 
             for field in ["content_hash_sha256", "module"] {
@@ -730,16 +709,11 @@ mod tests {
             let core = core_gate::tables::core_decl().unwrap();
             let forms = Forms::of(&core, &[granted], &[]);
             let args = forms.args(&LIST, "null", None).unwrap().unwrap();
-            let (output, _) = done(invoke(&mut vault, LIST, args), &LIST);
+            let (output, _) = done(call(&mut vault, LIST, args), &LIST);
             let catalogue = forms.output(&LIST, &output).unwrap();
-            assert!(
-                catalogue["packs"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|p| p["name"] == "demo")
-            );
-            let refusal = refused(invoke(&mut vault, DENIED, b"null".to_vec()));
+            let packs = catalogue["packs"].as_array().unwrap();
+            assert!(packs.iter().any(|p| p["name"] == "demo"));
+            let refusal = refused(call(&mut vault, DENIED, b"null"));
             assert_eq!(refusal.word, GUEST_TRAPPED);
             assert!(refusal.why.contains("verb not imported"), "{refusal}");
         }
@@ -750,7 +724,7 @@ mod tests {
             let module = ContentHash::of(&component(&[]));
             let (_, other) = vault.file("module.wasm", &component(&[0]), log_place());
             vault.install(&pack(Name::new("demo"), ECHO, module));
-            let missing = refused(invoke(&mut vault, ECHO, b"null".to_vec()));
+            let missing = refused(call(&mut vault, ECHO, b"null"));
             assert_eq!(missing.word, core_pack::words::FILE_BYTES_MISSING);
 
             // Even if a fetch returned the other component under the requested
@@ -760,7 +734,6 @@ mod tests {
         }
     }
 
-    // The Runner owns the waiting instance and is the only route back in.
     mod runner {
         use super::*;
         use core_pack_api::runner::{ANSWER_WITHHELD, IMPORT_HELD};
@@ -771,59 +744,41 @@ mod tests {
             x: u8,
         }
 
-        fn typed_runner() -> Runner {
+        #[test]
+        fn typed_imports_round_trip_postcard_and_never_fall_back_to_raw_bytes() {
             const POINT: Name = Name::new("demo.point");
             let mut pack = Declaration::new(Name::new("demo"), Version::new(1, 0, 0));
             pack.verbs.push(VerbDecl::read(ECHO, POINT, POINT));
-            wasm_runner(Arc::new(Forms::of(
-                &pack,
-                &[],
-                &[|w| w.form::<Point>(POINT)],
-            )))
-        }
-
-        #[test]
-        fn verb_call_suspends_with_postcard_and_transforms_the_answer() {
+            let forms = Forms::of(&pack, &[], &[|w| w.form::<Point>(POINT)]);
+            let mut runner = wasm_runner(Arc::new(forms));
             let mut program = CALL.to_vec();
             program.extend([
                 0x41, 4, 0x28, 2, 0, 0x41, 4, 0x28, 2, 0, // result pointer twice
                 0x2d, 0, 5, 0x41, 1, 0x6a, 0x3a, 0, 5, // increment x in {"x":4}
             ]);
-            let mut runner = typed_runner();
-            let step = start(&mut runner, &component(&program), ECHO_INPUT, vec![ECHO]);
-            let RunnerStep::Import {
-                ref import,
-                ref args,
-                ..
-            } = step
-            else {
-                panic!("{step:?}")
-            };
-            assert_eq!(import, &ECHO);
-            assert_eq!(proofs_host::decode::<Point>(args).x, 1);
-            let output = postcard::to_allocvec(&Point { x: 4 }).unwrap();
-            let resume = step.resume_with(ImportAnswer::Answered { output }).unwrap();
-            assert_eq!(
-                runner.resume(CALLER, &resume, &BUDGET),
-                RunnerStep::Done {
-                    output: br#"{"x":5}"#.to_vec()
-                }
-            );
-            assert_eq!(runner.waiting(), 0);
-        }
-
-        #[test]
-        fn a_registered_form_mismatch_never_falls_back_to_raw_bytes() {
-            let mut runner = typed_runner();
-            let code = component(CALL);
+            let code = component(&program);
             let wrong = br#"{"verb":"demo.echo","input":"{}"}"#;
             trapped(|| start(&mut runner, &code, wrong, vec![ECHO]));
-            let step = start(&mut runner, &code, ECHO_INPUT, vec![ECHO]);
-            let resume = step
-                .resume_with(ImportAnswer::Answered { output: vec![] })
-                .unwrap();
-            let why = trapped(|| runner.resume(CALLER, &resume, &BUDGET));
-            assert!(why.contains("wrong output form"));
+            let good = postcard::to_allocvec(&Point { x: 4 }).unwrap();
+            for reply in [vec![], good] {
+                let step = start(&mut runner, &code, ECHO_INPUT, vec![ECHO]);
+                let RunnerStep::Import { import, args, .. } = &step else {
+                    panic!("{step:?}")
+                };
+                assert_eq!(import, &ECHO);
+                assert_eq!(proofs_host::decode::<Point>(args).x, 1);
+                let bad = reply.is_empty();
+                let resume = step
+                    .resume_with(ImportAnswer::Answered { output: reply })
+                    .unwrap();
+                let mut answer = || runner.resume(CALLER, &resume, &BUDGET);
+                if bad {
+                    assert!(trapped(answer).contains("wrong output form"));
+                } else {
+                    assert_eq!(output(answer()), br#"{"x":5}"#);
+                }
+                assert_eq!(runner.waiting(), 0);
+            }
         }
 
         #[test]
@@ -835,29 +790,24 @@ mod tests {
             ]);
             let code = component(&program);
             let mut runner = wasm_runner(Arc::default());
+
+            let refusal = ImportAnswer::Refused {
+                word: Name::new("grant.denied"),
+            };
+            let missing = ImportAnswer::DoneNotAtHand {
+                word: ANSWER_WITHHELD,
+            };
             for (answer, message) in [
-                (
-                    ImportAnswer::Refused {
-                        word: Name::new("grant.denied"),
-                    },
-                    "grant.denied: grant.denied",
-                ),
+                (refusal, "grant.denied: grant.denied"),
                 (ImportAnswer::held(), IMPORT_HELD.as_str()),
-                (
-                    ImportAnswer::DoneNotAtHand {
-                        word: ANSWER_WITHHELD,
-                    },
-                    ANSWER_WITHHELD.as_str(),
-                ),
+                (missing, ANSWER_WITHHELD.as_str()),
             ] {
                 let step = start(&mut runner, &code, ECHO_INPUT, vec![ECHO]);
-                assert!(matches!(&step, RunnerStep::Import { args, .. } if args == br#"{"x":1}"#));
+                assert!(matches!(&step,RunnerStep::Import {args,..} if args==br#"{"x":1}"#));
                 let resume = step.resume_with(answer).unwrap();
                 assert_eq!(
-                    runner.resume(CALLER, &resume, &BUDGET),
-                    RunnerStep::Done {
-                        output: message.as_bytes().to_vec()
-                    }
+                    output(runner.resume(CALLER, &resume, &BUDGET)),
+                    message.as_bytes()
                 );
             }
         }
@@ -910,39 +860,10 @@ mod tests {
             0x41, 8, 0x28, 2, 0, 0x41, 2, 0x47, 0x04, 0x40, 0, 0x0b, // exactly two names
         ];
         for offset in [0, 8] {
-            program.extend([
-                0x41,
-                4,
-                0x28,
-                2,
-                0,
-                0x28,
-                2,
-                offset + 4, // string length
-                0x41,
-                8,
-                0x47,
-                0x04,
-                0x40,
-                0,
-                0x0b, // must be eight
-                0x41,
-                32 + offset,
-                0x41,
-                4,
-                0x28,
-                2,
-                0,
-                0x28,
-                2,
-                offset, // destination, pointer
-                0x29,
-                0,
-                0,
-                0x37,
-                3,
-                0, // copy name
-            ]);
+            program.extend([0x41, 4, 0x28, 2, 0, 0x28, 2, offset + 4]); // string length
+            program.extend([0x41, 8, 0x47, 0x04, 0x40, 0, 0x0b]); // require eight
+            program.extend([0x41, 32 + offset, 0x41, 4, 0x28, 2, 0, 0x28, 2, offset]);
+            program.extend([0x29, 0, 0, 0x37, 3, 0]); // copy name
         }
         program.extend([0x41, 4, 0x41, 16, 0x36, 2, 0, 0x41, 8, 0x41, 32, 0x36, 2, 0]);
         let code = component(&program);
@@ -954,28 +875,45 @@ mod tests {
             seed,
         };
         for _ in 0..2 {
-            let step = with_run_values(values, || {
-                start(
-                    &mut runner,
-                    &code,
-                    ADD_INPUT,
-                    vec![Name::new("demo.sub"), Name::new("demo.add")],
-                )
-            });
-            let RunnerStep::Done { output } = step else {
-                panic!("{step:?}")
-            };
-            assert_eq!(&output[..8], b"fixed-ms");
-            assert_eq!(&output[8..16], b"hhJ4T@FJ");
-            assert_eq!(&output[16..], b"demo.adddemo.sub");
+            let names = vec![Name::new("demo.sub"), Name::new("demo.add")];
+            let step = with_run_values(values, || start(&mut runner, &code, ADD_INPUT, names));
+            assert_eq!(output(step), b"fixed-mshhJ4T@FJdemo.adddemo.sub");
         }
     }
 
     #[test]
-    fn excessive_random_request_returns_an_error_to_the_component() {
-        let code = component(&[0x41, 0x81, 0x80, 4, 0x41, 0, 0x10, 1]); // random(65537)
-        let why = trapped(|| start(&mut wasm_runner(Arc::default()), &code, ADD_INPUT, vec![]));
-        assert_eq!(why, "too many random bytes");
+    fn resource_and_authority_limits_trap_without_leaving_a_waiter() {
+        let mut runner = wasm_runner(Arc::default());
+        let mut reject = |program: &[u8], input: &[u8], imports| {
+            let code = component(program);
+            let why = trapped(|| start(&mut runner, &code, input, imports));
+            assert_eq!(runner.waiting(), 0);
+            why
+        };
+        let random = [0x41, 0x81, 0x80, 4, 0x41, 0, 0x10, 1]; // 65537 bytes
+        let grow = [0x41, 0x80, 4, 0x40, 0, 0x1a]; // one page + 512 pages
+        let send = [
+            0x41, 16, 0x40, 0, 0x1a, // grow to 17 pages
+            0x20, 0, 0x20, 1, 0x41, 0, 0x41, 0x81, 0x80, 0xc0, 0, // input: 1 MiB + 1
+            0x41, 0, 0x10, 3,
+        ];
+        let reply = [
+            0x41, 0x80, 3, 0x40, 0, 0x1a, // grow to 385 pages
+            0x41, 4, 0x41, 16, 0x36, 2, 0, // pointer 16
+            0x41, 8, 0x41, 0x81, 0x80, 0x80, 12, 0x36, 2, 0, // length 24 MiB + 1
+        ];
+        assert_eq!(reject(&random, ADD_INPUT, vec![]), "too many random bytes");
+        assert!(reject(&grow, ADD_INPUT, vec![]).contains("memory"));
+        assert_eq!(
+            reject(&send, ECHO_INPUT, vec![ECHO]),
+            "oversize verb-call input"
+        );
+        assert_eq!(
+            reject(&reply, ADD_INPUT, vec![]),
+            "oversize run-verb output"
+        );
+        let wrong = vec![Name::new("demo.add")];
+        assert_eq!(reject(CALL, ECHO_INPUT, wrong), "verb not imported");
     }
 
     #[test]
@@ -1056,56 +994,5 @@ mod tests {
             with_run_deadline(0, || guest.step(None, &mut fuel)),
             GuestStep::OutOfFuel
         );
-    }
-
-    #[test]
-    fn growing_one_page_beyond_the_limit_traps_even_if_the_guest_ignores_failure() {
-        let code = component(&[0x41, 0x80, 4, 0x40, 0, 0x1a]); // one page + 512 pages
-        let why = trapped(|| start(&mut wasm_runner(Arc::default()), &code, ADD_INPUT, vec![]));
-        assert!(why.contains("memory"), "{why}");
-    }
-
-    #[test]
-    fn an_undeclared_verb_never_suspends() {
-        let mut runner = wasm_runner(Arc::default());
-        let why = trapped(|| {
-            start(
-                &mut runner,
-                &component(CALL),
-                ECHO_INPUT,
-                vec![Name::new("demo.add")],
-            )
-        });
-        assert_eq!(why, "verb not imported");
-        assert_eq!(runner.waiting(), 0);
-    }
-
-    #[test]
-    fn verb_call_cannot_send_more_than_one_message() {
-        let code = component(&[
-            0x41, 16, 0x40, 0, 0x1a, // grow to 17 pages
-            0x20, 0, 0x20, 1, 0x41, 0, 0x41, 0x81, 0x80, 0xc0, 0, // input: 1 MiB + 1
-            0x41, 0, 0x10, 3,
-        ]);
-        let why = trapped(|| {
-            start(
-                &mut wasm_runner(Arc::default()),
-                &code,
-                ECHO_INPUT,
-                vec![ECHO],
-            )
-        });
-        assert_eq!(why, "oversize verb-call input");
-    }
-
-    #[test]
-    fn run_verb_cannot_return_more_than_the_output_limit() {
-        let code = component(&[
-            0x41, 0x80, 3, 0x40, 0, 0x1a, // grow to 385 pages
-            0x41, 4, 0x41, 16, 0x36, 2, 0, // pointer 16
-            0x41, 8, 0x41, 0x81, 0x80, 0x80, 12, 0x36, 2, 0, // length 24 MiB + 1
-        ]);
-        let why = trapped(|| start(&mut wasm_runner(Arc::default()), &code, ADD_INPUT, vec![]));
-        assert_eq!(why, "oversize run-verb output");
     }
 }

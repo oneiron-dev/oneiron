@@ -655,13 +655,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_off_and_feedback() {
-        assert_eq!(parse_typecheck_mode("off"), Ok(TypecheckMode::Off));
+    fn the_mode_and_combined_byte_limit_precede_binary_lookup() {
+        let missing = FencedTsrs::with_binary("/nonexistent/tsrs", Duration::ZERO);
+        let program = " ".repeat(MAX_TYPECHECK_BYTES - 2);
+        let check = |raw, dts| {
+            let mode = parse_typecheck_mode(raw).unwrap();
+            missing.check_typescript(mode, dts, &program).status
+        };
+        assert_eq!(check("off", "雪"), CheckerStatus::Off);
+        assert!(matches!(
+            check("feedback", "é"),
+            CheckerStatus::Unavailable { .. }
+        ));
         assert_eq!(
-            parse_typecheck_mode("feedback"),
-            Ok(TypecheckMode::Feedback)
+            check("feedback", "雪"),
+            CheckerStatus::Oversize {
+                bytes: MAX_TYPECHECK_BYTES + 1,
+                max: MAX_TYPECHECK_BYTES
+            }
         );
-        for other in [
+        let invalid = [
             "error",
             "strict",
             "block",
@@ -670,28 +683,10 @@ mod tests {
             "",
             "OFF",
             "feedback ",
-        ] {
-            assert_eq!(parse_typecheck_mode(other), Err(TypecheckConfigError));
+        ];
+        for raw in invalid {
+            assert_eq!(parse_typecheck_mode(raw), Err(TypecheckConfigError));
         }
-    }
-
-    #[test]
-    fn off_precedes_the_inclusive_byte_limit_and_binary_lookup() {
-        let missing = FencedTsrs::with_binary("/nonexistent/tsrs", Duration::ZERO);
-        let program = " ".repeat(MAX_TYPECHECK_BYTES - 2);
-        let check = |mode, dts| missing.check_typescript(mode, dts, &program).status;
-        assert_eq!(check(TypecheckMode::Off, "雪"), CheckerStatus::Off);
-        assert!(matches!(
-            check(TypecheckMode::Feedback, "é"),
-            CheckerStatus::Unavailable { .. }
-        ));
-        assert_eq!(
-            check(TypecheckMode::Feedback, "雪"),
-            CheckerStatus::Oversize {
-                bytes: MAX_TYPECHECK_BYTES + 1,
-                max: MAX_TYPECHECK_BYTES,
-            }
-        );
     }
 
     #[test]
@@ -715,13 +710,22 @@ mod tests {
     }
 
     #[test]
-    fn cm4_real_ts_types_cut_a_schema_deeper_than_any_form() {
-        let deep = (0..100).fold(
-            json!({"type": "string"}),
-            |item, _| json!({"type": "array", "items": item}),
-        );
-        let cut = format!("unknown{}", "[]".repeat(MAX_TYPE_LEVELS));
-        assert_eq!(ts_type(&deep, MAX_TYPE_LEVELS), cut);
+    fn the_public_type_name_stops_at_thirty_two_levels() {
+        use core_pack_api::{FormDecl, FormShape};
+        let name = Name::new("depth.list");
+        for (depth, item) in [(31, "string"), (32, "unknown"), (63, "unknown")] {
+            let mut pack = crate::guest_tests::sandbox("depth", "finish(input)", []);
+            let shape =
+                (0..depth).fold(FormShape::Text, |shape, _| FormShape::List(Box::new(shape)));
+            pack.forms.push(FormDecl {
+                name: name.clone(),
+                shape,
+            });
+            let forms = Forms::default();
+            forms.register_declaration(&pack);
+            let expected = format!("{item}{}", "[]".repeat(depth.min(32)));
+            assert_eq!(ts_type_for_form(&forms, &name), expected);
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -757,8 +761,6 @@ sys.exit(1)
 "#;
         fs::write(&probe, script).unwrap();
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
-        // A failsafe patience bound for a host under load, not a timing bar: past it a hung probe
-        // fails the test instead of blocking it.
         let checker = FencedTsrs::with_binary(probe, Duration::from_secs(60));
         let feedback = checker.check_typescript(TypecheckMode::Feedback, "declarations", "program");
         assert_eq!(feedback.status, CheckerStatus::Checked);

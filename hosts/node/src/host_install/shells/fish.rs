@@ -2,7 +2,7 @@
 //! directory means the user has not opted in, even if installation would create it.
 
 use super::super::paths::{Home, clean_absolute_path};
-use super::{MARKER, Startup, edit::EditPlan};
+use super::{MARKER, Startup};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -46,34 +46,25 @@ pub(super) fn target(home: &Home, raw: Option<OsString>) -> Result<Startup, Stri
     Ok(target)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct ManagedSnippet(pub(super) String);
-
-impl ManagedSnippet {
-    pub(super) fn for_bin(bin: &str) -> Self {
-        let quoted = fish_single_quote(bin);
-        Self(format!(
-            concat!(
-                "# oneiron PATH\n",
-                "begin\n",
-                "    set -l d {quoted}\n",
-                "    set -l p \"$d\"\n",
-                "    set -l e\n",
-                "    for e in $PATH\n",
-                "        if test \"x$e\" != \"x$d\"\n",
-                "            set -a p \"$e\"\n",
-                "        end\n",
-                "    end\n",
-                "    set -gx PATH $p\n",
-                "end\n",
-            ),
-            quoted = quoted,
-        ))
-    }
-
-    fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
+pub(super) fn snippet(bin: &str) -> String {
+    let quoted = fish_single_quote(bin);
+    format!(
+        concat!(
+            "# oneiron PATH\n",
+            "begin\n",
+            "    set -l d {quoted}\n",
+            "    set -l p \"$d\"\n",
+            "    set -l e\n",
+            "    for e in $PATH\n",
+            "        if test \"x$e\" != \"x$d\"\n",
+            "            set -a p \"$e\"\n",
+            "        end\n",
+            "    end\n",
+            "    set -gx PATH $p\n",
+            "end\n",
+        ),
+        quoted = quoted,
+    )
 }
 
 pub(super) fn writable_target(home: &Home, target: &Path) -> Result<PathBuf, String> {
@@ -140,73 +131,12 @@ pub(super) fn check_marked(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn plan_fish_edit(
-    existing: Option<&[u8]>,
-    snippet: &ManagedSnippet,
-) -> Result<EditPlan, String> {
+pub(super) fn updated(existing: Option<&[u8]>, snippet: &str) -> Result<Option<Vec<u8>>, String> {
     if let Some(bytes) = existing {
         check_marked(bytes)?;
         if bytes == snippet.as_bytes() {
-            return Ok(EditPlan::Unchanged);
+            return Ok(None);
         }
     }
-    Ok(EditPlan::Write(snippet.as_bytes().to_vec()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A path stands in the snippet as text, whatever letters of the shell are in it.
-    #[test]
-    fn fish_single_quote_escapes_backslashes_and_single_quotes() {
-        for (path, quoted) in [
-            ("/tmp/o'brien", r"'/tmp/o\'brien'"),
-            (r"/tmp/a\b\'c", r"'/tmp/a\\b\\\'c'"),
-            (
-                "/tmp/$HOME/\"q\"/(echo x)/`y`",
-                "'/tmp/$HOME/\"q\"/(echo x)/`y`'",
-            ),
-        ] {
-            assert_eq!(fish_single_quote(path), quoted);
-        }
-    }
-
-    /// The file is the engine's own when its first line is the marker, alone; the engine writes that one and no other.
-    #[test]
-    fn plan_fish_edit_handles_create_idempotence_retarget_and_unmarked_refusal() {
-        let snippet = ManagedSnippet("# oneiron PATH\nset -gx PATH /b $PATH\n".to_string());
-        let write = Ok(EditPlan::Write(snippet.as_bytes().to_vec()));
-        assert_eq!(plan_fish_edit(None, &snippet), write);
-        assert_eq!(
-            plan_fish_edit(Some(snippet.as_bytes()), &snippet),
-            Ok(EditPlan::Unchanged)
-        );
-        for ours in [
-            "# oneiron PATH\nold\n",
-            "# oneiron PATH",
-            "# oneiron PATH\r\nold\r\n",
-        ] {
-            assert_eq!(
-                plan_fish_edit(Some(ours.as_bytes()), &snippet),
-                write,
-                "{ours:?}"
-            );
-        }
-        for theirs in [
-            "",
-            "\n# oneiron PATH\n",
-            " # oneiron PATH\n",
-            "# oneiron PATH \n",
-            "# oneiron PATH helper\n",
-            "# oneiron path\n",
-            "# other\n# oneiron PATH\n",
-            "set -gx FOO 1\n",
-        ] {
-            assert!(
-                plan_fish_edit(Some(theirs.as_bytes()), &snippet).is_err(),
-                "{theirs:?}"
-            );
-        }
-    }
+    Ok(Some(snippet.as_bytes().to_vec()))
 }

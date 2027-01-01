@@ -170,75 +170,71 @@ pub fn stray(value: &Value, schema: &Value) -> Option<(String, String, Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use serde_json::json;
 
-    fn room_args() -> Value {
-        let after = json!({"type": "object", "properties": {"at": {"type": "integer", "minimum": 0}, "turn": {"type": "string"}}, "required": ["at", "turn"]});
-        json!({"type": "object", "properties": {"room": {"type": "string"}, "after": {"anyOf": [after, {"type": "null"}]}, "rows": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}}, "required": ["room"]})
-    }
-
     #[test]
-    fn a_field_the_form_does_not_have_is_found_where_it_stands() {
-        let schema = room_args();
-        assert_eq!(stray(&json!({"room": "r", "after": null, "rows": 3}), &schema), None);
-        let (at, name, fields) = stray(&json!({"room": "r", "since": 3}), &schema).expect("since is no field");
-        assert_eq!((at.as_str(), name.as_str()), ("", "since"));
-        assert_eq!(fields, vec!["after", "room", "rows"]);
-        let (at, name, _) = stray(&json!({"room": "r", "after": {"at": 1, "turn": "t", "seq": 2}}), &schema).expect("seq is no field");
-        assert_eq!((at.as_str(), name.as_str()), ("after", "seq"));
-        let map = json!({"type": "object", "properties": {"by": {"type": "object", "additionalProperties": {"type": "integer"}}, "any": {}}, "required": []});
-        assert_eq!(stray(&json!({"by": {"anything": 1}, "any": {"x": {"y": 1}}}), &map), None);
-    }
-
-    #[test]
-    fn stray_short_circuits_large_primitive_byte_array_and_still_catches_sibling_stray() {
-        let schema = json!({
-            "type": "object",
-            "properties": {
-                "bytes": {
-                    "type": "array",
-                    "items": {"type": "integer", "minimum": 0, "maximum": 255}
-                },
-                "meta": {"type": "object", "properties": {"name": {"type": "string"}}}
-            }
+    fn only_declared_records_restrict_field_names() {
+        let schema = json!({"type":"object","properties":{
+            "any":{}, "by":{"additionalProperties":{"type":"integer"}},
+            "bytes":{"type":"array","items":{"type":"integer"}},
+            "labels":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"null"}]}},
+            "meta":{"type":"object","properties":{"name":{"type":"string"}}}
+        }});
+        let mut input = json!({
+            "bytes":vec![42u8; 262_144], "meta":{"name":"file"}, "labels":["a",null],
+            "by":{"anything":1},"any":{"nested":{"more":2}}
         });
-        let mut value = json!({"bytes": vec![42u8; 262_144], "meta": {"name": "file"}});
-        assert_eq!(stray(&value, &schema), None);
-        value["meta"]["extra"] = json!(1);
+        assert_eq!(stray(&input, &schema), None);
+        input["meta"]["extra"] = json!(1);
+        let stray_field = ("meta".into(), "extra".into(), vec!["name".into()]);
+        assert_eq!(stray(&input, &schema), Some(stray_field));
+        // A wrong item type is a deserialization error.
         assert_eq!(
-            stray(&value, &schema),
-            Some(("meta".into(), "extra".into(), vec!["name".into()]))
+            stray(&json!([{"bad":1}]), &schema["properties"]["bytes"]),
+            None
         );
-
-        // A wrong item type is for deserialization, not a stray field.
-        let bytes = &schema["properties"]["bytes"];
-        assert_eq!(stray(&json!([{"bogus": 1}]), bytes), None);
-        let labels = json!({
-            "type": "array",
-            "items": {"anyOf": [{"type": "string"}, {"type": "null"}]}
-        });
-        assert_eq!(stray(&json!(["a", null]), &labels), None);
     }
 
-    #[test]
-    fn stray_still_walks_object_and_nested_array_items_and_prefix_items() {
-        let object = json!({"type": "object", "properties": {"id": {"type": "integer"}}});
-        let objects = json!({"type": "array", "items": object});
-        let nullable = json!({"type": "array", "items": {"anyOf": [object, {"type": "null"}]}});
-        let nested = json!({"type": "array", "items": objects});
-        let tuple = json!({"type": "array", "prefixItems": [{"type": "integer"}, object]});
-        let bad = json!({"id": 1, "extra": true});
-        for (schema, value, path) in [
-            (objects, json!([bad]), "[0]"),
-            (nullable, json!([null, bad]), "[1]"),
-            (nested, json!([[bad]]), "[0][0]"),
-            (tuple, json!([1, bad]), "[1]"),
-        ] {
-            assert_eq!(
-                stray(&value, &schema),
-                Some((path.into(), "extra".into(), vec!["id".into()])),
-                "{schema}"
-            );
+    proptest! {
+        #[test]
+        fn a_nested_refusal_names_the_record_and_never_the_value(
+            steps in prop::collection::vec(0..4u8, 0..9),
+            name in "[a-z]{1,8}",
+        ) {
+            let record = json!({
+                "type":"object", "properties":{"at":{},"room":{},"turn":{}}, "required":["turn"]
+            });
+            let mut schema = record.clone();
+            let expected = if steps.first() == Some(&2) {
+                json!({"anyOf":[record,{"type":"null"}]})
+            } else { record };
+            let mut input = json!({"at":1, "extra":"private"});
+            let mut path = String::new();
+            for step in steps {
+                let (prefix, wrapped, value) = match step {
+                    0 => ("[0]", json!({"type":"array","items":schema}), json!([input])),
+                    1 => ("[1]", json!({"type":"array","prefixItems":[{},schema]}), json!([1,input])),
+                    2 => {
+                        let item = json!({"anyOf":[schema,{"type":"null"}]});
+                        ("[1]", json!({"type":"array","items":item}), json!([null,input]))
+                    }
+                    _ => {
+                        let form = json!({"type":"object","properties":{(&name):schema}});
+                        (name.as_str(), form, json!({(&name):input}))
+                    }
+                };
+                let dot = if path.is_empty() || path.starts_with('[') { "" } else { "." };
+                path = format!("{prefix}{dot}{path}");
+                (schema, input) = (wrapped, value);
+            }
+            let fields = ["at","room","turn"].map(String::from).to_vec();
+            prop_assert_eq!(stray(&input, &schema), Some((path.clone(), "extra".into(), fields)));
+            for fault in ["unknown field `extra`","missing field `turn`"] {
+                let (at, shown) = place(fault, "", &input, &schema);
+                prop_assert_eq!(&at, &path);
+                prop_assert_eq!(&shown, &expected);
+            }
         }
     }
 }

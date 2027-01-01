@@ -31,8 +31,6 @@ const FILE: &str = "challenges-waiting";
 pub(crate) struct HostChallenges {
     pub(crate) shared: Arc<Mutex<Challenges>>,
     restored: Option<(CallId, Times)>,
-    #[cfg(test)]
-    indexed: std::sync::OnceLock<BTreeMap<CallId, Times>>,
 }
 
 impl HostChallenges {
@@ -40,8 +38,6 @@ impl HostChallenges {
         Self {
             shared: Arc::new(Mutex::new(Challenges::left_in(keys, clock))),
             restored: None,
-            #[cfg(test)]
-            indexed: Default::default(),
         }
     }
 
@@ -50,8 +46,6 @@ impl HostChallenges {
     }
 
     pub fn insert(&mut self, call: CallId, at: Times) {
-        #[cfg(test)]
-        self.indexed.take();
         self.lock().insert(call, at);
     }
 
@@ -72,36 +66,10 @@ impl HostChallenges {
     }
 
     pub fn remove(&mut self, call: &CallId) -> Option<Times> {
-        #[cfg(test)]
-        self.indexed.take();
         if let Some((_, at)) = self.restored.take_if(|(id, _)| id == call) {
             return Some(at);
         }
         self.lock().remove(call)
-    }
-
-    #[cfg(test)]
-    pub fn contains_key(&self, call: &CallId) -> bool {
-        self.lock().contains_key(call)
-    }
-
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
-    }
-}
-
-// The standalone WebSocket handshake tests borrow a timestamp by index. Keep
-// their snapshot valid for the borrow without lending a reference past a lock.
-#[cfg(test)]
-impl std::ops::Index<&CallId> for HostChallenges {
-    type Output = Times;
-
-    fn index(&self, call: &CallId) -> &Times {
-        let live = self.lock();
-        let at = &self.indexed.get_or_init(|| live.asked.clone())[call];
-        assert_eq!(live[call], *at);
-        at
     }
 }
 
@@ -210,10 +178,8 @@ mod tests {
     use proptest::prelude::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// In milliseconds, as the clocks count.
     const IN_TIME: u64 = WINDOW.as_millis() as u64;
 
-    /// What happens to the challenges of a few callers.
     #[derive(Clone, Debug)]
     enum Step {
         HandOut(u8),
@@ -246,7 +212,6 @@ mod tests {
         }
     }
 
-    /// A clock that stands at the milliseconds the test says.
     struct At(AtomicU64);
 
     impl Clock for At {

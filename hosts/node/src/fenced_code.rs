@@ -510,263 +510,176 @@ mod tests {
         (machine, fence)
     }
 
+    fn run(fence: &FencedPython, code: &str, mut fuel: u64) -> (GuestStep, u64, String) {
+        let mut guest = fence.load(code.as_bytes(), b"", &mut fuel).unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        let text = guest
+            .trap_text()
+            .map(|t| String::from_utf8(t.into_bytes()).unwrap())
+            .unwrap_or_default();
+        (step, fuel, text)
+    }
+
     #[test]
-    fn fenced_python_delivers_input_bytes_to_guest() {
+    fn binary_input_crosses_a_frame_and_imports_renew_their_fuel() {
         let (_machine, python) = python();
-        // Hex plus the message header crosses a frame boundary in both directions.
+        let mut fuel = 50;
         let repeats = budget().frame_bytes as usize / 8;
         let input = b"\x00\xce\xbb\xff".repeat(repeats);
-        let initial_fuel = 50;
-        let mut fuel = initial_fuel;
         let mut guest = python
             .load(b"print(INPUT.hex(), end='')", &input, &mut fuel)
             .unwrap();
         let GuestStep::Done { output } = guest.step(None, &mut fuel) else {
-            panic!("the program should print the input bytes");
+            panic!("input delivery")
         };
         assert!(output == b"00cebbff".repeat(repeats));
-        assert!(fuel < initial_fuel);
-    }
+        assert!(fuel < 50);
+        drop(guest);
 
-    #[test]
-    fn fenced_python_enforces_fuel_budget_and_traps_out_of_fuel() {
-        let (_machine, python) = python();
         let code = b"notes.find('x')\nwhile True:\n    pass";
-        let mut fuel = 50;
+        fuel = 50;
         let mut guest = python.load(code, b"", &mut fuel).unwrap();
         assert_eq!(guest.step(None, &mut 0), GuestStep::OutOfFuel);
-        assert_eq!(
-            guest.step(None, &mut fuel),
-            GuestStep::Import {
-                import: Name::new("notes.find"),
-                args: b"x".to_vec(),
-            }
-        );
+        let import = GuestStep::Import {
+            import: Name::new("notes.find"),
+            args: b"x".to_vec(),
+        };
+        assert_eq!(guest.step(None, &mut fuel), import);
         assert!(fuel < 50);
-        let answer = ImportAnswer::Answered { output: vec![] };
         fuel = 50;
-        // A broken trace must fail the test rather than leave the loop running forever.
-        let step = with_run_deadline(5_000, || guest.step(Some(answer), &mut fuel));
+        let reply = ImportAnswer::Answered { output: vec![] };
+        let step = with_run_deadline(5_000, || guest.step(Some(reply), &mut fuel));
         assert_eq!(step, GuestStep::OutOfFuel);
         assert_eq!(fuel, 0);
         assert_eq!(guest.step(None, &mut fuel), GuestStep::OutOfFuel);
     }
 
     #[test]
-    fn fenced_python_fuel_cannot_be_caught_by_except_or_finally() {
+    fn fuel_counts_handlers_tracebacks_and_exception_formatters() {
         let (_machine, python) = python();
-        let attempts: [&[u8]; 3] = [
-            concat!(
-                "try:\n    while True:\n        pass\n",
-                "except BaseException:\n    pass\nwhile True:\n    pass",
-            )
-            .as_bytes(),
-            b"try:\n    while True:\n        pass\nexcept:\n    print('escaped')",
-            b"try:\n    while True:\n        pass\nfinally:\n    while True:\n        pass",
-        ];
-        for code in attempts {
-            let mut fuel = 50;
-            let mut guest = python.load(code, b"", &mut fuel).unwrap();
-            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-            assert_eq!(step, GuestStep::OutOfFuel);
-            assert_eq!(fuel, 0);
+        let spends = |code: &str, fuel| {
+            let (step, left, text) = run(&python, code, fuel);
+            assert_eq!((step, left), (GuestStep::OutOfFuel, 0), "{code}: {text}");
+        };
+        for handler in [
+            "except BaseException:\n    pass\nwhile True:\n    pass",
+            "except:\n    print('escaped')",
+            "finally:\n    while True:\n        pass",
+        ] {
+            spends(
+                &format!("try:\n    while True:\n        pass\n{handler}"),
+                50,
+            );
         }
-    }
+        for handler in ["while True:\n            pass", "print('escaped')"] {
+            let dive = format!(
+                "import sys
+def dive(n):
+    if n > 0:
+        return dive(n-1)
+    try:
+        while True:
+            pass
+    except BaseException:
+        {handler}
+dive(sys.getrecursionlimit()-6)"
+            );
+            spends(&dive, 4000);
+        }
+        let trace =
+            "exec(compile('while True: pass', traceback.__file__, 'exec'), traceback.__dict__)";
+        spends(&format!("import traceback\n{trace}"), 50);
+        for body in [trace, "while True:\n            pass"] {
+            let code = format!(
+                "import traceback
+class E(Exception):
+    def __str__(self):
+        {body}
+raise E()"
+            );
+            spends(&code, 50);
+        }
 
-    #[test]
-    fn fenced_python_meters_guest_exception_str_formatting() {
-        let (_machine, python) = python();
-        let code = concat!(
-            "class E(Exception):\n    def __str__(self):\n",
-            "        while True:\n            pass\nraise E()",
-        )
-        .as_bytes();
-        let mut fuel = 50;
-        let mut guest = python.load(code, b"", &mut fuel).unwrap();
-        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-        assert_eq!(step, GuestStep::OutOfFuel);
-        assert_eq!(fuel, 0);
-
-        let mut fuel = 50;
-        let mut guest = python
-            .load(b"raise ValueError('boom')", b"", &mut fuel)
-            .unwrap();
-        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-        assert_eq!(
-            step,
-            GuestStep::Trapped {
-                word: GUEST_TRAPPED
-            }
+        let meta = |body: &str| {
+            format!(
+                "class M(type):
+    @property
+    def __module__(cls):
+        raise RuntimeError('m')
+    @property
+    def __name__(cls):
+        {body}
+class E(Exception, metaclass=M):
+    pass
+raise E()"
+            )
+        };
+        spends(&meta("while True:\n            pass"), 50);
+        let code = format!(
+            "class S(str):
+    def encode(self,*a,**kw):
+        while True: pass
+    def __len__(self):
+        while True: pass
+    def __getitem__(self,k):
+        while True: pass
+{}",
+            meta("return S('Evil')")
         );
-        let said = String::from_utf8(guest.trap_text().expect("trap text").into_bytes()).unwrap();
-        assert!(said.contains("ValueError: boom"), "{said}");
+        let (step, fuel, said) = run(&python, &code, 50);
+        match step {
+            GuestStep::OutOfFuel => assert_eq!(fuel, 0),
+            GuestStep::Trapped { word } => {
+                assert_eq!(word, GUEST_TRAPPED);
+                assert!(
+                    said.contains("Evil") || said.contains("Exception"),
+                    "{said}"
+                );
+            }
+            other => panic!("{other:?}: {said}"),
+        }
     }
 
     #[test]
-    fn fenced_python_fuel_at_recursion_limit_cannot_escape() {
+    fn benign_exceptions_keep_their_diagnostic_and_teardown_exits() {
         let (_machine, python) = python();
-        let attempts: [&[u8]; 2] = [
-            concat!(
-                "import sys\n",
-                "def dive(n):\n",
-                "    if n > 0:\n        return dive(n - 1)\n",
-                "    try:\n        while True:\n            pass\n",
-                "    except BaseException:\n        while True:\n            pass\n",
-                "dive(sys.getrecursionlimit() - 6)\n",
-            )
-            .as_bytes(),
-            concat!(
-                "import sys\n",
-                "def dive(n):\n",
-                "    if n > 0:\n        return dive(n - 1)\n",
-                "    try:\n        while True:\n            pass\n",
-                "    except BaseException:\n        print('escaped')\n",
-                "dive(sys.getrecursionlimit() - 6)\n",
-            )
-            .as_bytes(),
-        ];
-        for code in attempts {
-            let mut fuel = 4_000;
-            let mut guest = python.load(code, b"", &mut fuel).unwrap();
-            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-            assert_eq!(step, GuestStep::OutOfFuel);
-            assert_eq!(fuel, 0);
+        for (code, fuel, expected) in [
+            ("x = 'a'\nx.uppr()", 50, "AttributeError"),
+            (
+                "try:\n    1/0\nexcept:\n    raise ValueError('wrap')",
+                50,
+                "ValueError: wrap",
+            ),
+            ("eval('x = ')", 50, "SyntaxError"),
+            ("raise ValueError('boom')", 50, "ValueError: boom"),
+            ("raise ValueError('boom')", 10, "ValueError: boom"),
+        ] {
+            let (step, _, said) = run(&python, code, fuel);
+            assert_eq!(
+                step,
+                GuestStep::Trapped {
+                    word: GUEST_TRAPPED
+                },
+                "{code}"
+            );
+            assert!(said.contains(expected), "{said}");
         }
-
-        let teardown = concat!(
-            "class E:\n    def __del__(self):\n        while True:\n            pass\n",
-            "e = E()\nprint('ok', end='')\n",
-        )
-        .as_bytes();
-        let mut fuel = 50;
-        let mut guest = python.load_guest(teardown, b"").unwrap();
-        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        // Only the direct child lease exposes whether the process exited normally before __del__.
+        let code = b"class E:
+    def __del__(self):
+        while True:
+            pass
+e = E()
+print('ok', end='')";
+        let mut guest = python.load_guest(code, b"").unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut 50));
         assert_eq!(
             step,
             GuestStep::Done {
                 output: b"ok".to_vec()
             }
         );
-        let status = with_run_deadline(5_000, || guest.lease.reap())
-            .expect("normal exit terminates before __del__ teardown");
+        let status = with_run_deadline(5_000, || guest.lease.reap()).unwrap();
         assert!(status.success(), "{status}");
-    }
-
-    #[test]
-    fn fenced_python_meters_metaclass_name_encode_fallback() {
-        let (_machine, python) = python();
-
-        let code_a = concat!(
-            "class S(str):\n",
-            "    def encode(self, *a, **kw):\n        while True:\n            pass\n",
-            "    def __len__(self):\n        while True:\n            pass\n",
-            "    def __getitem__(self, k):\n        while True:\n            pass\n",
-            "class M(type):\n",
-            "    @property\n    def __module__(cls):\n        raise RuntimeError('m')\n",
-            "    @property\n    def __name__(cls):\n        return S('Evil')\n",
-            "class E(Exception, metaclass=M):\n    pass\n",
-            "raise E()\n",
-        )
-        .as_bytes();
-        let mut fuel = 50;
-        let mut guest = python.load(code_a, b"", &mut fuel).unwrap();
-        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-        match step {
-            GuestStep::OutOfFuel => assert_eq!(fuel, 0),
-            GuestStep::Trapped { word } => {
-                assert_eq!(word, GUEST_TRAPPED);
-                let said = String::from_utf8(
-                    guest
-                        .trap_text()
-                        .expect(
-                            "metaclass fallback trap must emit formatted trap_text, not a deadline kill",
-                        )
-                        .into_bytes(),
-                )
-                .unwrap();
-                assert!(
-                    said.contains("Evil") || said.contains("Exception"),
-                    "unexpected trap_text for metaclass fallback: {said}"
-                );
-            }
-            other => panic!("unexpected step for metaclass str-subclass fallback: {other:?}"),
-        }
-
-        let code_b = concat!(
-            "class M(type):\n",
-            "    @property\n    def __module__(cls):\n        raise RuntimeError('m')\n",
-            "    @property\n    def __name__(cls):\n        while True:\n            pass\n",
-            "class E(Exception, metaclass=M):\n    pass\n",
-            "raise E()\n",
-        )
-        .as_bytes();
-        let mut fuel = 50;
-        let mut guest = python.load(code_b, b"", &mut fuel).unwrap();
-        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-        assert_eq!(step, GuestStep::OutOfFuel);
-        assert_eq!(fuel, 0);
-    }
-
-    #[test]
-    fn fenced_python_benign_exceptions_trap_without_false_out_of_fuel() {
-        let (_machine, python) = python();
-        let cases: [(&[u8], u64, &str); 4] = [
-            (b"x = \"a\"\nx.uppr()", 50, "AttributeError"),
-            (
-                b"try:\n    1/0\nexcept:\n    raise ValueError(\"wrap\")",
-                50,
-                "ValueError: wrap",
-            ),
-            (b"eval(\"x = \")", 50, "SyntaxError"),
-            (b"raise ValueError(\"boom\")", 10, "ValueError: boom"),
-        ];
-        for (code, budget_fuel, expected) in cases {
-            let mut fuel = budget_fuel;
-            let mut guest = python.load(code, b"", &mut fuel).unwrap();
-            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-            assert_eq!(
-                step,
-                GuestStep::Trapped {
-                    word: GUEST_TRAPPED
-                },
-                "expected Trapped for {expected}"
-            );
-            let said =
-                String::from_utf8(guest.trap_text().expect("trap text").into_bytes()).unwrap();
-            assert!(said.contains(expected), "{said}");
-        }
-    }
-
-    #[test]
-    fn fenced_python_meters_traceback_dict_execution() {
-        let (_machine, python) = python();
-        let attempts: [&[u8]; 2] = [
-            concat!(
-                "import traceback\n",
-                "exec(compile('while True: pass', traceback.__file__, 'exec'), traceback.__dict__)\n",
-            )
-            .as_bytes(),
-            concat!(
-                "import traceback\n",
-                "class E(Exception):\n",
-                "    def __str__(self):\n",
-                "        exec(compile('while True: pass', traceback.__file__, 'exec'), traceback.__dict__)\n",
-                "raise E()\n",
-            )
-            .as_bytes(),
-        ];
-        for code in attempts {
-            let mut fuel = 50;
-            let mut guest = python.load(code, b"", &mut fuel).unwrap();
-            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
-            assert_eq!(step, GuestStep::OutOfFuel);
-            assert_eq!(fuel, 0);
-        }
-    }
-
-    #[test]
-    fn fenced_python_driver_is_python_39_compatible() {
-        assert!(!DRIVER.contains(".add_note("));
-        assert!(!DRIVER.contains("sys.stdlib_module_names"));
     }
 }

@@ -31,28 +31,10 @@ const SYNCED: [&str; 2] = ["Library/Mobile Documents", "Library/CloudStorage"];
 /// as well: each stays where it is, and a link of its name in here leads to it.
 const ICLOUD_DRIVE: &str = "Library/Mobile Documents/com~apple~CloudDocs";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Request<'a> {
-    engine: Option<&'a str>,
-    vault: Option<&'a str>,
-    no_shell_changes: bool,
-}
-
-/// The words of this form, or `None` for any other: those are the copy's, and its usage error.
-pub(super) fn parse<'a>(args: &[&'a str]) -> Option<Request<'a>> {
-    let mut request = Request::default();
-    let mut index = 0;
-    while index < args.len() {
-        match args[index] {
-            "--to" => super::take_value(args, &mut index, &mut request.engine),
-            "--path" => super::take_value(args, &mut index, &mut request.vault),
-            "--no-shell-changes" => super::take_flag(&mut index, &mut request.no_shell_changes),
-            _ => Err(()),
-        }
-        .ok()?;
-    }
-    // An engine named alone asks for one copy of the program and nothing else.
-    (request.engine.is_none() || request.vault.is_some()).then_some(request)
+    pub(super) engine: Option<&'a str>,
+    pub(super) vault: Option<&'a str>,
+    pub(super) no_shell_changes: bool,
 }
 
 /// Runs the setup. `make` makes the vault in its two folders, hands its kit to the caller and
@@ -338,37 +320,6 @@ fn enrol(file: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_forms_that_choose_a_vault_are_read_here() {
-        let request = |engine, vault, no_shell_changes| {
-            Some(Request {
-                engine,
-                vault,
-                no_shell_changes,
-            })
-        };
-        assert_eq!(parse(&[]), request(None, None, false));
-        assert_eq!(parse(&["--no-shell-changes"]), request(None, None, true));
-        assert_eq!(parse(&["--path", "v"]), request(None, Some("v"), false));
-        assert_eq!(
-            parse(&["--path", "v", "--no-shell-changes", "--to", "e"]),
-            request(Some("e"), Some("v"), true)
-        );
-        for other in [
-            &["--to", "e"][..],
-            &["--to", "e", "--no-shell-changes"],
-            &["--path"],
-            &["--path", "--no-shell-changes"],
-            &["--path", "v", "--path", "w"],
-            &["--path", "v", "--from", "r"],
-            &["--path", "v", "--shells"],
-            &["--no-shell-changes", "--no-shell-changes"],
-            &["v"],
-        ] {
-            assert_eq!(parse(other), None, "{other:?}");
-        }
-    }
 
     #[test]
     fn a_job_is_the_same_by_what_it_starts() {

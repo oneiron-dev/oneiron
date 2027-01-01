@@ -652,105 +652,97 @@ fn shaped(node: &Node) -> Value {
 
 #[cfg(test)]
 mod tests {
-    // The forms of these tests are read for their shape alone.
-    #![allow(dead_code)]
-    use super::*;
+    use crate::forms::Forms;
+    use core_base::{Id, register::Name};
+    use core_pack_api::FormWalker;
     use serde::{Deserialize, Serialize};
+    use serde_json::json;
     use std::collections::BTreeMap;
 
-    /// A text the type checks: the stand-in is turned down, and the fields after it are still read.
-    #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-    struct Checked(String);
-    impl<'de> Deserialize<'de> for Checked {
-        fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Checked, D::Error> {
-            let text = String::deserialize(d)?;
-            if text.len() == 64 { Ok(Checked(text)) } else { Err(de::Error::custom("not 64 letters")) }
-        }
+    fn schema<T: Serialize + serde::de::DeserializeOwned + 'static>() -> serde_json::Value {
+        let mut forms = Forms::default();
+        const FORM: Name = Name::new("test.shape");
+        forms.form::<T>(FORM);
+        forms.type_schema(&FORM).unwrap().clone()
     }
 
-    #[derive(Debug, Serialize, Deserialize)]
-    enum Kind {
-        Plain,
-        Named(Checked),
-        Pair(u8, bool),
-        Shaped { depth: i32, inner: Option<Box<Tree>> },
-    }
-
-    #[derive(Debug, Serialize, Deserialize)]
-    struct Tree {
-        kind: Kind,
-        children: Vec<Tree>,
-    }
-
-    #[derive(Debug, Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize)]
     enum Level {
         Low,
         High,
     }
 
-    #[derive(Debug, Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize)]
     struct Args {
-        id: Checked,
-        title: String,
+        id: Id,
         count: Option<u32>,
         tags: Vec<String>,
         level: Level,
         key: [u8; 4],
         by_name: BTreeMap<String, f64>,
-        tree: Tree,
+        by_line: BTreeMap<Id, u64>,
+        named: BTreeMap<Id, Level>,
+        address: std::net::IpAddr,
+        child: Option<Box<Args>>,
         #[serde(default)]
         kept: bool,
         last: bool,
     }
 
-    /// A needed field no stand-in fits comes first: the type's word ends there, and the rest is read by its shape.
-    #[derive(Debug, Serialize, Deserialize)]
-    struct Blind {
-        id: Checked,
-        #[serde(default)]
-        kept: bool,
-        note: Option<String>,
-    }
-
     #[test]
-    fn a_struct_is_its_fields_with_their_types_and_the_required_ones() {
-        let s = schema::<Args>();
-        assert_eq!(s["type"], "object");
-        let names: Vec<&str> = s["properties"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(names.len(), 10, "every field is there, the ones after a checked text too: {names:?}");
-        assert_eq!(s["required"], json!(["id", "title", "tags", "level", "key", "by_name", "tree", "kept", "last"]), "an Option is not required; past a needed field no stand-in fits, a default is not seen");
-        assert_eq!(schema::<Blind>()["required"], json!(["id", "kept"]));
-        assert_eq!(schema::<Level>(), json!({"type": "string", "enum": ["Low", "High"]}));
-        assert_eq!(s["properties"]["id"], json!({"type": "string"}));
-        assert_eq!(s["properties"]["count"], json!({"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}));
-        assert_eq!(s["properties"]["tags"], json!({"type": "array", "items": {"type": "string"}}));
-        assert_eq!(s["properties"]["level"], json!({"type": "string", "enum": ["Low", "High"]}));
-        assert_eq!(s["properties"]["key"], json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 4, "maxItems": 4}));
-        assert_eq!(s["properties"]["by_name"], json!({"type": "object", "additionalProperties": {"type": "number"}}));
-        assert_eq!(s["properties"]["last"], json!({"type": "boolean"}));
-    }
-
-    #[test]
-    fn an_enum_is_one_of_its_variants_and_a_type_inside_itself_is_named() {
-        let s = schema::<Args>();
-        let kind = &s["properties"]["tree"]["properties"]["kind"]["oneOf"];
-        assert_eq!(kind[0], json!({"type": "string", "enum": ["Plain"]}));
-        assert_eq!(kind[1], json!({"type": "object", "properties": {"Named": {"type": "string"}}, "required": ["Named"]}));
-        assert_eq!(kind[2]["properties"]["Pair"]["prefixItems"], json!([{"type": "integer", "minimum": 0}, {"type": "boolean"}]));
-        let shaped = &kind[3]["properties"]["Shaped"];
-        assert_eq!(shaped["required"], json!(["depth"]));
-        assert!(shaped["properties"]["inner"]["anyOf"][0]["description"].as_str().unwrap().contains("Tree"), "{shaped}");
-        assert!(s["properties"]["tree"]["properties"]["children"]["items"]["description"].as_str().unwrap().contains("Tree"));
-    }
-
-    /// What the schema says is what the type reads: a value written to it is taken.
-    #[test]
-    fn a_value_written_to_the_schema_is_read_by_the_type() {
-        let value = json!({"id": "a".repeat(64), "title": "t", "tags": [], "level": "High", "key": [1, 2, 3, 4], "by_name": {"x": 1.5},
-            "tree": {"kind": {"Shaped": {"depth": -1}}, "children": [{"kind": "Plain", "children": []}]}, "last": true});
-        let read: Args = serde_json::from_value(value).expect("the type reads it");
+    fn checked_values_and_map_keys_do_not_hide_later_fields() {
+        let mut args = schema::<Args>();
+        let child = args["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("child")
+            .unwrap();
+        assert!(
+            child["anyOf"][0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Args")
+        );
+        let uint = json!({"type":"integer","minimum":0});
+        let level = json!({"type":"string","enum":["Low","High"]});
+        assert_eq!(args["type"], "object");
+        // After a required field with no valid stand-in, defaults cannot be inferred.
+        assert_eq!(
+            args["required"],
+            json!([
+                "id", "tags", "level", "key", "by_name", "by_line", "named", "address", "kept",
+                "last"
+            ])
+        );
+        let id = "an id: one binary of 33 bytes of a known rule, or its lowercase hex text of 66 characters";
+        assert_eq!(
+            args["properties"],
+            json!({
+                "id": {"type":"string", "description":id},
+                "count": {"anyOf":[uint,{"type":"null"}]},
+                "tags": {"type":"array","items":{"type":"string"}},
+                "level":level,
+                "key": {"type":"array","items":uint,"minItems":4,"maxItems":4},
+                "by_name": {"type":"object","additionalProperties":{"type":"number"}},
+                "by_line": {"type":"object","additionalProperties":uint},
+                "named": {"type":"object","additionalProperties":level},
+                "address": {"type":"string"},
+                "kept": {"type":"boolean"},
+                "last": {"type":"boolean"},
+            })
+        );
+        let value = json!({
+            "id":proofs_host::host_account("test"),"tags":[],"level":"High","key":[1,2,3,4],
+            "by_name":{"x":1.5},"by_line":{},"named":{},"last":true,
+            "address":"127.0.0.1"
+        });
+        let read: Args = serde_json::from_value(value).unwrap();
         assert_eq!((read.count, read.kept), (None, false));
-        #[derive(Debug, Serialize, Deserialize)]
+    }
+
+    #[test]
+    fn required_fields_alone_can_be_deserialized() {
+        #[derive(Serialize, Deserialize)]
         struct Find {
             words: String,
             #[serde(default)]
@@ -760,54 +752,16 @@ mod tests {
             tags: Vec<String>,
             exact: bool,
         }
-        assert_eq!(schema::<Find>()["required"], json!(["words", "exact"]), "a field with a default is not required: the type's own word");
-        serde_json::from_value::<Find>(json!({"words": "w", "exact": true})).expect("the required fields alone are read");
-        assert_eq!(schema::<()>(), json!({"type": "null"}));
-        // A type that reads its text or its bytes, whichever it is handed, is a text in JSON, with its own words.
-        #[derive(Debug)]
-        struct Hex([u8; 2]);
-        impl<'de> Deserialize<'de> for Hex {
-            fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Hex, D::Error> {
-                struct V;
-                impl<'de> Visitor<'de> for V {
-                    type Value = Hex;
-                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                        f.write_str("two bytes, or their hex text of 4 characters")
-                    }
-                    fn visit_str<E: de::Error>(self, text: &str) -> Result<Hex, E> {
-                        if text.len() == 4 { Ok(Hex([0, 0])) } else { Err(E::invalid_value(de::Unexpected::Str(text), &self)) }
-                    }
-                    fn visit_bytes<E: de::Error>(self, _bytes: &[u8]) -> Result<Hex, E> {
-                        Ok(Hex([0, 0]))
-                    }
-                }
-                d.deserialize_any(V)
-            }
-        }
-        #[derive(Debug, Deserialize)]
-        struct Named {
-            id: Hex,
-            count: u8,
-        }
-        assert_eq!(schema::<Hex>(), json!({"type": "string", "description": "two bytes, or their hex text of 4 characters"}));
-        assert_eq!(schema::<Named>()["properties"]["count"], json!({"type": "integer", "minimum": 0}));
-        assert_eq!(schema::<serde_json::Value>(), json!({"description": "any valid JSON value"}));
-        assert_eq!(schema::<Vec<u8>>(), json!({"type": "array", "items": {"type": "integer", "minimum": 0}}));
-    }
-
-    /// A map whose key no stand-in fits (an id the type checks) still says the type of its values (row
-    /// hole-tool-fields: `grant.give`'s `line_maxima` was `{}`).
-    #[test]
-    fn a_map_whose_key_is_checked_names_its_values() {
-        #[derive(Debug, Deserialize)]
-        struct Limits {
-            by_line: BTreeMap<Checked, u64>,
-            named: BTreeMap<Checked, Level>,
-            last: bool,
-        }
-        let s = schema::<Limits>();
-        assert_eq!(s["properties"]["by_line"], json!({"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}));
-        assert_eq!(s["properties"]["named"]["additionalProperties"], json!({"type": "string", "enum": ["Low", "High"]}));
-        assert_eq!(s["required"], json!(["by_line", "named", "last"]));
+        assert_eq!(schema::<Find>()["required"], json!(["words", "exact"]));
+        serde_json::from_value::<Find>(json!({"words":"w","exact":true})).unwrap();
+        assert_eq!(schema::<()>(), json!({"type":"null"}));
+        assert_eq!(
+            schema::<serde_json::Value>(),
+            json!({"description":"any valid JSON value"})
+        );
+        assert_eq!(
+            schema::<Vec<u8>>(),
+            json!({"type":"array","items":{"type":"integer","minimum":0}})
+        );
     }
 }

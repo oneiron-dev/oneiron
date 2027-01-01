@@ -810,38 +810,8 @@ pub(super) fn receive(gate: &mut Gate, run: &Run, now: Times, ask: AskSender<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::fingerprint::Purpose;
     use proptest::prelude::*;
     use proptest::test_runner::TestRunner;
-
-    #[test]
-    fn a_gap_or_a_wrong_end_never_delivers_a_prefix() {
-        let from = MachineId(Id::of(Purpose::new("test.host.parts"), &[]));
-        let mut incoming = Incoming::default();
-        let first = numbered(frame::PART, 4, 0, b"first");
-        let second = numbered(frame::PART, 4, 1, b"second");
-        let end = numbered(frame::END, 4, 2, &[]);
-        incoming.push(from, &first[1..]);
-        assert!(incoming.end(from, &end[1..]).is_none());
-        incoming.push(from, &first[1..]);
-        incoming.push(from, &numbered(frame::PART, 4, 2, b"gap")[1..]);
-        assert!(incoming.end(from, &end[1..]).is_none());
-        incoming.push(from, &first[1..]);
-        incoming.push(from, &second[1..]);
-        assert!(
-            incoming
-                .end(from, &numbered(frame::END, 5, 2, &[])[1..])
-                .is_none()
-        );
-        incoming.push(from, &first[1..]);
-        incoming.push(from, &second[1..]);
-        let run = incoming.end(from, &end[1..]).unwrap();
-        assert_eq!(
-            (run.from, run.at, run.units),
-            (from, Some(4), vec![b"first".to_vec(), b"second".to_vec()])
-        );
-        assert!(incoming.end(from, &end[1..]).is_none());
-    }
 
     #[test]
     fn the_lots_of_a_pass_hold_every_unit_once_each_lot_within_its_bounds() {

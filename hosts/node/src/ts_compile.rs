@@ -102,87 +102,48 @@ mod tests {
     use core_pack_api::runner::GuestStep;
 
     #[test]
-    fn typed_functions_and_enums_produce_executable_javascript() {
-        let js = compile_ts_to_js(
-            r#"
+    fn typed_functions_and_top_level_returns_execute_in_javascript() {
+        let source = r#"
             interface Item { n: number }
             type Boxed<T> = { value?: T };
             enum Scale { Double = 2 }
             async function get<T>(box: Boxed<T>): Promise<T> { return box.value as T; }
+            if (!input.length) return 0;
             const item: Item = await get<Item>({ value: { n: 21 } });
-            finish(item?.n * Scale.Double);
-        "#,
-            "typed.ts",
-        )
-        .unwrap();
-        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        let fence = proofs_host::javascript::fence(fuel);
-        let mut guest = fence.load(js.as_bytes(), b"", &mut fuel).unwrap();
-        assert!(
-            matches!(guest.step(None, &mut fuel), GuestStep::Done { output } if output == b"42")
-        );
-    }
-
-    #[test]
-    fn syntax_errors_refer_to_the_original_source() {
-        let error =
-            || compile_ts_to_js("type T = number;\nconst bad: T = ;", "broken.ts").unwrap_err();
-        let first = error();
-        assert_eq!(first, error());
-        assert_eq!(first.filename, "broken.ts");
-        assert_eq!(first.line, 2);
-        assert!(!first.message.is_empty());
-    }
-
-    #[test]
-    fn compiles_ts_handler_with_top_level_return() {
-        let early = compile_ts_to_js(
-            r#"
-            interface Args { n?: number }
-            const args: Args = JSON.parse(input);
-            if (args.n === undefined) {
-                finish(null);
-                return;
+            return (item?.n * Scale.Double) as number;
+        "#;
+        let budget = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+        let fence = proofs_host::javascript::fence(budget);
+        for file in ["typed.ts", "guest.js"] {
+            let js = compile_ts_to_js(source, file).unwrap();
+            let wrapped = format!("finish(await (async () => {{ {js} }})());");
+            for (input, expected) in [("", "0"), ("x", "42")] {
+                let mut fuel = budget;
+                let mut guest = fence
+                    .load(wrapped.as_bytes(), input.as_bytes(), &mut fuel)
+                    .unwrap();
+                let step = guest.step(None, &mut fuel);
+                assert!(
+                    matches!(&step, GuestStep::Done { output } if output == expected.as_bytes()),
+                    "{step:?}"
+                );
             }
-            const doubled: number = await Promise.resolve<number>(args.n * 2);
-            finish(doubled);
-        "#,
-            "handler.ts",
-        )
-        .unwrap();
-        assert!(!early.contains("interface Args"));
-        assert!(!early.contains(": Args"));
-        assert!(!early.contains(": number"));
-        assert!(early.contains("return;"));
-        assert!(early.contains("await"));
+        }
+        let twice = "const x: number = 1; const x: number = 2; return;";
+        assert!(compile_ts_to_js(twice, "redeclared.ts").is_err());
+    }
 
-        let with_value = compile_ts_to_js(
-            r#"
-            const answer: number = await Promise.resolve<number>(42);
-            return answer as number;
-        "#,
-            "handler.ts",
-        )
-        .unwrap();
-        assert!(!with_value.contains(": number"));
-        assert!(!with_value.contains("as number"));
-        assert!(with_value.contains("return answer;"));
-
-        let snippet = compile_ts_to_js(
-            "const n: number = input.length; if (!n) { finish(0); return; } finish(n);",
-            "guest.js",
-        )
-        .unwrap();
-        assert!(!snippet.contains(": number"));
-        assert!(snippet.contains("return;"));
-
-        assert!(compile_ts_to_js("const bad: number = ; return;", "broken.ts").is_err());
-        assert!(
-            compile_ts_to_js(
-                "const x: number = 1; const x: number = 2; return;",
-                "redeclared.ts"
-            )
-            .is_err()
-        );
+    proptest::proptest! {
+        #[test]
+        fn diagnostics_name_the_original_line_and_byte_column(lines in 0..32usize, label in "[a-zé雪]{0,16}") {
+            let before = format!("/*{label}*/ const bad: number = ");
+            let source = format!("{}{before}; return;", "\n".repeat(lines));
+            let compile = || compile_ts_to_js(&source, "broken.ts").unwrap_err();
+            let error = compile();
+            proptest::prop_assert_eq!(&error, &compile());
+            proptest::prop_assert_eq!(error.filename, "broken.ts");
+            proptest::prop_assert_eq!((error.line, error.column), (lines + 1, before.len() + 1));
+            proptest::prop_assert!(!error.message.is_empty());
+        }
     }
 }

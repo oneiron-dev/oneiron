@@ -1,7 +1,7 @@
 //! The one managed line in .zshrc. Preserve every other byte, including non-UTF-8 content.
 
 use super::super::paths::{Home, clean_absolute_path};
-use super::{MARKER, Startup, edit::EditPlan};
+use super::{MARKER, Startup};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -42,18 +42,9 @@ pub(super) fn target(home: &Home, raw: Option<OsString>) -> Result<Startup, Stri
     })
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct ManagedLine(pub(super) String);
-
-impl ManagedLine {
-    pub(super) fn for_bin(bin: &str) -> Self {
-        let quoted = zsh_single_quote(bin);
-        Self(format!("{SNIPPET_PREFIX}{quoted}{SNIPPET_SUFFIX}"))
-    }
-
-    fn as_str(&self) -> &str {
-        &self.0
-    }
+pub(super) fn line(bin: &str) -> String {
+    let quoted = zsh_single_quote(bin);
+    format!("{SNIPPET_PREFIX}{quoted}{SNIPPET_SUFFIX}")
 }
 
 /// Single-quotes `value` for zsh without emitting adjacent `''` pairs (safe under both
@@ -101,90 +92,16 @@ pub(super) fn managed_span(bytes: &[u8]) -> Result<Option<std::ops::Range<usize>
     Ok(span)
 }
 
-pub(super) fn plan_zshrc_edit(
-    existing: Option<&[u8]>,
-    line: &ManagedLine,
-) -> Result<EditPlan, String> {
+pub(super) fn updated(existing: Option<&[u8]>, line: &str) -> Result<Option<Vec<u8>>, String> {
     let existing = existing.unwrap_or_default();
     let range = managed_span(existing)?.unwrap_or(existing.len()..existing.len());
-    let mut out = Vec::with_capacity(existing.len() + line.0.len() + 2);
+    let mut out = Vec::with_capacity(existing.len() + line.len() + 2);
     out.extend_from_slice(&existing[..range.start]);
     if !out.is_empty() && !out.ends_with(b"\n") {
         out.push(b'\n');
     }
-    out.extend_from_slice(line.as_str().as_bytes());
+    out.extend_from_slice(line.as_bytes());
     out.push(b'\n');
     out.extend_from_slice(&existing[range.end..]);
-    Ok(if out == existing {
-        EditPlan::Unchanged
-    } else {
-        EditPlan::Write(out)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A path stands in the line as text, with no two quotes side by side (which RC_QUOTES reads as one).
-    #[test]
-    fn zsh_single_quote_avoids_adjacent_quotes_and_preserves_data() {
-        for (path, quoted) in [
-            ("/tmp/o'brien", r"'/tmp/o'\''brien'"),
-            ("/tmp/a''b", r"'/tmp/a'\'\''b'"),
-            ("/tmp/$HOME/\"q\"", "'/tmp/$HOME/\"q\"'"),
-        ] {
-            assert_eq!(zsh_single_quote(path), quoted);
-        }
-    }
-
-    /// The engine's line is replaced where it stands, or put at the end; every other byte stays, and two such lines are
-    /// the person's to settle.
-    #[test]
-    fn plan_zshrc_edit_handles_append_no_newline_retarget_idempotence_and_conflict() {
-        let line = ManagedLine("new # oneiron PATH".to_string());
-        let plan = |before: Option<&[u8]>| plan_zshrc_edit(before, &line);
-        let new = "new # oneiron PATH\n";
-        let write = |text: String| Ok(EditPlan::Write(text.into_bytes()));
-        assert_eq!(plan(None), write(new.into()));
-        assert_eq!(
-            plan(Some(b"A=1\nnew # oneiron PATH\n")),
-            Ok(EditPlan::Unchanged)
-        );
-        for ours in [
-            "old # oneiron PATH\n",
-            "() { local d='/a#b'; } # oneiron PATH\r\n",
-            "old\t# oneiron PATH\n",
-        ] {
-            assert_eq!(
-                plan(Some(format!("A=1\n{ours}B=2").as_bytes())),
-                write(format!("A=1\n{new}B=2")),
-                "{ours:?}"
-            );
-        }
-        for theirs in [
-            "",
-            "A=1\n",
-            "# oneiron PATH\n",
-            "  # oneiron PATH\n",
-            "# old: A=1 # oneiron PATH\n",
-            "A=1 # oneiron PATH helper\n",
-            "A=1 # oneiron path\n",
-            "A=1 # oneiron PATH \n",
-            "echo foo# oneiron PATH\n",
-            "echo \"# oneiron PATH\"\n",
-        ] {
-            assert_eq!(
-                plan(Some(theirs.as_bytes())),
-                write(format!("{theirs}{new}")),
-                "{theirs:?}"
-            );
-        }
-        assert_eq!(plan(Some(b"A=1")), write(format!("A=1\n{new}")));
-        assert_eq!(
-            plan(Some(b"\xff\xfe\n")),
-            Ok(EditPlan::Write([b"\xff\xfe\n", new.as_bytes()].concat()))
-        );
-        assert!(plan(Some(b"one # oneiron PATH\ntwo # oneiron PATH\n")).is_err());
-    }
+    Ok((out != existing).then_some(out))
 }

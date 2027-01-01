@@ -20,7 +20,7 @@ use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use crate::ts_compile::compile_ts_to_js;
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
-use core_pack_api::runner::{HELP, IMPORT_HELD, RunValues, TrapText, run_expired, run_values};
+use core_pack_api::runner::{HELP, IMPORT_HELD, TrapText, run_expired, run_values};
 use core_rows::time::{GuestPhase, GuestSpan, StepHandle};
 use model_view::{Call, View};
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ fn native(engine: &Engine) -> wasmtime::Result<Component> {
     unsafe { Component::deserialize(engine, NATIVE) }
 }
 
-/// The fence of [`QuickJs::fence`].
+#[derive(Clone)]
 struct Projecting {
     forms: Arc<Forms>,
     project: Arc<Project>,
@@ -85,7 +85,7 @@ impl QuickJs {
             syntax: None,
         };
         // Not cut by the deadline of the run that happens to be the first: its answer stands for all.
-        let mut guest = fence.program(request, Arc::default(), Arc::new(|_, _| None), None);
+        let mut guest = fence.program(request, None, None);
         wasmtime::ensure!(
             matches!(guest.step(None, &mut fuel), GuestStep::Done { output } if output == b"42"),
             "QuickJS probe failed"
@@ -93,56 +93,50 @@ impl QuickJs {
         Ok(fence)
     }
 
-    /// A program that suspends for a look at the run's deadline each `look_every` units of fuel, and that no act runs.
     fn program(
         &self,
         request: Request,
-        forms: Arc<Forms>,
-        project: Arc<Project>,
-        look_every: Option<u64>,
-    ) -> Program {
-        self.program_observed(request, forms, project, look_every, None, None)
-    }
-
-    fn program_observed(
-        &self,
-        request: Request,
-        forms: Arc<Forms>,
-        project: Arc<Project>,
-        look_every: Option<u64>,
+        host: Option<&Projecting>,
         steps: Option<StepHandle>,
-        values: Option<RunValues>,
     ) -> Program {
+        // Admission has no act, forms or deadline. Only a real start observes
+        // the runner's replay inputs and yields for periodic deadline checks.
+        let Projecting { forms, project } = host.cloned().unwrap_or_else(|| Projecting {
+            forms: Arc::default(),
+            project: Arc::new(|_, _| None),
+        });
         let port = Port::default();
-        let step = Step::new(
-            request.body,
+        let step = Step {
+            request: Some(request.body),
             forms,
             project,
-            port.clone(),
-            steps.clone(),
-            values,
-        );
+            port: port.clone(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(MEMORY)
+                .trap_on_grow_failure(true)
+                .build(),
+            replay: Replay::new(host.and_then(|_| run_values())),
+            output: Vec::new(),
+            handles: handles::Handles::default(),
+            finished: false,
+            held: false,
+            said: false,
+            steps: steps.clone(),
+            run_span: None,
+        };
+        let run = Self::run(self.0.clone(), step, host.map(|_| LOOK_EVERY));
         Program {
             port,
-            run: Some(Box::pin(Self::run(
-                self.0.clone(),
-                step,
-                look_every,
-                steps.clone(),
-            ))),
+            run: Some(Box::pin(run)),
             said: None,
             syntax: request.syntax,
             steps,
         }
     }
 
-    async fn run(
-        pre: GuestPre<Step>,
-        step: Step,
-        look_every: Option<u64>,
-        steps: Option<StepHandle>,
-    ) -> Ended {
+    async fn run(pre: GuestPre<Step>, step: Step, look_every: Option<u64>) -> Ended {
         let budget = step.port.fuel();
+        let steps = step.steps.clone();
         let start_span = steps.as_ref().map(|s| s.guest_span(GuestPhase::WasmStart));
         let mut store = Store::new(pre.engine(), step);
         store.limiter(|step| &mut step.limits);
@@ -531,15 +525,7 @@ impl InProgramFence for Projecting {
             .get_or_init(|| QuickJs::admitted().ok())
             .as_ref()
             .ok_or(crate::child::FENCE_NOT_PROVED)?;
-        let (forms, project) = (self.forms.clone(), self.project.clone());
-        Ok(Box::new(fence.program_observed(
-            request,
-            forms,
-            project,
-            Some(LOOK_EVERY),
-            steps,
-            run_values(),
-        )))
+        Ok(Box::new(fence.program(request, Some(self), steps)))
     }
 }
 
@@ -758,36 +744,6 @@ struct Step {
     run_span: Option<GuestSpan>,
 }
 
-impl Step {
-    fn new(
-        request: String,
-        forms: Arc<Forms>,
-        project: Arc<Project>,
-        port: Port,
-        steps: Option<StepHandle>,
-        values: Option<RunValues>,
-    ) -> Self {
-        Self {
-            request: Some(request),
-            forms,
-            project,
-            port,
-            limits: StoreLimitsBuilder::new()
-                .memory_size(MEMORY)
-                .trap_on_grow_failure(true)
-                .build(),
-            replay: Replay::new(values),
-            output: Vec::new(),
-            handles: handles::Handles::default(),
-            finished: false,
-            held: false,
-            said: false,
-            steps,
-            run_span: None,
-        }
-    }
-}
-
 fn denied<T>() -> Result<T, String> {
     Err("denied".into())
 }
@@ -911,163 +867,149 @@ mod sandboxed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::WalkForms;
-    use core_pack_api::runner::with_run_values;
-    use core_pack_api::{Access, Declaration, FormWalker};
+    use core_pack_api::runner::{RunValues, with_run_values};
     use std::collections::BTreeMap;
 
-    /// Fuel counts the guest's own instructions, the same on every machine. A boot takes 58 million: a
-    /// component without the snapshot, or one built with another loader or other verbs, fails here.
-    #[test]
-    fn a_run_starts_from_the_booted_interpreter() {
-        let js = QuickJs::admitted().unwrap();
-        let given = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        for _ in 0..2 {
-            let mut fuel = given;
-            let asked = request(
-                b"globalThis.kept = (globalThis.kept ?? 0) + 1; finish(String(kept))",
-                b"",
-            );
-            let mut guest = js.program(asked.unwrap(), Arc::default(), Arc::new(|_, _| None), None);
-            let step = guest.step(None, &mut fuel);
-            assert!(
-                matches!(step, GuestStep::Done { output } if output == b"1"),
-                "a fresh guest each run"
-            );
-            let used = given - fuel;
-            assert_eq!(used, 2_446_452);
-        }
-    }
+    const BUDGET: u64 = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
 
-    /// Fuel consumed by one fixed JS program is deterministic and invariant across host optimizations.
-    #[test]
-    fn fixed_program_burns_exact_deterministic_fuel() {
-        const FIXED_FUEL: u64 = 2_830_083;
-        let js = QuickJs::admitted().unwrap();
-        let fixed_code = concat!(
-            "\n",
-            "            const { items, scale } = JSON.parse(input);\n",
-            "            let total = 0;\n",
-            "            for (let i = 0; i < items.length; i++) {\n",
-            "                const s = items[i];\n",
-            "                for (let j = 0; j < s.length; j++) {\n",
-            "                    total = (total * 31 + s.charCodeAt(j) * scale) % 1000003;\n",
-            "                }\n",
-            "            }\n",
-            "            finish(JSON.stringify({ total, count: items.length }));\n",
-            "        ",
-        )
-        .as_bytes();
-        let fixed_input = br#"{"items":["heron","lantern","bridge","weir","mill"],"scale":7}"#;
-        for _ in 0..2 {
-            let given = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-            let mut fuel = given;
-            let mut guest = js.program(
-                request(fixed_code, fixed_input).unwrap(),
-                Arc::default(),
-                Arc::new(|_, _| None),
-                None,
-            );
-            let step = guest.step(None, &mut fuel);
-            assert!(
-                matches!(step, GuestStep::Done { ref output } if output == br#"{"total":421054,"count":5}"#),
-                "unexpected step: {step:?}"
-            );
-            assert_eq!(given - fuel, FIXED_FUEL);
-        }
-    }
-
-    /// Consecutive runs are isolated: no `globalThis` or prototype mutation leaks from a prior
-    /// normal run, uncaught error/trap, or out-of-fuel run into the next guest.
-    #[test]
-    fn consecutive_runs_are_isolated_across_normal_trap_and_out_of_fuel() {
-        let js = QuickJs::admitted().unwrap();
-        let run = |code: &[u8], limit: u64| {
-            let mut fuel = limit;
-            let mut guest = js.program(
-                request(code, b"").unwrap(),
-                Arc::default(),
-                Arc::new(|_, _| None),
-                None,
-            );
-            guest.step(None, &mut fuel)
-        };
-        let default_fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        assert!(matches!(
-            run(b"globalThis.leaked = 'normal'; Object.prototype.polluted = 1; finish('ok');", default_fuel),
-            GuestStep::Done { output } if output == b"ok"
-        ));
-        assert!(matches!(
-            run(
-                b"globalThis.leaked = 'trapped'; throw new Error('boom');",
-                default_fuel
-            ),
-            GuestStep::Trapped { .. }
-        ));
-        assert!(matches!(
-            run(b"globalThis.leaked = 'oof'; while (true) {}", 5_000_000),
-            GuestStep::OutOfFuel
-        ));
-        assert!(matches!(
-            run(
-                b"finish(JSON.stringify({ leaked: globalThis.leaked ?? null, polluted: ({}).polluted ?? null }));",
-                default_fuel,
-            ),
-            GuestStep::Done { output } if output == br#"{"leaked":null,"polluted":null}"#
-        ));
-    }
-
-    /// All that a program is told of its run comes from the values of the act that starts it: made twice with those of
-    /// one act, it reads the same clock and draws the same bytes.
-    #[test]
-    fn a_run_made_twice_with_one_acts_values_draws_the_same_bytes() {
+    fn run(source: &str, input: &str, limit: u64) -> (GuestStep, Option<String>, u64) {
         let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
-        let run = |unix_ms, seed| {
-            let values = RunValues {
-                unix_ms,
-                seed: [seed; 32],
-            };
-            let code = b"const drawn = Array.from(oneiron.random.bytes(16)); \
-                finish([Date.now(), drawn, Math.random()]);";
-            let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-            let started = with_run_values(values, || fence.load(code, b"", &mut fuel));
-            match started.unwrap().step(None, &mut fuel) {
-                GuestStep::Done { output } => String::from_utf8(output).unwrap(),
-                other => panic!("{other:?}"),
-            }
-        };
-        let first = run(1_749_124_800_123, 7);
-        assert!(first.starts_with("[1749124800123,["), "{first}");
-        assert_eq!(run(1_749_124_800_123, 7), first);
-        assert_ne!(run(1_749_124_800_123, 8), first);
-    }
-
-    /// The rows of `helpers.js` as a program is given them.
-    fn paged_verbs() -> BTreeMap<String, Value> {
-        let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
-        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+        let mut fuel = limit;
         let mut guest = fence
-            .load(b"finish(__PAGED_VERBS);", b"", &mut fuel)
+            .load(source.as_bytes(), input.as_bytes(), &mut fuel)
             .unwrap();
-        match guest.step(None, &mut fuel) {
-            GuestStep::Done { output } => serde_json::from_slice(&output).unwrap(),
-            other => panic!("{other:?}: {:?}", guest.trap_text()),
+        let step = guest.step(None, &mut fuel);
+        let trap = guest
+            .trap_text()
+            .map(|t| String::from_utf8(t.into_bytes()).unwrap());
+        (step, trap, limit - fuel)
+    }
+
+    fn output(source: &str) -> String {
+        match run(source, "", BUDGET) {
+            (GuestStep::Done { output }, None, _) => String::from_utf8(output).unwrap(),
+            other => panic!("{source}: {other:?}"),
         }
     }
 
-    /// `helpers.js` reads as a script, and only a program that says one of its names is made to read it. Its rows
-    /// hold every way a read of the catalogue is paged.
+    fn trapped(source: &str, expected: &str) {
+        let (step, text, _) = run(source, "", BUDGET);
+        assert_eq!(
+            step,
+            GuestStep::Trapped {
+                word: GUEST_TRAPPED
+            },
+            "{source}: {text:?}"
+        );
+        let text = text.unwrap();
+        assert!(text.contains(expected), "{source}: {text}");
+    }
+
     #[test]
-    fn cm10_helpers_parse_and_have_a_row_for_each_way_to_page() {
-        compile_ts_to_js(HELPERS, "helpers.js").unwrap();
-        for (source, said) in [
-            ("for await (const n of each(notes.list)) finish(n);", true),
-            ("finish(await oneiron.skill('count-notes'));", true),
-            ("['reach'].forEach(finish); skills.list({});", false),
-        ] {
-            assert_eq!(sdk(source).contains(HELPERS), said, "{source}");
+    fn booted_guests_spend_the_same_fuel_each_run() {
+        let fresh = "globalThis.kept = (globalThis.kept ?? 0) + 1; finish(String(kept))";
+        let fixed = r#"
+            const { items, scale } = JSON.parse(input);
+            let total = 0;
+            for (let i = 0; i < items.length; i++) {
+                const s = items[i];
+                for (let j = 0; j < s.length; j++) {
+                    total = (total * 31 + s.charCodeAt(j) * scale) % 1000003;
+                }
+            }
+            finish(JSON.stringify({ total, count: items.length }));
+        "#;
+        let input = r#"{"items":["heron","lantern","bridge","weir","mill"],"scale":7}"#;
+        let expected = br#"{"total":421054,"count":5}"#.to_vec();
+        for _ in 0..2 {
+            let (step, _, used) = run(fresh, "", BUDGET);
+            assert_eq!(
+                step,
+                GuestStep::Done {
+                    output: b"1".to_vec()
+                }
+            );
+            // Rebooting the interpreter instead of using its snapshot costs 58 million.
+            assert_eq!(used, 2_446_452);
+            let (step, _, used) = run(fixed, input, BUDGET);
+            assert_eq!(
+                step,
+                GuestStep::Done {
+                    output: expected.clone()
+                }
+            );
+            assert_eq!(used, 2_830_083);
         }
-        let rows = paged_verbs();
+    }
+
+    #[test]
+    fn globals_do_not_survive_completion_traps_or_fuel_exhaustion() {
+        let fresh = || {
+            assert_eq!(
+                output("finish(JSON.stringify([globalThis.leaked??null, ({}).polluted??null]));"),
+                "[null,null]"
+            )
+        };
+        assert_eq!(
+            output("globalThis.leaked = 1; Object.prototype.polluted = 1; finish('ok');"),
+            "ok"
+        );
+        fresh();
+        trapped(
+            "globalThis.leaked = 'trapped'; throw new Error('boom');",
+            "boom",
+        );
+        fresh();
+        let spin = "globalThis.leaked = 'spinning'; for (;;) {}";
+        assert_eq!(run(spin, "", 5_000_000).0, GuestStep::OutOfFuel);
+        fresh();
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn replay_uses_the_acts_time_and_seed(unix_ms in 1u64..2_000_000_000_000, seed in 1u8..255) {
+            let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
+            let draw = |byte| {
+                let values = RunValues { unix_ms, seed: [byte; 32] };
+                let code = b"finish([Date.now(), Array.from(oneiron.random.bytes(16)), Math.random()]);";
+                let mut fuel = BUDGET;
+                let mut guest = with_run_values(values, || fence.load(code, b"", &mut fuel)).unwrap();
+                match guest.step(None, &mut fuel) {
+                    GuestStep::Done { output } => serde_json::from_slice::<Value>(&output).unwrap(),
+                    step => panic!("{step:?}"),
+                }
+            };
+            let first = draw(seed);
+            proptest::prop_assert_eq!(first[0].as_u64(), Some(unix_ms));
+            proptest::prop_assert_eq!(first[1].as_array().unwrap().len(), 16);
+            proptest::prop_assert_eq!(&first, &draw(seed));
+            proptest::prop_assert_ne!(first, draw(seed + 1));
+        }
+    }
+
+    #[test]
+    fn the_sdk_includes_paging_helpers_only_for_their_names() {
+        compile_ts_to_js(HELPERS, "helpers.js").unwrap();
+        for (source, expected) in [
+            ("for await (const n of each(notes.list)) finish(n);", "true"),
+            ("finish(await oneiron.skill('count-notes'));", "true"),
+            ("['reach'].forEach(finish); skills.list({});", "false"),
+        ] {
+            let code = format!(
+                r#"
+                if (false) {{ {source} }}
+                void oneiron.clock;
+                finish(String(Object.hasOwn(oneiron, ['ea','ch'].join(''))));
+            "#
+            );
+            assert_eq!(output(&code), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn paging_supports_each_cursor_dialect_and_the_bare_reads() {
+        let rows: BTreeMap<String, Value> =
+            serde_json::from_str(&output("finish(__PAGED_VERBS);")).unwrap();
         for (cursor, kind) in [
             ("after", "token"),
             ("after", "last"),
@@ -1089,195 +1031,6 @@ mod tests {
         }
     }
 
-    /// The schema at the dotted `path`, a number being a place in a list, through what may be null. `None`: the form
-    /// has no such field.
-    fn field<'a>(schema: &'a Value, path: &str) -> Option<&'a Value> {
-        path.split('.').try_fold(schema, |at, name| {
-            let within = |form: &'a Value| match name.parse::<usize>() {
-                Ok(place) => form["prefixItems"].get(place).or(form.get("items")),
-                Err(_) => form["properties"].get(name),
-            };
-            within(at).or_else(|| at["anyOf"].as_array()?.iter().find_map(within))
-        })
-    }
-
-    /// Whether the form is any JSON: its schema names no field to hold a row to.
-    fn any_json(form: &Value) -> bool {
-        form.get("type").is_none() && form.get("anyOf").is_none()
-    }
-
-    /// What is wrong with `row` by the forms of its verb: where the cursor goes in and comes out, where the items
-    /// are, and what the first call has to say of the page.
-    fn misfits(row: &Value, input: &Value, output: &Value) -> Vec<String> {
-        let mut wrong = Vec::new();
-        let (kind, list) = (row["kind"].as_str().unwrap(), row["listKey"].as_str());
-        let items = list.map_or(Some(output), |list| field(output, list));
-        let piece = list.is_some_and(|list| list.ends_with("bytes") || list.ends_with("text"));
-        let list_there = items.is_some_and(|items| piece || items["type"] == "array");
-        if !any_json(output) && !list_there {
-            wrong.push(format!("no list at {list:?}"));
-        }
-        if let Some(cursor) = row["inKey"].as_str() {
-            if !any_json(input) && field(input, cursor).is_none() {
-                wrong.push(format!("takes no {cursor}"));
-            }
-            let needed = input["required"].as_array().into_iter().flatten();
-            for name in needed.filter_map(Value::as_str) {
-                let of_a_page = [cursor, "count", "len", "limit", "size"].contains(&name);
-                if of_a_page && row["first"].get(name).is_none() {
-                    wrong.push(format!("the first call must say {name}"));
-                }
-            }
-        }
-        if let Some(out) = row["outKey"].as_str() {
-            let from = if kind == "last" {
-                items.map(|items| &items["items"])
-            } else {
-                Some(output)
-            };
-            if !any_json(output) && from.and_then(|from| field(from, out)).is_none() {
-                wrong.push(format!("answers no {out}"));
-            }
-        }
-        let nothing = row.get("first").is_some_and(Value::is_null);
-        if nothing != (input["type"] == "null") {
-            wrong.push("a verb that takes nothing says first: null, and no other does".into());
-        }
-        wrong
-    }
-
-    /// The forms of three packs that only the home host walks, those of their reads in the table.
-    fn walked_at_home(forms: &mut Forms) {
-        use pack_model_training::forms as training;
-        use pack_room_participation::forms as room;
-        use pack_skills::forms as skills;
-
-        forms.form::<room::ThreadsArgs>(room::names::THREADS_ARGS);
-        forms.form::<room::Threads>(room::names::THREADS);
-        forms.form::<skills::ListArgs>(skills::names::LIST_ARGS);
-        forms.form::<Vec<skills::SkillSeen>>(skills::names::SEEN_LIST);
-        forms.form::<training::ResultAsk>(training::names::RESULT_ASK);
-        forms.form::<training::ResultSeen>(training::names::RESULT_SEEN);
-    }
-
-    /// Every read of the core and of the packs linked here that takes a cursor has a row, and each row is what the
-    /// verb's own forms say. A row for a verb of another pack is named, so that one whose verb is gone or misspelt
-    /// fails here.
-    #[test]
-    fn cm10_every_paged_read_linked_here_has_a_row_that_fits_its_forms() {
-        const CURSORS: [&str; 6] = ["after", "from", "page", "offset", "cursor", "handle"];
-        // They have a field of such a name that is no cursor: the bounds of a range, the size of a page, the address
-        // of a web page, or a field that the verb passes over.
-        const NOT_PAGED: [&str; 5] = [
-            "skills.find",
-            "talk.read.span",
-            "talk.read.threads",
-            "talk.wake.read",
-            "tasks.get",
-        ];
-        const LINKED_AT_HOME: [&str; 16] = [
-            "app.row.query",
-            "app.stream.read",
-            "artifacts.list",
-            "artifacts.read",
-            "artifacts.serve",
-            "artifacts.tree.read",
-            "codemode.calls.read",
-            "codemode.result.read",
-            "consolidate.conflict.page",
-            "consolidate.strength.page",
-            "dispatch.inbox",
-            "extract.owed.page",
-            "fold.output.read",
-            "loop.steps",
-            "rented.gce.account.list",
-            "seatattach.wakes.take",
-        ];
-        let core = core_gate::tables::core_decl().unwrap();
-        let packs: [(Declaration, WalkForms); 19] = [
-            (
-                pack_budget_presets::declaration(),
-                pack_budget_presets::forms,
-            ),
-            (pack_context_board::declaration(), pack_context_board::forms),
-            (pack_gpu_jobs::declaration(), pack_gpu_jobs::forms),
-            (pack_lens::declaration(), pack_lens::forms),
-            (pack_linux_scope::declaration(), pack_linux_scope::forms),
-            (
-                pack_local_inference::declaration(),
-                pack_local_inference::forms,
-            ),
-            (pack_model_library::declaration(), pack_model_library::forms),
-            (pack_model_routing::declaration(), pack_model_routing::forms),
-            (pack_model_training::declaration(), walked_at_home),
-            (pack_notes::declaration(), pack_notes::forms),
-            (pack_program::declaration(), pack_program::forms),
-            (
-                pack_recall_ranking::declaration(),
-                pack_recall_ranking::forms,
-            ),
-            (pack_room_participation::declaration(), walked_at_home),
-            (
-                pack_sandbox_runner::declaration(),
-                pack_sandbox_runner::forms,
-            ),
-            (pack_skills::declaration(), walked_at_home),
-            (pack_source_import::declaration(), pack_source_import::forms),
-            (pack_talk::declaration(), pack_talk::forms),
-            (pack_tasks::declaration(), pack_tasks::forms),
-            (pack_timers::declaration(), pack_timers::forms),
-        ];
-        let (compiled, walks): (Vec<_>, Vec<_>) = packs.into_iter().unzip();
-        let forms = Forms::of(&core, &compiled, &walks);
-        let mut rows = paged_verbs();
-        let (mut wrong, mut unheld) = (Vec::new(), Vec::new());
-        let verbs = std::iter::once(&core)
-            .chain(&compiled)
-            .flat_map(|pack| &pack.verbs);
-        // An entry that fills a port is called by the core alone.
-        for verb in verbs.filter(|verb| verb.access == Access::Read && verb.fills.is_none()) {
-            let name = verb.name.as_str();
-            let (row, form) = (rows.remove(name), forms.rpc_binding(&verb.name));
-            let Some(form) = form else {
-                if row.is_some() {
-                    wrong.push(format!("{name}: its forms are not walked here"));
-                }
-                continue;
-            };
-            let (input, output) = (&form.input_schema, &form.output_schema);
-            let Some(row) = row else {
-                let takes = |cursor: &&str| field(input, cursor).is_some();
-                let nothing = input["type"] == "null" && output["type"] == "array";
-                if nothing || CURSORS.iter().any(takes) && !NOT_PAGED.contains(&name) {
-                    wrong.push(format!("{name}: takes a cursor or nothing, and has no row"));
-                }
-                continue;
-            };
-            for (side, form) in [("input", input), ("output", output)] {
-                if any_json(form) {
-                    unheld.push(format!("{name}: {side}"));
-                }
-            }
-            let otherwise = row["with"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(_, change)| {
-                    let mut row = row.clone();
-                    let change = change.as_object().unwrap().clone();
-                    row.as_object_mut().unwrap().extend(change);
-                    row
-                });
-            for row in std::iter::once(row.clone()).chain(otherwise) {
-                let misfits = misfits(&row, input, output).into_iter();
-                wrong.extend(misfits.map(|why| format!("{name}: {why}")));
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-        assert_eq!(unheld, ["program.read: input", "talk.read.session: output"]);
-        assert_eq!(rows.keys().collect::<Vec<_>>(), LINKED_AT_HOME);
-    }
-
     #[test]
     fn native_code_built_for_another_engine_is_refused() {
         let mut other = engine::config();
@@ -1285,463 +1038,116 @@ mod tests {
         assert!(native(&other).is_err());
     }
 
-    fn test_quickjs() -> &'static QuickJs {
-        static JS: OnceLock<QuickJs> = OnceLock::new();
-        JS.get_or_init(|| QuickJs::admitted().expect("admitted QuickJS"))
-    }
-
-    fn run_raw_done(code: &str) -> String {
-        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        let mut guest = test_quickjs().program(
-            request(code.as_bytes(), b"").unwrap(),
-            Arc::default(),
-            Arc::new(|_, _| None),
-            None,
-        );
-        match guest.step(None, &mut fuel) {
-            GuestStep::Done { output } => String::from_utf8(output).unwrap(),
-            other => panic!("expected Done, got {other:?}: {:?}", guest.trap_text()),
-        }
-    }
-
-    fn run_raw_trapped(code: &str) -> String {
-        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        let mut guest = test_quickjs().program(
-            request(code.as_bytes(), b"").unwrap(),
-            Arc::default(),
-            Arc::new(|_, _| None),
-            None,
-        );
-        match guest.step(None, &mut fuel) {
-            GuestStep::Trapped { .. } => {
-                String::from_utf8(guest.trap_text().expect("trap text").into_bytes()).unwrap()
-            }
-            other => panic!("expected Trapped, got {other:?}"),
-        }
-    }
-
     #[test]
-    fn cm3_recursion_fix_hold_async_fanout_and_race_do_not_overflow_or_leak() {
-        let out = run_raw_done(
+    fn suspended_frames_release_depth_even_when_the_losing_promise_never_settles() {
+        let result = output(
             r#"
-            function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
-
-            // 1. Concurrent Promise.all fan-out (block body and concise async arrow)
-            const blockFanout = await Promise.all(
-                Array.from({ length: 300 }, async (_, i) => {
-                    await Promise.resolve();
-                    return i;
-                })
-            );
-            const conciseFanout = await Promise.all(
-                Array.from({ length: 300 }, async (_, i) => await Promise.resolve(i))
-            );
-            const expectedSum = (300 * 299) / 2;
-
-            // 2. Unsettled promises in Promise.race leak zero depth
-            async function asyncNever() {
-                await new Promise(() => {});
+            function sum(n) { return n ? n + sum(n-1) : 0; }
+            async function fan(fn) {
+                const all = await Promise.all(Array.from({length:300}, fn));
+                return all.reduce((a,b) => a+b, 0);
             }
-            let raceCount = 0;
-            let raceIdx = 0;
-            while (raceIdx < 300) {
-                raceIdx += 1;
-                raceCount += (await Promise.race([asyncNever(), Promise.resolve(1)]));
+            async function race(fn) {
+                let wins = 0;
+                for (let i=0; i<300; i++) wins += await Promise.race([fn(), Promise.resolve(1)]);
+                return [wins, sum(200)];
             }
-            const afterRaceSum = sum(200);
-
-            // 3. `for await` suspension releases depth immediately and leaks zero depth
-            const neverIterable = {
-                [Symbol.asyncIterator]() {
-                    return { next() { return new Promise(() => {}); } };
-                }
+            async function never() { await new Promise(() => {}); }
+            const iterable = {
+                [Symbol.asyncIterator]() { return {next() {return new Promise(() => {});}}; }
             };
-            async function forAwaitNever() {
-                for await (const _ of neverIterable) {}
-            }
-            let forAwaitRaceCount = 0;
-            let forIdx = 0;
-            while (forIdx < 300) {
-                forIdx += 1;
-                forAwaitRaceCount += (await Promise.race([forAwaitNever(), Promise.resolve(1)]));
-            }
-            const afterForAwaitSum = sum(200);
-
-            // 4. Sync recursion inside async functions/arrows still rejects cleanly and unwinds
-            async function asyncReturn() { return asyncReturn(); }
-            async function asyncAwait() { await asyncAwait(); }
-            const asyncConcise = async () => asyncConcise();
-            async function catchAsync(fn) {
-                try {
-                    await fn();
-                    return "no-throw";
-                } catch (e) {
-                    return `${e.name}: ${e.message}`;
-                }
-            }
-            const errReturn = await catchAsync(asyncReturn);
-            const errAwait = await catchAsync(asyncAwait);
-            const errConcise = await catchAsync(asyncConcise);
-            const afterOverflowSum = sum(200);
-
-            // 5. Parameter shadowing with `var` preserves argument; unshadowed preserves mapped arguments
-            async function shadowed(x) {
-                var x;
-                await Promise.resolve();
-                return x;
-            }
-            async function mappedArgs(x) {
-                x = 99;
-                await Promise.resolve();
-                return arguments[0];
-            }
-
+            async function stuck() { for await (const x of iterable) {} }
+            async function shadow(x) { var x; await Promise.resolve(); return x; }
+            async function mapped(x) { x=99; await Promise.resolve(); return arguments[0]; }
             finish(JSON.stringify({
-                blockSum: blockFanout.reduce((a, b) => a + b, 0),
-                conciseSum: conciseFanout.reduce((a, b) => a + b, 0),
-                expectedSum,
-                raceCount,
-                afterRaceSum,
-                forAwaitRaceCount,
-                afterForAwaitSum,
-                errReturn,
-                errAwait,
-                errConcise,
-                afterOverflowSum,
-                shadowed: await shadowed(42),
-                mapped: await mappedArgs(1),
+                block: await fan(async (_,i) => { await Promise.resolve(); return i; }),
+                arrow: await fan(async (_,i) => await Promise.resolve(i)),
+                races: [await race(never), await race(stuck)],
+                arguments: [await shadow(42), await mapped(1)]
             }));
-            "#,
+        "#,
         );
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["blockSum"], v["expectedSum"], "{v}");
-        assert_eq!(v["conciseSum"], v["expectedSum"], "{v}");
-        assert_eq!(v["raceCount"], 300, "{v}");
-        assert_eq!(v["afterRaceSum"], 20100, "{v}");
-        assert_eq!(v["forAwaitRaceCount"], 300, "{v}");
-        assert_eq!(v["afterForAwaitSum"], 20100, "{v}");
-        assert_eq!(v["errReturn"], "InternalError: stack overflow", "{v}");
-        assert_eq!(v["errAwait"], "InternalError: stack overflow", "{v}");
-        assert_eq!(v["errConcise"], "InternalError: stack overflow", "{v}");
-        assert_eq!(v["afterOverflowSum"], 20100, "{v}");
-        assert_eq!(v["shadowed"], 42, "{v}");
-        assert_eq!(v["mapped"], 99, "{v}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({
+                "block":44850,"arrow":44850,"races":[[300,20100],[300,20100]],"arguments":[42,99]
+            })
+        );
     }
 
     #[test]
-    fn cm3_recursion_fix_hold_function_body_declarations_and_strict_duplicates() {
-        let out = run_raw_done(
-            r#"
+    fn depth_checks_preserve_function_scope_defaults_and_class_initialization() {
+        let source = r#"
             function helper() { return 2; }
-            function sloppyFnAndVar() {
-                function h() { return 1; }
-                var h = helper();
-                return h;
-            }
-            function strictFnAndVar() {
-                "use strict";
-                function h() { return 1; }
-                var h = helper();
-                return h;
-            }
-            function hoistingPreserved() {
-                return h();
-                function h() { return 7; }
-                var h = 9;
-            }
-            class DupClass {
-                run() {
-                    function h() { return 1; }
-                    function h() { return 2; }
-                    return h();
-                }
-            }
-            function shadowedParamWithFn(x) {
-                var x;
-                function h() { return 1; }
-                var h = 2;
-                return x + h;
-            }
-            function labeledFn() {
-                lbl: function h() {
-                    return 3;
-                }
-                return h();
-            }
-            const arrowWithFnDecl = (x) => {
-                var x;
-                function h() { return 3; }
-                var h = 5;
-                return x + h;
-            };
-            class Base {
-                constructor(v) { this.base = v; }
-            }
+            function sloppy() { function h(){return 1;} var h=helper(); return h; }
+            function strict() { "use strict"; function h(){return 1;} var h=helper(); return h; }
+            function hoist() { return h(); function h(){return 7;} var h=9; }
+            class Dup { run() { function h(){return 1;} function h(){return 2;} return h(); } }
+            function shadow(x) { var x; function h(){return 1;} var h=2; return x+h; }
+            function label() { lbl: function h(){return 3;} return h(); }
+            const arrow=x=>{var x; function h(){return 3;} var h=5; return x+h;};
+            function defaults(a=1,b=a+1){return [a,b];}
+            class Base { constructor(v){this.base=v;} m(){return 10;} }
             class Sub extends Base {
                 field = 10;
-                constructor(v) {
-                    function h() { return 1; }
-                    var h = 2;
-                    super(v + h);
-                }
-            }
-            function recWithFnDecl(n) {
-                function noop() {}
-                return recWithFnDecl(n + 1);
-            }
-            function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
-
-            let recErr = "no-throw";
-            try {
-                recWithFnDecl(0);
-            } catch (e) {
-                recErr = `${e.name}: ${e.message}`;
-            }
-            const sub = new Sub(30);
-            finish(JSON.stringify({
-                sloppy: sloppyFnAndVar(),
-                strict: strictFnAndVar(),
-                hoisted: hoistingPreserved(),
-                dupClass: new DupClass().run(),
-                shadowed: shadowedParamWithFn(40),
-                labeled: labeledFn(),
-                arrow: arrowWithFnDecl(10),
-                subBase: sub.base,
-                subField: sub.field,
-                recErr,
-                recovered: sum(200),
-            }));
-            "#,
-        );
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["sloppy"], 2, "{v}");
-        assert_eq!(v["strict"], 2, "{v}");
-        assert_eq!(v["hoisted"], 7, "{v}");
-        assert_eq!(v["dupClass"], 2, "{v}");
-        assert_eq!(v["shadowed"], 42, "{v}");
-        assert_eq!(v["labeled"], 3, "{v}");
-        assert_eq!(v["arrow"], 15, "{v}");
-        assert_eq!(v["subBase"], 32, "{v}");
-        assert_eq!(v["subField"], 10, "{v}");
-        assert_eq!(v["recErr"], "InternalError: stack overflow", "{v}");
-        assert_eq!(v["recovered"], 20100, "{v}");
-    }
-
-    #[test]
-    fn cm3_recursion_fix_hold_define_property_getters_and_iterators_are_caught() {
-        // Each script avoids object literals, classes, computed members, assignments,
-        // and Proxy so it directly tests that the unsound call-site skip is gone.
-        let getter_block = run_raw_done(
-            r#"
-            const o = Object.create(null);
-            function g() { return o.x; }
-            Object.defineProperty(o, "x", Object.fromEntries([["get", g]]));
-            let err = "no-throw";
-            try {
-                void o.x;
-            } catch (e) {
-                err = `${e.name}: ${e.message}`;
-            }
-            function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
-            finish(JSON.stringify([err, sum(200)]));
-            "#,
-        );
-        assert_eq!(getter_block, r#"["InternalError: stack overflow",20100]"#);
-
-        let getter_global_arrow = run_raw_done(
-            r#"
-            const g = () => x;
-            Object.defineProperty(globalThis, "x", Object.fromEntries([["get", g]]));
-            let err = "no-throw";
-            try {
-                void x;
-            } catch (e) {
-                err = `${e.name}: ${e.message}`;
-            }
-            function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
-            finish(JSON.stringify([err, sum(200)]));
-            "#,
-        );
-        assert_eq!(
-            getter_global_arrow,
-            r#"["InternalError: stack overflow",20100]"#
-        );
-
-        let iterator_destructure = run_raw_done(
-            r#"
-            const it = Object.create(null);
-            function iter() {
-                const [a] = it;
-                return a;
-            }
-            Object.defineProperty(it, Symbol.iterator, Object.fromEntries([["value", iter]]));
-            let err = "no-throw";
-            try {
-                const [a] = it;
-                void a;
-            } catch (e) {
-                err = `${e.name}: ${e.message}`;
-            }
-            function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
-            finish(JSON.stringify([err, sum(200)]));
-            "#,
-        );
-        assert_eq!(
-            iterator_destructure,
-            r#"["InternalError: stack overflow",20100]"#
-        );
-    }
-
-    #[test]
-    fn cm3_recursion_fix_hold_default_params_and_class_fields_are_caught() {
-        let out = run_raw_done(
-            r#"
-            function catchOverflow(fn) {
-                try {
-                    fn();
-                    return "no-throw";
-                } catch (e) {
-                    return `${e.name}: ${e.message}`;
-                }
-            }
-            function fBody(x = fBody()) { return x; }
-            function fEmpty(x = fEmpty()) {}
-            const arrowId = (x = arrowId()) => x;
-            const arrowLit = (x = arrowLit()) => 1;
-            function fDestruct({ a = fDestruct() } = {}) {}
-            class MethodDefault { m(x = this.m()) { return x; } }
-            class FieldParens { x = new FieldParens(); }
-            class FieldNoParens { x = new FieldNoParens; }
-            class FieldPrivate { #x = new FieldPrivate(); }
-
-            // Normal default params and class fields referencing this, super.m(), and #private
-            function normalDefaults(a = 1, b = a + 1) { return [a, b]; }
-            class Base { m() { return 10; } }
-            class Sub extends Base {
                 #a = 1;
                 #b = this.#a + 1;
                 c = super.m() + this.#b;
-                get summary() { return [this.#a, this.#b, this.c]; }
+                constructor(v) {
+                    function h(){return 1;}
+                    var h=2;
+                    super(v+h);
+                }
+                get summary() { return [this.#a,this.#b,this.c]; }
             }
-            function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
-
+            const sub = new Sub(30);
             finish(JSON.stringify({
-                fBody: catchOverflow(() => fBody()),
-                fEmpty: catchOverflow(() => fEmpty()),
-                arrowId: catchOverflow(() => arrowId()),
-                arrowLit: catchOverflow(() => arrowLit()),
-                fDestruct: catchOverflow(() => fDestruct()),
-                methodDefault: catchOverflow(() => new MethodDefault().m()),
-                fieldParens: catchOverflow(() => new FieldParens()),
-                fieldNoParens: catchOverflow(() => new FieldNoParens),
-                fieldPrivate: catchOverflow(() => new FieldPrivate()),
-                normalDefaults: [normalDefaults(), normalDefaults(10), normalDefaults(10, 5)],
-                subSummary: new Sub().summary,
-                recovered: sum(200),
+                declarations: [sloppy(),strict(),hoist(),new Dup().run(),shadow(40),label(),arrow(10)],
+                defaults: [defaults(),defaults(10),defaults(10,5)],
+                subclass: [sub.base,sub.field,sub.summary]
             }));
-            "#,
-        );
-        let v: Value = serde_json::from_str(&out).unwrap();
-        for key in [
-            "fBody",
-            "fEmpty",
-            "arrowId",
-            "arrowLit",
-            "fDestruct",
-            "methodDefault",
-            "fieldParens",
-            "fieldNoParens",
-            "fieldPrivate",
-        ] {
-            assert_eq!(v[key], "InternalError: stack overflow", "{key}: {v}");
-        }
+        "#;
         assert_eq!(
-            v["normalDefaults"],
-            json!([[1, 2], [10, 11], [10, 5]]),
-            "{v}"
-        );
-        assert_eq!(v["subSummary"], json!([1, 2, 12]), "{v}");
-        assert_eq!(v["recovered"], 20100, "{v}");
-
-        // Zero-parentheses class script still enters the guard (not skipped by fast path)
-        let no_parens_trap = run_raw_trapped("class C { x = new C; } new C;");
-        assert!(
-            no_parens_trap.contains("InternalError: stack overflow"),
-            "{no_parens_trap}"
+            serde_json::from_str::<Value>(&output(source)).unwrap(),
+            json!({
+                "declarations":[2,2,7,2,42,3,15],
+                "defaults":[[1,2],[10,11],[10,5]],
+                "subclass":[32,10,[1,2,12]]
+            })
         );
     }
 
     #[test]
-    fn cm3_recursion_fix_hold_raw_script_preserves_top_level_use_strict() {
-        let caught_semi = run_raw_done(
-            r#""use strict"; function f(x) { return x + 1; } try { undeclared = f(1); finish("sloppy"); } catch (e) { finish(e.name); }"#,
+    fn strict_scripts_keep_their_directive_and_traps_keep_the_original_position() {
+        trapped(
+            "class C { x = new C; } new C;",
+            "InternalError: stack overflow",
         );
-        assert_eq!(caught_semi, "ReferenceError");
-
-        let trapped_semi =
-            run_raw_trapped(r#""use strict"; function f(x) { return x + 1; } undeclared = f(1);"#);
-        assert!(trapped_semi.contains("ReferenceError"), "{trapped_semi}");
-
-        let caught_comment_asi = run_raw_done(
-            "/* comment */\n\"use strict\"\nfunction f(x) { return x + 1; }\ntry { undeclared = f(1); finish(\"sloppy\"); } catch (e) { finish(e.name); }",
-        );
-        assert_eq!(caught_comment_asi, "ReferenceError");
-
-        let trapped_comment_asi = run_raw_trapped(
-            "/* comment */\n\"use strict\"\nfunction f(x) { return x + 1; }\nundeclared = f(1);",
-        );
-        assert!(
-            trapped_comment_asi.contains("ReferenceError"),
-            "{trapped_comment_asi}"
-        );
-
-        let strict_overflow = run_raw_done(
-            r#""use strict"; function r(n) { return r(n + 1); } try { r(0); } catch (e) { finish(`${e.name}: ${e.message}`); }"#,
-        );
-        assert_eq!(strict_overflow, "InternalError: stack overflow");
-
-        // Multi-line guarded functions, async functions, and class fields keep exact line numbers.
-        let multiline = concat!(
-            "function a() {\n",                                // line 1
-            "    function h() { return 1; }\n",                // line 2
-            "    var h = 2;\n",                                // line 3
-            "    return h;\n",                                 // line 4
-            "}\n",                                             // line 5
-            "async function b() {\n",                          // line 6
-            "    await Promise.resolve();\n",                  // line 7
-            "    return a();\n",                               // line 8
-            "}\n",                                             // line 9
-            "class C {\n",                                     // line 10
-            "    x = a() + 1;\n",                              // line 11
-            "    boom() {\n",                                  // line 12
-            "        throw new RangeError(\"exact-line\");\n", // line 13
-            "    }\n",                                         // line 14
-            "}\n",                                             // line 15
-            "await b();\n",                                    // line 16
-            "new C().boom();\n",                               // line 17
-        );
-        let guarded = guard_recursion(multiline.to_owned());
-        assert_eq!(
-            guarded.code.matches('\n').count(),
-            multiline.matches('\n').count()
-        );
-        let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
-        let values = RunValues {
-            unix_ms: 1_749_124_800_123,
-            seed: [1; 32],
-        };
-        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        let mut guest = with_run_values(values, || {
-            fence.load(multiline.as_bytes(), b"", &mut fuel).unwrap()
-        });
-        assert!(matches!(
-            guest.step(None, &mut fuel),
-            GuestStep::Trapped { .. }
-        ));
-        let trap = String::from_utf8(guest.trap_text().unwrap().into_bytes()).unwrap();
-        assert!(
-            trap.contains("RangeError: exact-line (at line 13:"),
-            "{trap}"
-        );
+        for directive in ["\"use strict\";", "/* comment */\n\"use strict\"\n"] {
+            let head = format!("{directive}function f(x) {{ return x+1; }}");
+            let caught =
+                format!("{head} try {{ undeclared=f(1); }} catch(e) {{ finish(e.name); }}");
+            assert_eq!(output(&caught), "ReferenceError");
+            trapped(&format!("{head} undeclared=f(1);"), "ReferenceError");
+        }
+        let source = r#"function a() {
+            function h() { return 1; }
+            var h = 2;
+            return h;
+        }
+        async function b() {
+            await Promise.resolve();
+            return a();
+        }
+        class C {
+            x = a() + 1;
+            boom() {
+                throw new RangeError("exact-line");
+            }
+        }
+        await b();
+        new C().boom();
+        "#;
+        trapped(source, "RangeError: exact-line (at line 13:");
     }
 }

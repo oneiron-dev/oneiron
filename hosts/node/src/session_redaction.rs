@@ -445,6 +445,27 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn an_export_replaces_the_inserted_value_and_keeps_unrelated_text(
+            label in "[a-z ]{0,12}",
+            id in any::<i32>(),
+            depth in 0..5usize,
+        ) {
+            let visible = format!("{label}\n\"é\"\\");
+            let row = |word: &str| json!({
+                "id": id,
+                "label": visible,
+                "message": format!("before {word} after"),
+            });
+            let wrap = |v| (0..depth).fold(v, |item, i| {
+                if i % 2 == 0 { json!([item]) } else { json!({"child": item}) }
+            });
+            let expected = wrap(row("[redacted]"));
+            let result = shown(wrap(row(&key("Ab37"))));
+            prop_assert_eq!(&result, &expected);
+            prop_assert_eq!(shown(result), expected);
+        }
+
         /// The law of this module: in what [`Redactor::finish`] lets out, the scan names nothing,
         /// and what the scan names nothing in goes out as it came.
         #[test]

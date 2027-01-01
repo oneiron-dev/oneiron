@@ -9,12 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const STAGE_ATTEMPTS: usize = 128;
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum EditPlan {
-    Unchanged,
-    Write(Vec<u8>),
-}
-
 pub(super) struct ExistingTarget {
     pub(super) bytes: Vec<u8>,
     #[cfg(unix)]
@@ -51,13 +45,13 @@ impl Drop for Staged {
 
 pub(super) fn apply(
     target: &Path,
-    plan: impl FnOnce(Option<&[u8]>) -> Result<EditPlan, String>,
+    update: impl FnOnce(Option<&[u8]>) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<(), String> {
     let existing = read(target)?;
-    match plan(existing.as_ref().map(|e| e.bytes.as_slice()))? {
-        EditPlan::Unchanged => Ok(()),
-        EditPlan::Write(bytes) => write_staged_atomic(target, &bytes, existing.as_ref()),
+    if let Some(bytes) = update(existing.as_ref().map(|e| e.bytes.as_slice()))? {
+        write_staged_atomic(target, &bytes, existing.as_ref())?;
     }
+    Ok(())
 }
 
 pub(super) fn read(path: &Path) -> Result<Option<ExistingTarget>, String> {
