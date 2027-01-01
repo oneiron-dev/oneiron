@@ -55,19 +55,20 @@ impl Locations<'_> {
 
 struct Copied<'a> {
     state: KeyState,
-    locations: Locations<'a>,
+    main: Option<VersionId>,
+    beside: Vec<(VersionId, &'a RowKey)>,
     dropped: Vec<Name>,
 }
 
 impl<'a> Copied<'a> {
     fn read(
-        target: &'a RowKey,
+        target: &RowKey,
         rows: &BTreeMap<RowKey, Row>,
         kept: &KeptOut,
-        beside: &BTreeSet<RowKey>,
+        beside: &'a BTreeSet<RowKey>,
     ) -> Self {
         let mut copy = KeyState::default();
-        let mut incoming = BTreeMap::new();
+        let mut incoming = Vec::with_capacity(beside.len());
         let mut dropped = Vec::new();
         let main = match rows.get(target) {
             Some(row) if kept.keeps_out(target, &row.stamp) => {
@@ -87,7 +88,7 @@ impl<'a> Copied<'a> {
                 if kept.keeps_out(target, &version.row.stamp) {
                     dropped.push(row.kind.clone());
                 } else {
-                    incoming.insert(VersionId::of_row(&version.row), key.clone());
+                    incoming.push((VersionId::of_row(&version.row), key));
                     copy.add_version(version.row);
                 }
             }
@@ -110,11 +111,8 @@ impl<'a> Copied<'a> {
         }
         Self {
             state: copy,
-            locations: Locations {
-                target,
-                main: main.map(VersionId::of_row),
-                beside: incoming,
-            },
+            main: main.map(VersionId::of_row),
+            beside: incoming,
             dropped,
         }
     }
@@ -173,7 +171,15 @@ impl<'a> CopyJoin<'a> {
             live,
             rows,
             local,
-            incoming: copy.locations,
+            incoming: Locations {
+                target,
+                main: copy.main,
+                beside: copy
+                    .beside
+                    .into_iter()
+                    .map(|(id, key)| (id, key.clone()))
+                    .collect(),
+            },
         })
     }
 
@@ -290,29 +296,39 @@ pub(super) fn sanitize_empty(
             }
         }
 
-        let mut restored = Vec::new();
-        for (id, row) in winner.into_iter().chain(others) {
-            let (dest, value) = if winner.is_some_and(|(win, _)| win == id) {
-                by_key.remove(&rep_mark);
-                (target.clone(), row.clone())
-            } else {
-                version_beside_row(&target, row)
-            };
-            if let Some(src) = copy.locations.source(id) {
+        let mut restored = BTreeMap::new();
+        if let Some((id, row)) = winner {
+            by_key.remove(&rep_mark);
+            restored.insert(id, (target.clone(), row.clone()));
+        }
+        for (id, row) in others {
+            restored.insert(id, version_beside_row(&target, row));
+        }
+
+        // A saved copy can name one write under several side keys. Keep the last
+        // present lineage and holder list independently, unless the main row owns both.
+        let sources = copy
+            .beside
+            .into_iter()
+            .filter(|(id, _)| Some(*id) != copy.main)
+            .chain(copy.main.map(|id| (id, &target)));
+        let mut companions = Vec::new();
+        for (id, src) in sources {
+            if let Some((dest, _)) = restored.get(&id) {
                 for key_of in [lineage_key, holders_key] {
-                    if let Some(companion) = by_key.remove(&key_of(src)) {
-                        restored.push((key_of(&dest), companion));
+                    if let Some(row) = by_key.remove(&key_of(src)) {
+                        companions.push((key_of(dest), row));
                     }
                 }
             }
-            restored.push((dest, value));
         }
         for key in std::iter::once(&target).chain(&beside) {
             by_key.remove(key);
             by_key.remove(&lineage_key(key));
             by_key.remove(&holders_key(key));
         }
-        by_key.extend(restored);
+        by_key.extend(restored.into_values());
+        by_key.extend(companions);
     }
     changed.then(|| (by_key.into_iter().collect(), dropped))
 }
