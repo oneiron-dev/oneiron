@@ -108,9 +108,7 @@ impl DisclosureRows {
                 PresentReader {
                     scope: r
                         .reader
-                        .map(|reader| {
-                            reader.scope_for_shown_checks(view, &self.worlds, checks, true)
-                        })
+                        .map(|reader| reader.scope_for_shown_checks(view, &self.worlds, checks))
                         .unwrap_or_else(|| ScopeValue::nothing(r.id, at)),
                     class: ReaderClass::Present,
                     is_owner: r.owner,
@@ -170,7 +168,7 @@ impl Audience {
                 let values: Vec<_> = self
                     .readers
                     .iter()
-                    .map(|r| r.scope_for_shown_checks(None, &rows.worlds, &rows.checks, true))
+                    .map(|r| r.scope_for_shown_checks(None, &rows.worlds, &rows.checks))
                     .collect();
                 judge_audience(shown, &self.destination, &self.contacts, &values, at)
                     .map_err(Refusal::from)?

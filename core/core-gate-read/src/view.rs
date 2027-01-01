@@ -241,7 +241,7 @@ impl ViewerDisclosure {
         let holder_scopes: Vec<ScopeValue> = self
             .holders
             .iter()
-            .map(|r| r.scope_for_shown_checks(view, worlds, checks, true))
+            .map(|r| r.scope_for_shown_checks(view, worlds, checks))
             .collect();
         let caller_scope = match holder_scopes.split_first() {
             Some((first, rest)) => core_scope::reader::met_into_one(first, rest),
@@ -262,7 +262,7 @@ impl ViewerDisclosure {
                 checks
             };
             present.push(PresentReader {
-                scope: reader.scope_for_shown_checks(view, worlds, target, true),
+                scope: reader.scope_for_shown_checks(view, worlds, target),
                 class: ReaderClass::Present,
                 is_owner,
             });

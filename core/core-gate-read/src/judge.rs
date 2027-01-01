@@ -5942,12 +5942,12 @@ pub fn effective_readers_cover_place_under_sight(
         if !has_narrowed {
             return true;
         }
-        let caller_exact = caller.scope_admitting_place_overlap(None, overlap);
+        let caller_exact = caller.scope_admitting_place_overlap(overlap);
         let rest_exact: Vec<ScopeValue> = rest
             .iter()
             .chain(audience.iter())
             .chain(frozen_readers.iter())
-            .map(|r| r.scope_admitting_place_overlap(None, overlap))
+            .map(|r| r.scope_admitting_place_overlap(overlap))
             .collect();
         let exact = core_scope::reader::met_into_one(&caller_exact, &rest_exact);
         !exact.sights.is_empty()

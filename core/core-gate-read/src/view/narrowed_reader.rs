@@ -139,17 +139,16 @@ impl NarrowedGrantSight {
             && !self.excluded.iter().any(|p| p.stricter(place).is_some())
     }
 
-    /// Widest place inside `self.reach ∩ place` when that overlap is not excluded by `self`.
-    pub(crate) fn overlap_with_place(
-        &self,
-        view: Option<&dyn View>,
-        place: &Place,
-    ) -> Option<Place> {
+    fn overlapping_sight(&self, place: &Place) -> Option<Sight> {
         let overlap = match self.reach {
             Reach::Vault => *place,
             Reach::At(outer) => outer.stricter(place)?,
         };
-        (!self.excludes_place_in(view, &overlap)).then_some(overlap)
+        (!self.excludes_place_in(None, &overlap)).then_some(Sight {
+            place: overlap,
+            window: self.window,
+            floor: level::RESTRICTED,
+        })
     }
 }
 
@@ -458,15 +457,11 @@ impl NarrowedReader {
 
     pub(crate) fn scope_for_overlap_candidates(&self, place: &Place) -> ScopeValue {
         let mut sights = self.base.sights.clone();
-        for g in &self.grants {
-            if let Some(overlap) = g.overlap_with_place(None, place) {
-                sights.push(Sight {
-                    place: overlap,
-                    window: g.window,
-                    floor: level::RESTRICTED,
-                });
-            }
-        }
+        sights.extend(
+            self.grants
+                .iter()
+                .filter_map(|g| g.overlapping_sight(place)),
+        );
         reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
     }
 
@@ -910,18 +905,9 @@ impl Reader {
         view: Option<&dyn View>,
         worlds: &BTreeSet<Id>,
         checks: &[(Place, Moment, u8)],
-        meet_all: bool,
     ) -> ScopeValue {
         match self {
-            Reader::Narrowed(n) => {
-                if checks.is_empty() {
-                    n.value_over(worlds)
-                } else if meet_all || n.admits_checks(view, checks) {
-                    n.scope_for_checks(view, checks)
-                } else {
-                    n.value_over(worlds)
-                }
-            }
+            Reader::Narrowed(n) if !checks.is_empty() => n.scope_for_checks(view, checks),
             _ => self.value_over(worlds),
         }
     }
@@ -929,59 +915,26 @@ impl Reader {
     /// Exact space-time scope value of this reader restricted to `overlap` (carrying each base
     /// sight's real window and floor, plus Grant sights only where an unexcluded Grant overlaps
     /// `overlap`), for exact multi-reader intersection in `effective_readers_cover_place_under_sight`.
-    pub(crate) fn scope_admitting_place_overlap(
-        &self,
-        view: Option<&dyn View>,
-        overlap: &Place,
-    ) -> ScopeValue {
-        match self {
+    pub(crate) fn scope_admitting_place_overlap(&self, overlap: &Place) -> ScopeValue {
+        let (base, grants) = match self {
             Reader::Everything { reader, at } | Reader::EveryWorld { reader, at } => {
                 let sights = [Sight {
                     place: *overlap,
                     window: Window::ALWAYS,
                     floor: level::RESTRICTED,
                 }];
-                reader_scope(*reader, *at, Proved::Sights(&sights))
+                return reader_scope(*reader, *at, Proved::Sights(&sights));
             }
-            Reader::Value(v) => {
-                let sights: Vec<Sight> = v
-                    .sights
-                    .iter()
-                    .filter_map(|s| {
-                        s.place.stricter(overlap).map(|narrow| Sight {
-                            place: narrow,
-                            window: s.window,
-                            floor: s.floor,
-                        })
-                    })
-                    .collect();
-                reader_scope(v.reader, v.at, Proved::Sights(&sights))
-            }
-            Reader::Narrowed(n) => {
-                let mut sights: Vec<Sight> = n
-                    .base
-                    .sights
-                    .iter()
-                    .filter_map(|s| {
-                        s.place.stricter(overlap).map(|narrow| Sight {
-                            place: narrow,
-                            window: s.window,
-                            floor: s.floor,
-                        })
-                    })
-                    .collect();
-                for g in &n.grants {
-                    if let Some(sub) = g.overlap_with_place(view, overlap) {
-                        sights.push(Sight {
-                            place: sub,
-                            window: g.window,
-                            floor: level::RESTRICTED,
-                        });
-                    }
-                }
-                reader_scope(n.base.reader, n.base.at, Proved::Sights(&sights))
-            }
-        }
+            Reader::Value(v) => (v, &[][..]),
+            Reader::Narrowed(n) => (&n.base, n.grants.as_slice()),
+        };
+        let mut sights: Vec<_> = base
+            .sights
+            .iter()
+            .filter_map(|s| s.place.stricter(overlap).map(|place| Sight { place, ..*s }))
+            .collect();
+        sights.extend(grants.iter().filter_map(|g| g.overlapping_sight(overlap)));
+        reader_scope(base.reader, base.at, Proved::Sights(&sights))
     }
 
     pub(crate) fn scope_for_overlap_candidates(&self, place: &Place) -> ScopeValue {
@@ -1139,7 +1092,7 @@ mod tests {
                 allowed
             );
             window(
-                reader.scope_for_shown_checks(None, &worlds, &checks, true),
+                reader.scope_for_shown_checks(None, &worlds, &checks),
                 allowed,
             );
         }
@@ -1153,7 +1106,7 @@ mod tests {
         window(reader.scope_for_overlap_candidates(&outer), true);
         for (place, sees) in [(outer, true), (p, false)] {
             window(reader.scope_for_place_any_time(None, &place), sees);
-            window(reader.scope_admitting_place_overlap(None, &place), sees);
+            window(reader.scope_admitting_place_overlap(&place), sees);
         }
 
         let mut v = vault();
