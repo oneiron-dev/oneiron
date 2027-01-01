@@ -70,13 +70,26 @@ struct MetalConfig {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct MetalTensor {
     data: *const u8,
     len: u64,
     kind: u32,
     cols: u32,
     rows: u32,
+}
+
+// Raw pointers lack Default on the crate's minimum Rust version, 1.85.
+impl Default for MetalTensor {
+    fn default() -> Self {
+        Self {
+            data: std::ptr::null(),
+            len: 0,
+            kind: 0,
+            cols: 0,
+            rows: 0,
+        }
+    }
 }
 
 #[repr(C)]
