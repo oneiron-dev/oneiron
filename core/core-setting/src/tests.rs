@@ -1,5 +1,3 @@
-//! Tests of Setting: the invariants of step 3, 1.7 by id, and each move.
-
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_rows::act::{ActParts, FoldRule};
@@ -93,8 +91,11 @@ fn apply(w: &mut WriteHandle, batch: Batch, basis: &str) {
 }
 
 fn opened() -> (Store, WriteHandle, KeyTable) {
+    opened_with(table())
+}
+
+fn opened_with(keys: KeyTable) -> (Store, WriteHandle, KeyTable) {
     let (store, mut w) = Store::open_in_memory();
-    let keys = table();
     apply(&mut w, first_commit(&keys), "first commit");
     (store, w, keys)
 }
@@ -599,10 +600,7 @@ fn marked() -> (Store, WriteHandle, KeyTable) {
     let mut all = decls();
     all.push((CORE, KeyDecl::new(GUARD, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky()));
     all.push((Name::new("voice"), confirmation_key()));
-    let keys = KeyTable::build(all).expect("the marked keys hold together");
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "first commit");
-    (store, w, keys)
+    opened_with(KeyTable::build(all).expect("the marked keys hold together"))
 }
 
 fn confirmation_key() -> KeyDecl {
@@ -700,28 +698,20 @@ fn the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list
 fn relaxed_risky_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     let (store, mut w, keys) = marked();
     assert!(relaxed_risky(&store.snapshot(), &keys).is_empty());
-    // A normal key loosened is a row in the list of changes, not taint.
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(1_000));
     assert!(relaxed_risky(&store.snapshot(), &keys).is_empty());
-    // The Owner switches the guard off: the risky key stands relaxed by its value.
-    set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(false));
-    let relaxed = relaxed_risky(&store.snapshot(), &keys);
-    assert_eq!(relaxed.len(), 1);
-    assert_eq!((relaxed[0].key.clone(), relaxed[0].value_looser, relaxed[0].mark_now_normal), (GUARD, true, false));
-    // The Owner moves the confirmation key's mark to normal: relaxed by its mark, its value still the default.
-    apply(&mut w, move_mark(&store.snapshot(), &keys, &CONFIRMED, SetBy::Normal, &owner()).unwrap(), "relax the mark");
-    let relaxed = relaxed_risky(&store.snapshot(), &keys);
-    let confirmed = relaxed.iter().find(|r| r.key == CONFIRMED).expect("the moved mark shows");
-    assert_eq!((confirmed.mark_now_normal, confirmed.value_looser), (true, false));
-    // The guard on again: it leaves the line.
-    set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(true));
-    assert!(relaxed_risky(&store.snapshot(), &keys).iter().all(|r| r.key != GUARD));
-    // The classification alone, from values: a normal key never stands relaxed, whatever its value.
     let cap = keys.require(&CAP).unwrap();
     assert_eq!(relaxation(cap, None, SetBy::Normal, &Value::Int(1_000)), None);
-    let guard = keys.require(&GUARD).unwrap();
-    assert_eq!(relaxation(guard, None, SetBy::Risky, &Value::Bool(true)), None);
-    assert!(relaxation(guard, None, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
+
+    set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(false));
+    let guard = RelaxedRisky { key: GUARD, value_looser: true, mark_now_normal: false, value_in_force: Value::Bool(false) };
+    assert_eq!(relaxed_risky(&store.snapshot(), &keys), [guard]);
+
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &CONFIRMED, SetBy::Normal, &owner()).unwrap(), "relax the mark");
+    let confirmed = RelaxedRisky { key: CONFIRMED, value_looser: false, mark_now_normal: true, value_in_force: Value::Bool(false) };
+    assert!(relaxed_risky(&store.snapshot(), &keys).contains(&confirmed));
+    set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(true));
+    assert_eq!(relaxed_risky(&store.snapshot(), &keys), [confirmed]);
 }
 
 fn parts(name: &str, kind: Name, payload: Vec<u8>) -> ActParts {
@@ -899,14 +889,12 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     const SOURCE_A: Name = Name::new("test.calendar.source_a");
     const SOURCE_B: Name = Name::new("test.calendar.source_b");
     const PER_LINE: Name = Name::new("test.line.cap");
-    let mut all = decls();
-    for k in [SOURCE_A, SOURCE_B] {
-        all.push((CORE, KeyDecl::new(k, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter)));
-    }
-    all.push((CORE, KeyDecl::new(PER_LINE, Value::Int(5), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault])));
-    let keys = KeyTable::build(all).unwrap();
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "first commit");
+    let sources = |strictest, rule| -> Vec<KeyDecl> {
+        [SOURCE_A, SOURCE_B].map(|key| KeyDecl::new(key, Value::Bool(false), Value::Bool(strictest), rule)).into()
+    };
+    let mut extra = sources(false, CompareRule::FalseIsStricter);
+    extra.push(KeyDecl::new(PER_LINE, Value::Int(5), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault]));
+    let (store, mut w, keys) = opened_with(build_adding(extra));
     let one_source = RuleAcrossKeys { name: Name::new("test.one_calendar_source"), rule: AcrossKeys::AtMostOneOn(vec![SOURCE_A, SOURCE_B]) };
     let within = RuleAcrossKeys { name: Name::new("test.line_within_vault_cap"), rule: AcrossKeys::NoWiderThan { key: PER_LINE, than: CAP } };
     let rules = [one_source.clone(), within.clone()];
@@ -922,13 +910,8 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
     // A chain: A <= B <= C with 8, 10, 5. B reads 5 by the second rule, and the first is judged again against it.
     let (a, b, c) = (Name::new("test.chain.a"), Name::new("test.chain.b"), Name::new("test.chain.c"));
-    let mut all = decls();
-    for k in [&a, &b, &c] {
-        all.push((CORE, KeyDecl::new(k.clone(), Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault])));
-    }
-    let keys = KeyTable::build(all).unwrap();
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "first commit");
+    let caps = [&a, &b, &c].map(|key| KeyDecl::new(key.clone(), Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault]));
+    let (store, mut w, keys) = opened_with(build_adding(caps.into()));
     for (k, v) in [(&a, 8), (&b, 10), (&c, 5)] {
         set_now(&store, &mut w, &keys, k, SettingPlace::Vault, Value::Int(v));
     }
@@ -941,13 +924,7 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     assert_eq!(read, vec![Value::Int(5), Value::Int(5), Value::Int(5)], "every rule holds on the values read");
     assert_eq!(broken.len(), 2);
     // Two sources whose strictest is "on": the repair moves nothing, the rule still breaks, and the read is refused.
-    let mut all = decls();
-    for k in [SOURCE_A, SOURCE_B] {
-        all.push((CORE, KeyDecl::new(k, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter)));
-    }
-    let keys = KeyTable::build(all).unwrap();
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "first commit");
+    let (store, mut w, keys) = opened_with(build_adding(sources(true, CompareRule::TrueIsStricter)));
     set_now(&store, &mut w, &keys, &SOURCE_A, SettingPlace::Vault, Value::Bool(true));
     set_now(&store, &mut w, &keys, &SOURCE_B, SettingPlace::Vault, Value::Bool(true));
     let refused = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &[one_source]).unwrap_err();
@@ -1124,9 +1101,7 @@ fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
     let no_cap = KeyDecl::new(CAP, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
         .at(&[PlaceKind::Vault, PlaceKind::Person])
         .absent(AbsentEnd::Loosest, ValueType::Int);
-    let keys = KeyTable::build(vec![(CORE, no_cap.clone())]).unwrap();
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "first commit");
+    let (store, mut w, keys) = opened_with(KeyTable::build([(CORE, no_cap.clone())]).unwrap());
     let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None, row: None };
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Absent, "no place sets a cap");
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(5));
@@ -1142,9 +1117,7 @@ fn a_risky_key_with_no_order_is_relaxed_only_by_its_mark() {
     let mut all = decls();
     all.retain(|(_, d)| d.name != MODEL);
     all.push((CORE, KeyDecl::new(MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky()));
-    let keys = KeyTable::build(all).unwrap();
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "first commit");
+    let (store, mut w, keys) = opened_with(KeyTable::build(all).unwrap());
     let of = value_change(&store.snapshot(), &keys, &MODEL, SettingPlace::Vault, Some(&text("remote"))).unwrap();
     assert!(matches!(of, ChangeOf::Value { direction: Direction::Changed, .. }), "the list says changed");
     set_now(&store, &mut w, &keys, &MODEL, SettingPlace::Vault, text("remote"));
