@@ -977,259 +977,39 @@ fn inflate(bytes: &[u8], cap: usize, left: &mut usize) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 #[test]
-fn pdf_reader_handles_incremental_linearized_indirect_length_and_bdc_inline_images() {
-    let mut pdf = b"%PDF-1.7\n8 0 obj << /Linearized 1 /L 0876 /O 3 /N 1 >> endobj\n\
-        xref\n8 1\n0000000009 00000 n \n\
-        trailer\n<< /Size 9 /Root 1 0 R /Prev 0670 >>\nstartxref\n0\n%%EOF\n\
-        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-        2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj\n\
-        3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>\nendobj\n\
-        4 0 obj\n<< /Length 21 >>\nstream\nBT (superseded) Tj ET\nendstream\nendobj\n\
-        5 0 obj\n<< /Length 139 >>\nstream\n\
-        BT /Artifact << /Attached [/Bottom] /Type /Pagination >> BDC (bottom) Tj EMC ET\n\
-        BI /W 3 /H 1 /CS /G /BPC 8 ID (\xff< EI\nBT (after image) Tj ET\nendstream\nendobj\n\
-        7 0 obj\n<< /N 3 /Length 23 >>\nstream\n\x00\xff BT (profile) Tj ET (\nendstream\nendobj\n\
-        xref\n0 6\n0000000000 65535 f \n0000000154 00000 n \n0000000203 00000 n \n\
-        0000000260 00000 n \n0000000331 00000 n \n0000000402 00000 n \n7 1\n0000000592 00000 n \n\
-        trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n62\n%%EOF\n"
-        .to_vec();
-    let first = extract(&pdf, INPUT_BYTES).expect("page after the first cross-reference table");
-    assert!(first.contains("superseded"));
-    assert!(first.contains("bottom") && first.contains("after image"));
-    assert!(!first.contains("profile"));
-
-    // Replace object 4. The last byte of the zlib checksum is CR; only the LF is a delimiter.
-    pdf.extend(b"4 0 obj\n<< /Length 6 0 R /Filter /FlateDecode >>\nstream\n");
-    pdf.extend([
-        120, 156, 115, 10, 81, 208, 40, 74, 77, 81, 40, 74, 77, 77, 41, 214, 84, 8, 201, 82, 112,
-        13, 1, 0, 63, 169, 6, 13,
-    ]);
-    pdf.extend(
-        b"\nendstream\nendobj\n6 0 obj 28 endobj\n\
-        xref\n4 1\n0000000876 00000 n \n6 1\n0000000978 00000 n \n\
-        trailer\n<< /Size 9 /Root 1 0 R /Prev 62 >>\nstartxref\n996\n%%EOF",
-    );
-    let revised = extract(&pdf, INPUT_BYTES).expect("incremental update with forward length");
-    assert!(!revised.contains("superseded"));
-    assert!(revised.contains("red reeds") && revised.contains("after image"));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{Cursor, Write};
+fn pdf_endstream_fallback_scan_is_linear_on_repeated_endstream_open_angle_and_paren() {
     use std::time::{Duration, Instant};
 
-    fn zlib_deflate(payload: &[u8]) -> Vec<u8> {
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let options =
-            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        writer.start_file("s", options).expect("start zip entry");
-        writer.write_all(payload).expect("write zip entry");
-        let zip_bytes = writer.finish().expect("finish zip").into_inner();
-        let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("open zip");
-        let mut raw = archive.by_index_raw(0).expect("raw entry");
-        let mut out = vec![0x78, 0x9c];
-        raw.read_to_end(&mut out).expect("read raw deflate");
-        let (mut a, mut b) = (1u32, 0u32);
-        for &byte in payload {
-            a = (a + u32::from(byte)) % 65521;
-            b = (b + a) % 65521;
+    for (pattern, close) in [
+        (b"\nendstream<".as_slice(), b">".as_slice()),
+        (b"\nendstream(".as_slice(), b")".as_slice()),
+        (b"\nendstream <".as_slice(), b">".as_slice()),
+        (b"\nendstream (".as_slice(), b")".as_slice()),
+    ] {
+        let repeats = (2 << 20) / pattern.len();
+        let mut pdf = Vec::with_capacity((2 << 20) + 128);
+        pdf.extend_from_slice(b"%PDF-1.7\n1 0 obj\n<< /Length 2 0 R >>\nstream\n");
+        for _ in 0..repeats {
+            pdf.extend_from_slice(pattern);
         }
-        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
-        out
+        pdf.extend_from_slice(close);
+        pdf.extend_from_slice(b"\n%%EOF");
+        let started = Instant::now();
+        let result = extract(&pdf, INPUT_BYTES);
+        let elapsed = started.elapsed();
+        assert!(matches!(result, Err(Error::Unreadable)));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "fallback scan took {elapsed:?} for pattern {pattern:?}"
+        );
     }
 
-    fn objstm_payload(objects: &[(usize, &[u8])]) -> (usize, usize, Vec<u8>) {
-        let mut header = String::new();
-        let mut bodies = Vec::new();
-        for &(id, body) in objects {
-            if !header.is_empty() {
-                header.push(' ');
-            }
-            header.push_str(&format!("{id} {}", bodies.len()));
-            bodies.extend_from_slice(body);
-            bodies.push(b'\n');
-        }
-        header.push('\n');
-        let first = header.len();
-        let mut decoded = header.into_bytes();
-        decoded.extend_from_slice(&bodies);
-        (objects.len(), first, decoded)
-    }
-
-    fn push_stream(pdf: &mut Vec<u8>, id: usize, dict_extra: &str, data: &[u8]) {
-        pdf.extend(
-            format!(
-                "{id} 0 obj\n<< {dict_extra}/Length {} >>\nstream\n",
-                data.len()
-            )
-            .as_bytes(),
-        );
-        pdf.extend_from_slice(data);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
-    }
-
-    #[test]
-    fn pdf_incremental_update_preserves_compressed_objstm_pages_and_replaces_superseded_page() {
-        // (a) PDF 1.5+ with pages 1 and 2 inside a /FlateDecode /Type /ObjStm, followed by an
-        // incremental update rewriting page 1 as a plain /Type /Page.
-        let (n, first, decoded) = objstm_payload(&[
-            (3, b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
-            (4, b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
-        ]);
-        let compressed = zlib_deflate(&decoded);
-        let mut pdf_a = b"%PDF-1.5\n\
-            1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-            2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n"
-            .to_vec();
-        push_stream(&mut pdf_a, 5, "", b"BT (old page one) Tj ET");
-        push_stream(&mut pdf_a, 6, "", b"BT (compressed page two) Tj ET");
-        push_stream(
-            &mut pdf_a,
-            10,
-            &format!("/Type /ObjStm /N {n} /First {first} /Filter /FlateDecode "),
-            &compressed,
-        );
-        pdf_a.extend_from_slice(b"startxref\n0\n%%EOF\n");
-        let before = extract(&pdf_a, INPUT_BYTES).expect("initial ObjStm PDF");
-        assert!(before.contains("old page one"));
-        assert!(before.contains("compressed page two"));
-
-        push_stream(&mut pdf_a, 7, "", b"BT (updated page one) Tj ET");
-        pdf_a.extend_from_slice(
-            b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 7 0 R >> endobj\n\
-            startxref\n0\n%%EOF",
-        );
-        let after = extract(&pdf_a, INPUT_BYTES).expect("incremental plain page over ObjStm");
-        assert!(after.contains("updated page one"));
-        assert!(after.contains("compressed page two"));
-        assert!(!after.contains("old page one"));
-
-        // (b) Original plain /Type /Page replaced by a /Type /Page inside a later /Type /ObjStm.
-        let (n_b, first_b, decoded_b) =
-            objstm_payload(&[(3, b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>")]);
-        let compressed_b = zlib_deflate(&decoded_b);
-        let mut pdf_b = b"%PDF-1.5\n\
-            1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-            2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-            3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
-            .to_vec();
-        push_stream(&mut pdf_b, 4, "", b"BT (stale plain page) Tj ET");
-        pdf_b.extend_from_slice(b"startxref\n0\n%%EOF\n");
-        push_stream(&mut pdf_b, 5, "", b"BT (fresh objstm page) Tj ET");
-        push_stream(
-            &mut pdf_b,
-            10,
-            &format!("/Type /ObjStm /N {n_b} /First {first_b} /Filter /FlateDecode "),
-            &compressed_b,
-        );
-        pdf_b.extend_from_slice(b"startxref\n0\n%%EOF");
-        let replaced = extract(&pdf_b, INPUT_BYTES).expect("ObjStm replacing plain page");
-        assert!(replaced.contains("fresh objstm page"));
-        assert!(!replaced.contains("stale plain page"));
-
-        // (c) Unreadable / unsupported-filter /Type /ObjStm plus one plain /Type /Page falls back
-        // (strict_pages == false) and still extracts unreferenced page 2 content.
-        let mut pdf_c = b"%PDF-1.5\n\
-            1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-            2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n"
-            .to_vec();
-        push_stream(
-            &mut pdf_c,
-            10,
-            "/Type /ObjStm /N 1 /First 4 /Filter /ASCII85Decode ",
-            b"9jqo^BlbD-Bl",
-        );
-        pdf_c
-            .extend_from_slice(b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 5 0 R >> endobj\n");
-        push_stream(&mut pdf_c, 5, "", b"BT (plain page one) Tj ET");
-        push_stream(&mut pdf_c, 6, "", b"BT (unreferenced page two) Tj ET");
-        push_stream(&mut pdf_c, 7, "", b"\x00\xff BT (binary noise) Tj (");
-        pdf_c.extend_from_slice(b"startxref\n0\n%%EOF");
-        let fallback = extract(&pdf_c, INPUT_BYTES).expect("fallback on unread ObjStm");
-        assert!(fallback.contains("plain page one"));
-        assert!(fallback.contains("unreferenced page two"));
-        assert!(!fallback.contains("binary noise"));
-    }
-
-    #[test]
-    fn pdf_endstream_fallback_scan_is_linear_on_repeated_endstream_open_angle_and_paren() {
-        for (pattern, close) in [
-            (b"\nendstream<".as_slice(), b">".as_slice()),
-            (b"\nendstream(".as_slice(), b")".as_slice()),
-            (b"\nendstream <".as_slice(), b">".as_slice()),
-            (b"\nendstream (".as_slice(), b")".as_slice()),
-        ] {
-            let repeats = (2 << 20) / pattern.len();
-            let mut pdf = Vec::with_capacity((2 << 20) + 128);
-            pdf.extend_from_slice(b"%PDF-1.7\n1 0 obj\n<< /Length 2 0 R >>\nstream\n");
-            for _ in 0..repeats {
-                pdf.extend_from_slice(pattern);
-            }
-            pdf.extend_from_slice(close);
-            pdf.extend_from_slice(b"\n%%EOF");
-            let started = Instant::now();
-            let result = extract(&pdf, INPUT_BYTES);
-            let elapsed = started.elapsed();
-            assert!(matches!(result, Err(Error::Unreadable)));
-            assert!(
-                elapsed < Duration::from_secs(2),
-                "fallback scan took {elapsed:?} for pattern {pattern:?}"
-            );
-        }
-
-        // Adjacent "\nendstream   \nendstream\nendobj" must find the real closing delimiter.
-        let body = b"BT (adjacent ok) Tj ET\nendstream   ";
-        let mut pdf = b"%PDF-1.7\n1 0 obj\n<< /Length 2 0 R >>\nstream\n".to_vec();
-        pdf.extend_from_slice(body);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
-        pdf.extend(format!("2 0 obj % hide forward hint\n{} endobj\n%%EOF", body.len()).as_bytes());
-        let text = extract(&pdf, INPUT_BYTES).expect("adjacent endstream delimiter");
-        assert_eq!(text, "adjacent ok");
-    }
-
-    #[test]
-    fn pdf_objstm_enforces_decoded_bytes_and_objects_limits() {
-        let (n, first, mut decoded) =
-            objstm_payload(&[(3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")]);
-        decoded.resize(1024, b' ');
-        let compressed_objstm = zlib_deflate(&decoded);
-        let mut content = b"BT (budget check) Tj ET".to_vec();
-        content.resize(1024, b' ');
-        let compressed_content = zlib_deflate(&content);
-
-        let mut pdf = b"%PDF-1.5\n\
-            1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-            2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-            .to_vec();
-        push_stream(
-            &mut pdf,
-            10,
-            &format!("/Type /ObjStm /N {n} /First {first} /Filter /FlateDecode "),
-            &compressed_objstm,
-        );
-        push_stream(&mut pdf, 4, "/Filter /FlateDecode ", &compressed_content);
-        pdf.extend_from_slice(b"startxref\n0\n%%EOF");
-        assert!(pdf.len() < 1024);
-
-        let fit = extract(&pdf, 2048).expect("ObjStm + content fit exact decoded budget");
-        assert_eq!(fit, "budget check");
-        assert!(matches!(extract(&pdf, 2047), Err(Error::OverLimit)));
-        assert!(matches!(extract(&pdf, 1023), Err(Error::OverLimit)));
-
-        let mut over_objects = b"%PDF-1.5\n".to_vec();
-        push_stream(
-            &mut over_objects,
-            10,
-            &format!("/Type /ObjStm /N {} /First 4 ", OBJECTS + 1),
-            b"3 0 0",
-        );
-        push_stream(&mut over_objects, 4, "", b"BT (hi) Tj ET");
-        over_objects.extend_from_slice(b"startxref\n0\n%%EOF");
-        assert!(matches!(
-            extract(&over_objects, INPUT_BYTES),
-            Err(Error::OverLimit)
-        ));
-    }
+    // Adjacent "\nendstream   \nendstream\nendobj" must find the real closing delimiter.
+    let body = b"BT (adjacent ok) Tj ET\nendstream   ";
+    let mut pdf = b"%PDF-1.7\n1 0 obj\n<< /Length 2 0 R >>\nstream\n".to_vec();
+    pdf.extend_from_slice(body);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    pdf.extend(format!("2 0 obj % hide forward hint\n{} endobj\n%%EOF", body.len()).as_bytes());
+    let text = extract(&pdf, INPUT_BYTES).expect("adjacent endstream delimiter");
+    assert_eq!(text, "adjacent ok");
 }

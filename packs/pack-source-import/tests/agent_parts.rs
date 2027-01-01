@@ -9,9 +9,10 @@ use pack_source_import::history::{
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-const HARNESSES: [&str; 4] = ["claude-code", "codex", "cursor", "copilot"];
+#[path = "agent_parts/antigravity.rs"]
+mod antigravity;
+
 const RECORDED_AT: u64 = 1_800_000_000_000;
-/// The time every log here starts at, 2026-12-01T10:00:00Z.
 const START: u64 = 1_796_119_200_000;
 
 fn file(stem: &str) -> HistoryFile {
@@ -37,19 +38,17 @@ fn column(messages: &[Value], name: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A second of the made-up session, as its log writes it.
 fn at(second: usize) -> String {
     format!("2026-12-01T10:{:02}:{:02}Z", second / 60, second % 60)
 }
 
 fn with(mut row: Value, held: Value) -> Value {
-    for (name, value) in held.as_object().expect("a row holds fields") {
-        row[name] = value.clone();
-    }
+    row.as_object_mut()
+        .unwrap()
+        .extend(held.as_object().unwrap().clone());
     row
 }
 
-/// A Claude Code row by its type, its uuid and what else it holds.
 fn claude(kind: &str, uuid: &str, second: usize, held: Value) -> Value {
     with(
         json!({"type": kind, "uuid": uuid, "timestamp": at(second)}),
@@ -72,7 +71,6 @@ fn queue(operation: &str, second: usize, held: Value) -> Value {
     with(row, held)
 }
 
-/// A Codex rollout's row.
 fn codex(kind: &str, second: usize, payload: Value) -> Value {
     json!({"timestamp": at(second), "type": kind, "payload": payload})
 }
@@ -85,14 +83,10 @@ fn event(second: usize, payload: Value) -> Value {
     codex("event_msg", second, payload)
 }
 
-/// A Copilot event with its id.
 fn copilot(kind: &str, id: &str, second: usize, data: Value) -> Value {
     json!({"type": kind, "id": id, "timestamp": at(second), "data": data})
 }
 
-/// A server tool's result carries no flag: its content says when it failed, and nothing says that
-/// it went well. In Claude Code's log a client's result leaves the flag out when it is no error;
-/// in Cursor's that says nothing.
 #[test]
 fn an_unflagged_result_went_well_only_in_claude_code_and_only_when_a_client_ran_the_tool() {
     let unavailable = json!({"type": "web_search_tool_result_error", "error_code": "unavailable"});
@@ -142,8 +136,6 @@ fn an_unflagged_result_went_well_only_in_claude_code_and_only_when_a_client_ran_
 }
 
 proptest! {
-    /// The same of every server tool, whatever its name: a flag it states stands, and without one
-    /// its result is an error or unknown.
     #[test]
     fn any_server_result_is_a_success_only_where_its_flag_says_so(
         tool in "[a-z]{1,9}(_[a-z]{1,9}){0,2}",
@@ -171,7 +163,6 @@ proptest! {
     }
 }
 
-/// A prompt typed while the agent was busy is said once, whichever of its rows the log has yet.
 #[test]
 fn a_queued_prompt_is_one_message_with_the_ids_of_all_its_rows() {
     let queued = [
@@ -218,7 +209,6 @@ fn a_queued_prompt_is_one_message_with_the_ids_of_all_its_rows() {
     );
 }
 
-/// A Codex turn, its events beside its items as the rollout logs them.
 fn codex_turn() -> Vec<Value> {
     vec![
         codex(
@@ -300,8 +290,6 @@ fn codex_reasoning_echo_sweep_does_not_stop_at_previously_cleared_event() {
     assert_eq!(thoughts, ["First", "Second"]);
 }
 
-/// A spawned thread's rollout begins with a copy of its parent's: the copy has the parent's ids,
-/// and what the thread itself was asked is the delegating agent's.
 #[test]
 fn a_copied_codex_history_keeps_its_ids_and_a_spawned_threads_prompt_is_the_agents() {
     let parent = codex_turn();
@@ -343,17 +331,12 @@ fn a_copied_codex_history_keeps_its_ids_and_a_spawned_threads_prompt_is_the_agen
     assert_eq!(copy[7]["messageId"], "t-2/c-1");
 }
 
-/// One thing that happens in a session.
 #[derive(Debug, Clone, Copy)]
 enum Turn {
-    /// The person's words, and whether the log gives them an id (for Claude Code: whether they
-    /// did not wait in its queue).
     Asks(&'static str, bool),
     Replies(&'static str, bool),
     Thinks(&'static str),
-    /// A call, and whether it went well.
     Calls(bool),
-    /// The harness's own words, which Cursor does not log.
     Notes(&'static str),
 }
 
@@ -369,220 +352,148 @@ fn turns() -> impl Strategy<Value = Vec<Turn>> {
     prop::collection::vec(turn, 0..12)
 }
 
-/// The same session as each harness logs it, its second telling of a thing included.
-fn told(harness: &str, turns: &[Turn]) -> Vec<Value> {
-    let mut rows = match harness {
-        "codex" => vec![
-            codex("session_meta", 0, json!({"id": "t-1", "timestamp": at(0)})),
-            codex("turn_context", 0, json!({"model": "stand-in-model"})),
-        ],
-        "copilot" => vec![copilot(
-            "session.start",
-            "start",
-            0,
-            json!({"sessionId": "k-1"}),
-        )],
-        _ => Vec::new(),
-    };
-    for (n, turn) in turns.iter().enumerate() {
-        let (id, call) = (format!("id-{n}"), format!("call-{n}"));
-        rows.extend(match harness {
-            "claude-code" => told_by_claude_code(turn, n, &id, &call),
-            "codex" => told_by_codex(turn, n, &id, &call),
-            "cursor" => told_by_cursor(turn, &call),
-            _ => told_by_copilot(turn, n, &id, &call),
-        });
-    }
-    rows
+fn request(id: &str, n: usize, text: &str, call: &str, name: &str, args: Value) -> [Value; 2] {
+    let request = json!({"toolCallId":call, "name":name, "arguments":args});
+    let message = json!({"content":text, "toolRequests":[request]});
+    let start = json!({"toolCallId":call, "toolName":name, "arguments":args});
+    [
+        copilot("assistant.message", id, n, message),
+        copilot("tool.execution_start", &format!("{id}-start"), n, start),
+    ]
 }
 
-fn told_by_claude_code(turn: &Turn, n: usize, id: &str, call: &str) -> Vec<Value> {
-    match *turn {
-        Turn::Asks(words, true) => vec![claude_user(id, n, json!(words))],
-        Turn::Asks(words, false) => vec![
-            queue("enqueue", n, json!({"content": words})),
-            queue("dequeue", n, json!({})),
-            claude_user(id, n, json!([{"type": "text", "text": words}])),
-        ],
-        Turn::Replies(words, stated) => {
-            let mut row = claude_reply(id, n, json!([{"type": "text", "text": words}]));
-            if !stated {
-                row.as_object_mut().unwrap().remove("uuid");
+fn recordings(turns: &[Turn]) -> [(&'static str, Vec<Value>); 4] {
+    let mut claude_code = vec![];
+    let mut cursor = vec![];
+    let mut rollout = vec![
+        codex("session_meta", 0, json!({"id":"t-1","timestamp":at(0)})),
+        codex("turn_context", 0, json!({"model":"stand-in-model"})),
+    ];
+    let mut events = vec![copilot(
+        "session.start",
+        "start",
+        0,
+        json!({"sessionId":"k-1"}),
+    )];
+    let cursor_row = |role: &str, block: &Value| json!({"role":role,"message":{"content":[block]}});
+    for (n, &turn) in turns.iter().enumerate() {
+        let id = format!("id-{n}");
+        let message = |role: &str, kind: &str, words: &str, stated: bool| {
+            let block = json!({"type":kind,"text":words});
+            item(
+                n,
+                json!({"type":"message","role":role,"id":stated.then_some(&id),"content":[block]}),
+            )
+        };
+        match turn {
+            Turn::Asks(words, stated) => {
+                if stated {
+                    claude_code.push(claude_user(&id, n, json!(words)));
+                } else {
+                    claude_code.push(queue("enqueue", n, json!({"content":words})));
+                    claude_code.push(queue("dequeue", n, json!({})));
+                    let blocks = json!([{"type":"text","text":words}]);
+                    claude_code.push(claude_user(&id, n, blocks));
+                }
+                let query = format!("<user_query>{words}</user_query>");
+                cursor.push(cursor_row("user", &json!({"type":"text","text":query})));
+                rollout.push(message("user", "input_text", words, stated));
+                rollout.push(event(n, json!({"type":"user_message","message":words})));
+                events.push(copilot("user.message", &id, n, json!({"content":words})));
             }
-            vec![row]
+            Turn::Replies(words, stated) => {
+                let text = json!({"type":"text","text":words});
+                let mut row = claude_reply(&id, n, json!([text]));
+                if !stated {
+                    row.as_object_mut().unwrap().remove("uuid");
+                }
+                claude_code.push(row);
+                cursor.push(cursor_row("assistant", &text));
+                rollout.push(event(n, json!({"type":"agent_message","message":words})));
+                rollout.push(message("assistant", "output_text", words, stated));
+                events.push(copilot(
+                    "assistant.message",
+                    &id,
+                    n,
+                    json!({"content":words}),
+                ));
+            }
+            Turn::Thinks(words) => {
+                let thought = json!({"type":"thinking","thinking":words});
+                claude_code.push(claude_reply(&id, n, json!([thought])));
+                cursor.push(cursor_row("assistant", &thought));
+                rollout.push(event(n, json!({"type":"agent_reasoning","text":words})));
+                let summary = json!([{"type":"summary_text","text":words}]);
+                rollout.push(item(n, json!({"type":"reasoning","summary":summary})));
+                let reasoning = json!({"content":"","reasoningText":words});
+                events.push(copilot("assistant.message", &id, n, reasoning));
+            }
+            Turn::Calls(ok) => {
+                let call = format!("call-{n}");
+                let args = json!({"for":"pears"});
+                let start = json!({"type":"tool_use","id":call,"name":"look","input":args});
+                let end = json!({"type":"tool_result","tool_use_id":call,
+                    "content":"plums","is_error":!ok});
+                claude_code.push(claude_reply(&id, n, json!([start])));
+                claude_code.push(claude_user(&format!("{id}-result"), n, json!([end])));
+                cursor.push(cursor_row("assistant", &start));
+                cursor.push(cursor_row("user", &end));
+
+                let invoke = json!({"type":"function_call","name":"look","call_id":call,
+                    "arguments":args.to_string()});
+                let exit =
+                    json!({"type":"exec_command_end","call_id":call,"exit_code":u8::from(!ok)});
+                let result = json!({"type":"function_call_output","call_id":call,"output":"plums"});
+                rollout.push(item(n, invoke));
+                rollout.push(event(n, json!({"type":"token_count","info":{"total":n}})));
+                rollout.push(event(n, exit));
+                rollout.push(item(n, result));
+
+                events.extend(request(&id, n, "", &call, "look", args));
+                let data = json!({"toolCallId":call,"success":ok,"result":"plums"});
+                events.push(copilot(
+                    "tool.execution_complete",
+                    &format!("{id}-end"),
+                    n,
+                    data,
+                ));
+            }
+            Turn::Notes(words) => {
+                let content = json!({"content":words});
+                claude_code.push(claude("system", &id, n, content.clone()));
+                cursor.push(json!({"type":"turn_ended"}));
+                rollout.push(message("developer", "input_text", words, false));
+                events.push(copilot("system.notification", &id, n, content));
+            }
         }
-        Turn::Thinks(words) => {
-            vec![claude_reply(
-                id,
-                n,
-                json!([{"type": "thinking", "thinking": words}]),
-            )]
-        }
-        Turn::Calls(went_well) => vec![
-            claude_reply(
-                id,
-                n,
-                json!([{"type": "tool_use", "id": call, "name": "look",
-                "input": {"for": "pears"}}]),
-            ),
-            claude_user(
-                &format!("{id}-result"),
-                n,
-                json!([{"type": "tool_result",
-                "tool_use_id": call, "content": "plums", "is_error": !went_well}]),
-            ),
-        ],
-        Turn::Notes(words) => vec![claude("system", id, n, json!({"content": words}))],
     }
+    [
+        ("claude-code", claude_code),
+        ("cursor", cursor),
+        ("codex", rollout),
+        ("copilot", events),
+    ]
 }
 
-fn told_by_codex(turn: &Turn, n: usize, id: &str, call: &str) -> Vec<Value> {
-    let message = |role: &str, kind: &str, words: &str, stated: bool| {
-        let id = stated.then_some(id);
-        item(
-            n,
-            json!({"type": "message", "role": role, "id": id,
-            "content": [{"type": kind, "text": words}]}),
-        )
-    };
-    match *turn {
-        Turn::Asks(words, stated) => vec![
-            message("user", "input_text", words, stated),
-            event(n, json!({"type": "user_message", "message": words})),
-        ],
-        Turn::Replies(words, stated) => vec![
-            event(n, json!({"type": "agent_message", "message": words})),
-            message("assistant", "output_text", words, stated),
-        ],
-        Turn::Thinks(words) => vec![
-            event(n, json!({"type": "agent_reasoning", "text": words})),
-            item(
-                n,
-                json!({"type": "reasoning", "summary": [{"type": "summary_text", "text": words}]}),
-            ),
-        ],
-        Turn::Calls(went_well) => vec![
-            item(
-                n,
-                json!({"type": "function_call", "name": "look", "call_id": call,
-                "arguments": "{\"for\": \"pears\"}"}),
-            ),
-            event(n, json!({"type": "token_count", "info": {"total": n}})),
-            event(
-                n,
-                json!({"type": "exec_command_end", "call_id": call,
-                "exit_code": u8::from(!went_well)}),
-            ),
-            item(
-                n,
-                json!({"type": "function_call_output", "call_id": call, "output": "plums"}),
-            ),
-        ],
-        Turn::Notes(words) => vec![message("developer", "input_text", words, false)],
-    }
-}
-
-fn told_by_cursor(turn: &Turn, call: &str) -> Vec<Value> {
-    let row = |role: &str, block: Value| json!({"role": role, "message": {"content": [block]}});
-    match *turn {
-        Turn::Asks(words, _) => {
-            let words = format!("<user_query>{words}</user_query>");
-            vec![row("user", json!({"type": "text", "text": words}))]
-        }
-        Turn::Replies(words, _) => vec![row("assistant", json!({"type": "text", "text": words}))],
-        Turn::Thinks(words) => {
-            vec![row(
-                "assistant",
-                json!({"type": "thinking", "thinking": words}),
-            )]
-        }
-        Turn::Calls(went_well) => vec![
-            row(
-                "assistant",
-                json!({"type": "tool_use", "id": call, "name": "look",
-                "input": {"for": "pears"}}),
-            ),
-            row(
-                "user",
-                json!({"type": "tool_result", "tool_use_id": call, "content": "plums",
-                "is_error": !went_well}),
-            ),
-        ],
-        Turn::Notes(_) => vec![json!({"type": "turn_ended"})],
-    }
-}
-
-fn told_by_copilot(turn: &Turn, n: usize, id: &str, call: &str) -> Vec<Value> {
-    match *turn {
-        Turn::Asks(words, _) => vec![copilot("user.message", id, n, json!({"content": words}))],
-        Turn::Replies(words, _) => {
-            vec![copilot(
-                "assistant.message",
-                id,
-                n,
-                json!({"content": words}),
-            )]
-        }
-        Turn::Thinks(words) => vec![copilot(
-            "assistant.message",
-            id,
-            n,
-            json!({"content": "", "reasoningText": words}),
-        )],
-        Turn::Calls(went_well) => vec![
-            copilot(
-                "assistant.message",
-                id,
-                n,
-                json!({"content": "", "toolRequests":
-                [{"toolCallId": call, "name": "look", "arguments": {"for": "pears"}}]}),
-            ),
-            copilot(
-                "tool.execution_start",
-                &format!("{id}-start"),
-                n,
-                json!({"toolCallId": call,
-                "toolName": "look", "arguments": {"for": "pears"}}),
-            ),
-            copilot(
-                "tool.execution_complete",
-                &format!("{id}-end"),
-                n,
-                json!({"toolCallId": call,
-                "success": went_well, "result": "plums"}),
-            ),
-        ],
-        Turn::Notes(words) => vec![copilot(
-            "system.notification",
-            id,
-            n,
-            json!({"content": words}),
-        )],
-    }
-}
-
-/// What happened, as the parts of a whole log's messages say it.
 fn story(harness: &str, turns: &[Turn]) -> Vec<Value> {
-    let part = |n: usize, turn: &Turn| match *turn {
-        Turn::Asks(words, _) => json!([["user", words, "text", words]]),
-        Turn::Replies(words, _) => json!([["assistant", words, "text", words]]),
-        Turn::Thinks(words) => json!([["assistant", "", "reasoning", words]]),
-        Turn::Calls(went_well) => {
-            let call = format!("call-{n}");
-            let input = json!({"for": "pears"});
-            let end = json!(["", "tool_result", call, "plums", !went_well]);
-            json!([["assistant", "", "tool_call", call, input], end])
+    let mut story = Vec::new();
+    for (n, &turn) in turns.iter().enumerate() {
+        match turn {
+            Turn::Asks(words, _) => story.push(json!(["user", words, "text", words])),
+            Turn::Replies(words, _) => story.push(json!(["assistant", words, "text", words])),
+            Turn::Thinks(words) => story.push(json!(["assistant", "", "reasoning", words])),
+            Turn::Calls(ok) => {
+                let call = format!("call-{n}");
+                story.push(json!(["assistant", "", "tool_call", call, {"for":"pears"}]));
+                story.push(json!(["", "tool_result", call, "plums", !ok]));
+            }
+            Turn::Notes(_) if harness == "cursor" => (),
+            Turn::Notes(words) => story.push(json!(["system", words, "text", words])),
         }
-        Turn::Notes(_) if harness == "cursor" => json!([]),
-        Turn::Notes(words) => json!([["system", words, "text", words]]),
-    };
-    let parts = turns.iter().enumerate().map(|(n, turn)| part(n, turn));
-    parts
-        .flat_map(|parts| parts.as_array().cloned().unwrap())
-        .collect()
+    }
+    story
 }
 
-/// A message in the words of [`story`].
 fn retold(message: &Value) -> Value {
     let parts = message["parts"].as_array().unwrap();
     assert_eq!(parts.len(), 1, "{message}");
@@ -609,7 +520,6 @@ fn retold(message: &Value) -> Value {
     }
 }
 
-/// The words a person or the assistant said, as the harness's text reader gives them.
 fn spoken(harness: &str, text: &str) -> Vec<HistoryConversation> {
     let file = file("s-1");
     match harness {
@@ -620,16 +530,13 @@ fn spoken(harness: &str, text: &str) -> Vec<HistoryConversation> {
 }
 
 proptest! {
-    /// Whatever happens in a session, in whatever order, each harness's log gives it back: every
-    /// thing once and in order, the spoken words of the text readers and nothing else in
-    /// `content`, and a log read while it is written gives messages that stand when it goes on.
     #[test]
     fn a_session_reads_the_same_from_every_harness_and_what_was_read_stands(
         turns in turns(),
         cut in 0..=100_usize,
     ) {
-        for harness in HARNESSES {
-            let text = log(&told(harness, &turns));
+        for (harness, rows) in recordings(&turns) {
+            let text = log(&rows);
             let read = |text: &str| {
                 file("s-1").agent_messages(harness, text, RECORDED_AT).expect("the log reads")
             };
@@ -670,99 +577,46 @@ proptest! {
 }
 
 #[test]
-fn copilot_ephemeral_request_does_not_suppress_durable_execution_start() {
-    let rows = [
-        copilot(
-            "session.start",
-            "s-0",
-            0,
-            json!({"sessionId": "cp-ephemeral"}),
-        ),
-        // Ephemeral stream delta carrying a tool request is discarded by `whole`.
-        with(
-            copilot(
-                "assistant.message",
-                "m-ephemeral",
-                1,
-                json!({
-                    "content": "",
-                    "toolRequests": [{
-                        "toolCallId": "call-ephemeral",
-                        "name": "read_file",
-                        "arguments": {"path": "notes.md"}
-                    }]
-                }),
-            ),
-            json!({"ephemeral": true}),
-        ),
-        // Durable execution_start for the same call must NOT be suppressed by the discarded ephemeral row.
-        copilot(
-            "tool.execution_start",
-            "t-ephemeral",
-            2,
-            json!({
-                "toolCallId": "call-ephemeral",
-                "toolName": "read_file",
-                "arguments": {"path": "notes.md"}
-            }),
-        ),
-        // Durable assistant.message carrying a second tool request still suppresses its duplicate execution_start.
-        copilot(
-            "assistant.message",
-            "m-durable",
-            3,
-            json!({
-                "content": "Checking file",
-                "toolRequests": [{
-                    "toolCallId": "call-durable",
-                    "name": "write_file",
-                    "arguments": {"path": "out.md"}
-                }]
-            }),
-        ),
-        copilot(
-            "tool.execution_start",
-            "t-durable",
-            4,
-            json!({
-                "toolCallId": "call-durable",
-                "toolName": "write_file",
-                "arguments": {"path": "out.md"}
-            }),
-        ),
-    ];
-
-    let messages = read("copilot", &file("cp-ephemeral"), &rows);
-    let calls: Vec<(&str, &str)> = messages
+fn only_durable_copilot_requests_suppress_their_execution_start() {
+    let mut rows = vec![copilot(
+        "session.start",
+        "s-0",
+        0,
+        json!({"sessionId":"cp"}),
+    )];
+    for (id, n, name, path, text) in [
+        ("ephemeral", 1, "read_file", "notes.md", ""),
+        ("durable", 3, "write_file", "out.md", "Checking file"),
+    ] {
+        let args = json!({"path":path});
+        let call = format!("call-{id}");
+        let [mut message, mut start] = request(id, n, text, &call, name, args);
+        if id == "ephemeral" {
+            message["ephemeral"] = json!(true);
+        }
+        start["timestamp"] = json!(at(n + 1));
+        rows.extend([message, start]);
+    }
+    let messages = read("copilot", &file("cp"), &rows);
+    let calls: Vec<_> = messages
         .iter()
-        .flat_map(|message| message["parts"].as_array().into_iter().flatten())
-        .filter(|part| part["kind"] == "tool_call")
-        .map(|part| {
-            (
-                part["id"].as_str().expect("call id"),
-                part["name"].as_str().expect("call name"),
-            )
-        })
+        .flat_map(|m| m["parts"].as_array().unwrap())
+        .filter(|p| p["kind"] == "tool_call")
+        .map(|p| json!([p["id"], p["name"]]))
         .collect();
     assert_eq!(
         calls,
         [
-            ("call-ephemeral", "read_file"),
-            ("call-durable", "write_file"),
+            json!(["call-ephemeral", "read_file"]),
+            json!(["call-durable", "write_file"])
         ]
     );
+    let ids = column(&messages, "messageId");
     assert_eq!(
-        messages
-            .iter()
-            .filter(|m| m["messageId"] == "copilot:t-ephemeral")
+        ids.iter()
+            .filter(|id| *id == "copilot:ephemeral-start")
             .count(),
         1
     );
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|m| m["messageId"] == "copilot:t-durable")
-            .count(),
-        0
-    );
+    assert!(!ids.contains(&json!("copilot:durable-start")));
 }

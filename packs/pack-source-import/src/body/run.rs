@@ -6,8 +6,6 @@
 //!
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
-#[cfg(test)]
-use super::adapters::StoredTurn;
 use super::adapters::{self, Bounds, Gathered, Given, stored_turns};
 use super::{
     Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadAccess, UploadRow,
@@ -857,12 +855,6 @@ pub(crate) fn run_from_input(act: &Act, input: &[u8]) -> Result<Answer, Refusal>
     run_with_evidence(act, args, evidence.as_ref())
 }
 
-/// `import.run`.
-#[cfg(test)]
-pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
-    run_with_evidence(act, args, None)
-}
-
 fn run_with_evidence(
     act: &Act,
     args: Run,
@@ -1452,232 +1444,239 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::item_key;
-    use crate::declaration::declaration;
+    use crate::{body::item_key, forms::ItemListed, verbs};
     use core_pack_api::base::register::Name;
     use core_pack_api::rows::memory::{
-        EntityBody, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
+        EntityBody, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, entity_draft,
     };
     use core_pack_api::rows::store::{BlobHash, ByteRange, Draft, KindDecl, Row, View, Want};
-    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, SettingsInForce};
-    use proofs_host::models::{Rows, call_of_a_person, id, stamp};
-    use std::borrow::Cow;
+    use core_pack_api::{ActContext, BoundEnvelope, CompiledBody, CoreCalls};
+    use proofs_host::{
+        decode,
+        models::{Rows, call_of_a_person, id, stamp},
+        openings::plain,
+    };
     use std::cell::RefCell;
 
-    struct RunHarness {
+    const TEXT: &str = "grown document text";
+    const ARCHIVED: Name = Name::new("test.archived");
+
+    // A real vault won't produce a short original on purpose. Inject storage
+    // faults behind the compiled body and inspect its proposed writes.
+    #[derive(Default)]
+    struct Store {
+        rows: Rows,
         blob: Vec<u8>,
-        document_text: Option<String>,
         archive_fails: bool,
-        rewritten: RefCell<Vec<Option<String>>>,
+        rewritten: RefCell<Vec<String>>,
+        items: Vec<ItemListed>,
     }
 
-    impl MemoryCalls for RunHarness {
-        fn put_record(
-            &self,
-            _view: &dyn View,
-            _kind: &KindDecl,
-            _cx: &WriteContext,
-            _new: NewRecord,
-        ) -> Result<(RecordId, Batch), Refusal> {
-            unreachable!("not used by run/undo regression tests")
+    fn context() -> ActContext {
+        call_of_a_person(Place::whole_world(id("world")), 10, Default::default())
+    }
+
+    impl Store {
+        fn call(&self, name: Name, args: &impl serde::Serialize) -> Result<Answer, Refusal> {
+            crate::body().call(&name, &context(), &self.rows, &plain(args).encode(), self)
         }
 
-        fn archive(
-            &self,
-            _view: &dyn View,
-            _cx: &WriteContext,
-            key: &RowKey,
-        ) -> Result<Batch, Refusal> {
-            if self.archive_fails {
-                Err(Refusal::new(
-                    Name::new("memory.not_shown"),
-                    "archive refused",
-                ))
-            } else {
-                Ok(Batch::new().owe(Name::new("test.archived"), key.key.clone()))
+        fn put(&mut self, key: RowKey, body: &impl serde::Serialize) {
+            let d = Draft::in_form(key.clone(), key.table, context().place, body).unwrap();
+            self.rows.0.extend([d.stamped(&stamp("row"))]);
+        }
+
+        fn source(&mut self) -> Run {
+            let source = id("source");
+            self.put(
+                source_key(source),
+                &SourceRow {
+                    adapter: Adapter::Filler(Name::new("stand-in-filler")),
+                    standing: true,
+                    state: SourceState::Attached,
+                    by: context().actor.id,
+                    names_its_readers: false,
+                },
+            );
+            Run {
+                source,
+                upload: None,
+                file_stem: None,
+                lose_unlanded: false,
             }
         }
 
-        fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
-            view.get(key)
-        }
-
-        fn read_rows(
-            &self,
-            _view: &dyn View,
-            _table: &Name,
-            _filter: &Filter,
-            _limit: usize,
-        ) -> Vec<Seen> {
-            Vec::new()
-        }
-
-        fn plain_search(&self, _view: &dyn View, _query: &Query) -> Vec<Found> {
-            Vec::new()
-        }
-
-        fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
-            self.document_text.clone()
-        }
-
-        fn put_entity(
-            &self,
-            _view: &dyn View,
-            kind: &KindDecl,
-            _cx: &WriteContext,
-            new: NewEntity,
-        ) -> Result<(EntityId, Batch), Refusal> {
-            self.rewritten.borrow_mut().push(new.document);
-            Ok((entity_id(&kind.name, &new.origin), Batch::new()))
+        fn document(&mut self, source: Id, body: EntityBody, version: Option<Id>) -> (RowKey, Id) {
+            let item = item_id(source, "session");
+            let key = item_key(source, item);
+            let first = id("first");
+            let document = entity_id(&kinds::DOCUMENT, &origin_of(item, first));
+            let draft = entity_draft(
+                document,
+                context().place,
+                &body.with(FIELD_ITEM, hex::encode(&item.to_stored())),
+            );
+            self.rows.0.extend([draft.stamped(&stamp("doc"))]);
+            self.put(
+                key.clone(),
+                &ItemRow {
+                    document: document.0,
+                    state: ItemState::Landed,
+                    batch: version.unwrap_or(first),
+                    before: version.map(|_| Earlier {
+                        document: document.0,
+                        batch: first,
+                        grew: false,
+                    }),
+                    older: vec![],
+                    grew: version.is_some(),
+                },
+            );
+            (key, document.0)
         }
     }
 
-    impl CoreCalls for RunHarness {
-        fn call_verb(&self, _verb: &Name, _input: &[u8]) -> InnerCall {
-            unreachable!("not used by run/undo regression tests")
-        }
-
-        fn call_port(
+    impl MemoryCalls for Store {
+        fn put_record(
             &self,
-            call: &PortCall,
-            _request: &[u8],
-            _bound: Option<&BoundEnvelope>,
-        ) -> PortAnswer {
+            _: &dyn View,
+            _: &KindDecl,
+            _: &WriteContext,
+            _: NewRecord,
+        ) -> Result<(RecordId, Batch), Refusal> {
+            unreachable!()
+        }
+        fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
+            unreachable!()
+        }
+        fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+            unreachable!()
+        }
+        fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+            view.get(key)
+        }
+        fn read_document(&self, _: &dyn View, _: EntityId) -> Option<String> {
+            (!self.blob.is_empty()).then(|| TEXT.into())
+        }
+        fn put_entity(
+            &self,
+            _: &dyn View,
+            kind: &KindDecl,
+            _: &WriteContext,
+            new: NewEntity,
+        ) -> Result<(EntityId, Batch), Refusal> {
+            self.rewritten.borrow_mut().push(new.document.unwrap());
+            Ok((entity_id(&kind.name, &new.origin), Batch::new()))
+        }
+        fn archive(&self, _: &dyn View, _: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+            if self.archive_fails {
+                return refuse(Name::new("memory.not_shown"), "archive refused");
+            }
+            Ok(Batch::new().owe(ARCHIVED, key.key.clone()))
+        }
+    }
+    impl CoreCalls for Store {
+        fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
+            unreachable!()
+        }
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
             assert_eq!(call.operation, port::LIST);
             PortAnswer::Answered(encode(&Listed {
-                items: Vec::new(),
+                items: self.items.clone(),
                 next: None,
                 complete: true,
             }))
         }
-
-        fn fill_outcome(&self, _call: &PortCall) -> Option<PortAnswer> {
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
             None
         }
-
         fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
             Ok(BlobHash::of(bytes))
         }
-
         fn read_blob(
             &self,
-            _view: &dyn View,
-            _row: &RowKey,
-            _hash: &BlobHash,
-            _range: ByteRange,
+            _: &dyn View,
+            _: &RowKey,
+            _: &BlobHash,
+            _: ByteRange,
         ) -> Result<Vec<u8>, Refusal> {
             Ok(self.blob.clone())
         }
-
         fn memory(&self) -> &dyn MemoryCalls {
             self
         }
     }
 
-    fn put_form<T: serde::Serialize>(
-        rows: &mut Rows,
-        key: RowKey,
-        kind: Name,
-        place: Place,
-        value: &T,
-    ) {
-        let draft = Draft::in_form(key.clone(), kind, place, value).expect("form encodes");
-        rows.0.insert(
-            key,
-            Row::new(draft.kind, draft.place, stamp("row"), draft.body),
-        );
-    }
-
-    fn sample_turns(count: usize) -> Vec<StoredTurn<'static>> {
-        (0..count)
-            .map(|n| StoredTurn {
-                speaker: Cow::Borrowed(if n % 2 == 0 { "user" } else { "assistant" }),
-                at_ms: Some(1_000 + n as i64),
-                text: Cow::Owned(format!("turn {n}")),
-            })
-            .collect()
-    }
-
     #[test]
     fn dry_run_duplicate_listed_item_reports_actual_source_ordinal() {
-        use crate::forms::ItemListed;
-        use proofs_host::models::BodyAlone;
-
-        let place = Place::whole_world(id("world"));
-        let cx = call_of_a_person(place, 10, SettingsInForce::new());
-        let source = id("source");
-        let filler = SourceRow {
-            adapter: Adapter::Filler(Name::new("stand-in-filler")),
-            standing: true,
-            state: SourceState::Attached,
-            by: cx.actor.id,
-            names_its_readers: false,
-        };
-        let mut rows = Rows::default();
-        put_form(&mut rows, source_key(source), kinds::SOURCE, place, &filler);
-        let list = PortAnswer::Answered(encode(&Listed {
-            items: ["chart", "tide", "tide"]
+        let mut store = Store::default();
+        let run = store.source();
+        for (names, ordinal) in [
+            (["chart", "tide", "tide"], 2),
+            (["tide", "tide", "chart"], 1),
+        ] {
+            store.items = names
                 .map(|id| ItemListed {
                     id: id.into(),
                     hash: [0; 32],
                 })
-                .into(),
-            next: None,
-            complete: true,
-        }));
-        let body = crate::body();
-        let core = BodyAlone::new(&body, cx, rows, [list.clone(), list]);
-        let act = Act {
-            decl: &declaration(),
-            cx: &core.cx,
-            view: &core.rows,
-            core: &core,
-            place,
-        };
-        let args = Run {
-            source,
-            upload: None,
-            file_stem: None,
-            lose_unlanded: false,
-        };
-        // The dry run must distinguish the unread first listing from the later one it leaves out.
-        let input = sourced(&act, &filler, &args, &BTreeMap::new(), false)
-            .expect("listed")
-            .expect("not held");
-        let item = item_id(source, "tide");
-        let listed = Occurrences::new(source, &input.gathered, input.unchanged);
-        assert_eq!(listed.first[&item], 1);
-        let answer = plan(&act, args).expect("planned");
-        let planned: Planned = postcard::from_bytes(&answer.output).expect("plan decodes");
-        assert_eq!(
-            planned.left_out,
-            [LeftOut {
-                item,
-                ordinal: 2,
-                why: LeftOutWhy::Twice,
-            }]
-        );
+                .into();
+            let answer = store.call(verbs::PLAN, &run).unwrap();
+            assert!(answer.batch.wants.is_empty());
+            let planned: Planned = decode(&answer.output);
+            assert_eq!(
+                planned.counts,
+                Counts {
+                    seen: 2,
+                    landed: 2,
+                    left_out: 1,
+                    ..Counts::default()
+                }
+            );
+            let item = item_id(run.source, "tide");
+            assert_eq!(
+                planned.left_out,
+                [LeftOut {
+                    item,
+                    ordinal,
+                    why: LeftOutWhy::Twice
+                }]
+            );
+        }
     }
 
     #[test]
     fn undo_refuses_corrupt_or_short_stored_original_turns() {
-        let decl = declaration();
-        let place = Place::whole_world(id("world"));
-        let cx = call_of_a_person(place, 10, SettingsInForce::new());
         let source = id("source");
-        let batch_one = id("batch-1");
-        let batch_two = id("batch-2");
-        let item = item_id(source, "session-1");
-        let document = entity_id(&kinds::DOCUMENT, &origin_of(item, batch_one)).0;
-        let doc_text = "grown document text".to_owned();
-
-        let make_rows = |blob: &[u8]| -> Rows {
-            let mut rows = Rows::default();
-            put_form(
-                &mut rows,
-                RowKey::by_id(kinds::BATCH, batch_two),
-                kinds::BATCH,
-                place,
+        let batch = id("second");
+        let turns = |n| {
+            encode(
+                &(0..n)
+                    .map(|i| {
+                        let role = if i % 2 == 0 { "user" } else { "assistant" };
+                        (role, Some(1000i64 + i), format!("turn {i}"))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for (blob, ok) in [
+            (vec![0xff; 3], false),
+            (turns(1), false),
+            (turns(2), true),
+            (turns(3), true),
+        ] {
+            let mut store = Store {
+                blob,
+                ..Store::default()
+            };
+            let body = EntityBody::new(kinds::DOCUMENT, "Live session")
+                .with(FIELD_FORM, FORM_TURNS)
+                .with(FIELD_ORIGINAL, hex::encode(&BlobHash::of(&store.blob).0))
+                .with(FIELD_ORIGINAL_LEN, store.blob.len().to_string());
+            let (_, doc) = store.document(source, body, Some(batch));
+            let cx = context();
+            store.put(
+                RowKey::by_id(kinds::BATCH, batch),
                 &BatchRow {
                     source,
                     by: cx.actor.id,
@@ -1685,278 +1684,71 @@ mod tests {
                     counts: Counts::default(),
                     complete: true,
                     state: BatchState::Landed,
-                    keeper_sessions: Vec::new(),
+                    keeper_sessions: vec![],
                 },
             );
-            put_form(
-                &mut rows,
-                item_key(source, item),
-                kinds::ITEM,
-                place,
-                &ItemRow {
-                    document,
-                    state: ItemState::Landed,
-                    batch: batch_two,
-                    before: Some(Earlier {
-                        document,
-                        batch: batch_one,
-                        grew: false,
-                    }),
-                    older: Vec::new(),
-                    grew: true,
-                },
-            );
-            put_form(
-                &mut rows,
-                landed_key(document),
-                kinds::LANDED,
-                place,
+            store.put(
+                landed_key(doc),
                 &LandedRow {
-                    hash: ContentHash::of(doc_text.as_bytes()),
+                    hash: ContentHash::of(TEXT.as_bytes()),
                     listed: None,
                     whole: None,
-                    models: Vec::new(),
+                    models: vec![],
                     versions: vec![
                         VersionRow {
-                            batch: batch_one,
+                            batch: id("first"),
                             turns: 2,
                         },
-                        VersionRow {
-                            batch: batch_two,
-                            turns: 3,
-                        },
+                        VersionRow { batch, turns: 3 },
                     ],
                 },
             );
-            let mut entity = EntityBody::new(kinds::DOCUMENT, "Live session");
-            entity
-                .fields
-                .insert(FIELD_FORM.to_owned(), FORM_TURNS.to_owned());
-            entity.fields.insert(
-                FIELD_ORIGINAL.to_owned(),
-                hex::encode(&BlobHash::of(blob).0),
-            );
-            entity
-                .fields
-                .insert(FIELD_ORIGINAL_LEN.to_owned(), blob.len().to_string());
-            entity
-                .fields
-                .insert(FIELD_ITEM.to_owned(), hex::encode(&item.to_stored()));
-            rows.0.insert(
-                document_key(document),
-                Row::new(
-                    kinds::DOCUMENT,
-                    place,
-                    stamp("doc"),
-                    postcard::to_allocvec(&entity).expect("entity encodes"),
-                ),
-            );
-            rows
-        };
-
-        // 1. Corrupt postcard bytes must refuse undo instead of rewriting with empty turns.
-        let corrupt_blob = vec![0xff, 0xff, 0xff];
-        let rows = make_rows(&corrupt_blob);
-        let core = RunHarness {
-            blob: corrupt_blob,
-            document_text: Some(doc_text.clone()),
-            archive_fails: false,
-            rewritten: RefCell::new(Vec::new()),
-        };
-        let act = Act {
-            decl: &decl,
-            cx: &cx,
-            view: &rows,
-            core: &core,
-            place,
-        };
-        let err = undo(&act, BatchNamed { batch: batch_two })
-            .expect_err("corrupt stored turns must refuse undo");
-        assert_eq!(err.word, words::NO_SUCH_DOCUMENT);
-        assert!(core.rewritten.borrow().is_empty());
-
-        // 2. Valid postcard with fewer turns than `before.turns` (1 < 2) must refuse undo.
-        let short_blob = postcard::to_allocvec(&sample_turns(1)).expect("short turns encode");
-        let rows = make_rows(&short_blob);
-        let core = RunHarness {
-            blob: short_blob,
-            document_text: Some(doc_text.clone()),
-            archive_fails: false,
-            rewritten: RefCell::new(Vec::new()),
-        };
-        let act = Act {
-            decl: &decl,
-            cx: &cx,
-            view: &rows,
-            core: &core,
-            place,
-        };
-        let err = undo(&act, BatchNamed { batch: batch_two })
-            .expect_err("short stored turns must refuse undo");
-        assert_eq!(err.word, words::NO_SUCH_DOCUMENT);
-        assert!(core.rewritten.borrow().is_empty());
-
-        // 3. Valid stored turns with enough turns (>= 2) succeeds and cuts back to the first 2 turns.
-        let full_blob = postcard::to_allocvec(&sample_turns(3)).expect("full turns encode");
-        let rows = make_rows(&full_blob);
-        let core = RunHarness {
-            blob: full_blob,
-            document_text: Some(doc_text),
-            archive_fails: false,
-            rewritten: RefCell::new(Vec::new()),
-        };
-        let act = Act {
-            decl: &decl,
-            cx: &cx,
-            view: &rows,
-            core: &core,
-            place,
-        };
-        undo(&act, BatchNamed { batch: batch_two })
-            .expect("valid stored turns with at least before.turns succeeds");
-        let rewritten = core.rewritten.borrow();
-        let text = rewritten
-            .first()
-            .and_then(Option::as_deref)
-            .expect("rewritten document text");
-        assert!(text.contains("turn 0"));
-        assert!(text.contains("turn 1"));
-        assert!(!text.contains("turn 2"));
+            let result = store.call(verbs::BATCH_UNDO, &BatchNamed { batch });
+            let writes = store.rewritten.into_inner();
+            if ok {
+                result.unwrap();
+                let [text]: [_; 1] = writes.try_into().unwrap();
+                assert!(
+                    text.contains("turn 0") && text.contains("turn 1") && !text.contains("turn 2")
+                );
+            } else {
+                assert_eq!(result.unwrap_err().word, words::NO_SUCH_DOCUMENT);
+                assert!(writes.is_empty());
+            }
+        }
     }
 
     #[test]
     fn retract_does_not_mark_item_retracted_when_memory_archive_fails() {
-        let decl = declaration();
-        let place = Place::whole_world(id("world"));
-        let cx = call_of_a_person(place, 20, SettingsInForce::new());
-        let source = id("standing-source");
-        let batch_one = id("batch-1");
-        let item = item_id(source, "note-1");
-        let document = entity_id(&kinds::DOCUMENT, &origin_of(item, batch_one)).0;
-        let item_row_key = item_key(source, item);
-
-        let mut rows = Rows::default();
-        put_form(
-            &mut rows,
-            source_key(source),
-            kinds::SOURCE,
-            place,
-            &SourceRow {
-                adapter: Adapter::Filler(Name::new("stand-in-filler")),
-                standing: true,
-                state: SourceState::Attached,
-                by: cx.actor.id,
-                names_its_readers: false,
-            },
-        );
-        put_form(
-            &mut rows,
-            item_row_key.clone(),
-            kinds::ITEM,
-            place,
-            &ItemRow {
-                document,
-                state: ItemState::Landed,
-                batch: batch_one,
-                before: None,
-                older: Vec::new(),
-                grew: false,
-            },
-        );
-        let entity = EntityBody::new(kinds::DOCUMENT, "Standing note");
-        rows.0.insert(
-            document_key(document),
-            Row::new(
-                kinds::DOCUMENT,
-                place,
-                stamp("doc"),
-                postcard::to_allocvec(&entity).expect("entity encodes"),
-            ),
-        );
-
-        let args = Run {
-            source,
-            upload: None,
-            file_stem: None,
-            lose_unlanded: false,
-        };
-
-        // 1. When memory.archive returns Err, do not increment retracted or mark the item Retracted.
-        let failing_core = RunHarness {
-            blob: Vec::new(),
-            document_text: None,
-            archive_fails: true,
-            rewritten: RefCell::new(Vec::new()),
-        };
-        let failing_act = Act {
-            decl: &decl,
-            cx: &cx,
-            view: &rows,
-            core: &failing_core,
-            place,
-        };
-        let failed_answer = run(&failing_act, args.clone()).expect("run completes cleanly");
-        let failed_ran: Ran =
-            postcard::from_bytes(&failed_answer.output).expect("ran answer decodes");
-        assert_eq!(failed_ran.counts.retracted, 0);
-        assert_eq!(failed_answer.ends_in, Some(receipts::KNOWN));
-        assert!(
-            !failed_answer.batch.wants.iter().any(|want| matches!(
-                want,
-                Want::Put(draft) if draft.key == item_row_key
-            )),
-            "ledger item must remain untouched in ItemState::Landed when archive fails"
-        );
-        assert!(
-            !failed_answer.batch.wants.iter().any(|want| matches!(
-                want,
-                Want::Owe { work, .. } if work.as_str() == "test.archived"
-            )),
-            "no archive step should be merged when archive fails"
-        );
-
-        // 2. Because the ledger stayed Landed, a retry once archive succeeds retracts the item.
-        let ok_core = RunHarness {
-            blob: Vec::new(),
-            document_text: None,
-            archive_fails: false,
-            rewritten: RefCell::new(Vec::new()),
-        };
-        let ok_act = Act {
-            decl: &decl,
-            cx: &cx,
-            view: &rows,
-            core: &ok_core,
-            place,
-        };
-        let ok_answer = run(&ok_act, args).expect("retry run succeeds");
-        let ok_ran: Ran = postcard::from_bytes(&ok_answer.output).expect("ran answer decodes");
-        assert_eq!(ok_ran.counts.retracted, 1);
-        assert_eq!(ok_answer.ends_in, Some(receipts::LANDED));
-        assert!(
-            ok_answer.batch.wants.iter().any(|want| matches!(
-                want,
-                Want::Owe { work, .. } if work.as_str() == "test.archived"
-            )),
-            "archive step must be merged on retry"
-        );
-        let retracted_draft = ok_answer
-            .batch
-            .wants
-            .iter()
-            .find_map(|want| match want {
-                Want::Put(draft) if draft.key == item_row_key => Some(draft),
-                _ => None,
-            })
-            .expect("item ledger row updated to Retracted on retry");
-        let retracted_row: ItemRow = Row::new(
-            retracted_draft.kind.clone(),
-            retracted_draft.place,
-            stamp("applied"),
-            retracted_draft.body.clone(),
-        )
-        .read_in_form()
-        .expect("retracted item row decodes");
-        assert_eq!(retracted_row.state, ItemState::Retracted);
+        let mut store = Store::default();
+        let run = store.source();
+        let note = EntityBody::new(kinds::DOCUMENT, "Standing note");
+        let (key, _) = store.document(run.source, note, None);
+        for (fail, receipt) in [(true, receipts::KNOWN), (false, receipts::LANDED)] {
+            store.archive_fails = fail;
+            let answer = store.call(verbs::RUN, &run).unwrap();
+            let ran: Ran = decode(&answer.output);
+            assert_eq!(ran.counts.retracted, u32::from(!fail));
+            assert_eq!(answer.ends_in, Some(receipt));
+            let wants = answer.batch.wants;
+            let moved = wants
+                .iter()
+                .any(|w| matches!(w,Want::Owe{work,..} if work==&ARCHIVED));
+            assert_eq!(moved, !fail);
+            let items: Vec<_> = wants
+                .into_iter()
+                .filter_map(|w| match w {
+                    Want::Put(d) if d.key == key => Some(
+                        d.stamped(&stamp("applied"))
+                            .1
+                            .read_in_form::<ItemRow>()
+                            .unwrap()
+                            .state,
+                    ),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(items, (!fail).then_some(ItemState::Retracted).as_slice());
+        }
     }
 }

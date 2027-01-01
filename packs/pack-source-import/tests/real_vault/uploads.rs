@@ -2,7 +2,8 @@
 //! it back after an erase of what it became.
 
 use crate::fixtures::{
-    attach, document, documents_of, folder, home, installed, run, upload, zip_of,
+    MARCH, attach, document, documents_of, folder, home, installed, ledger, mail_log,
+    only_document, request, run, stored_documents, upload, zip_of,
 };
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -12,9 +13,7 @@ use pack_source_import::{PACK, keys, kinds, verbs};
 use proofs_host::{Vault, done};
 
 fn uploads(vault: &mut Vault) -> usize {
-    let count = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::UPLOAD).count();
-    vault.reopen();
-    count
+    vault.rows_and_reopen().iter().filter(|(_, row)| row.kind == kinds::UPLOAD).count()
 }
 
 fn bytes_holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
@@ -27,18 +26,17 @@ fn bytes_holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
 /// and after an erase of the document it became no machine holds a byte of it or gives it back.
 #[test]
 fn a_file_handed_in_stays_on_the_machine_it_was_handed_to_and_after_an_erase_of_the_document_it_became_no_machine_gives_it_back() {
-    let ledger_file: [(&str, &[u8]); 1] = [("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty.\n")];
     let mut vault = installed();
     let source = folder(&mut vault, false);
-    let handed = upload(&mut vault, &zip_of(&ledger_file, &[]));
+    let handed = upload(&mut vault, &ledger(MARCH));
     let mut second = vault.pair_a_second_machine();
     vault.give_a_full_copy(&mut second);
     second.reopen();
     assert_eq!(uploads(&mut second), 0, "the second machine is handed no upload");
     assert!(bytes_holding(&mut second, b"sandpiper").is_empty(), "and no byte of the file");
 
-    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
-    let ledger = documents_of(&mut vault, ran.batch)[0];
+    let ran: Ran = vault.owner(verbs::RUN, &request(source, Some(handed), None), home());
+    let ledger = only_document(&mut vault, ran.batch);
     vault.exchange_with(&mut second);
     assert!(!bytes_holding(&mut second, b"sandpiper").is_empty(), "the landed document travels, with its original");
     vault.erase(&RowKey::by_id(TABLE_ENTITY, ledger), home());
@@ -70,12 +68,7 @@ fn nothing_holds(vault: &mut Vault, words: &[&[u8]]) {
     }
 }
 
-/// A Slack export kept by a run: its conversations name their readers, so in this build each is left out
-/// `ReadersNotKept` (no door keeps a source's readers yet: G120) and the kept file is written from no document. The
-/// cut by entry gives no landed item, so every entry stays whole; with the body switched off, the erase of a
-/// document landed at the same place reaches none of the direct message's bytes. (The order's door, a landed
-/// channel whose erase leaves the direct message, needs that channel to land: it waits on G120, and the cut it
-/// needs is proved on the adapters' values in `a_kept_slack_export_is_cut_to_the_entries_no_given_conversation_...`.)
+// G120 keeps conversations with named audiences out of the vault until it can preserve those readers.
 #[test]
 fn a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no_document_and_an_erase_at_its_place_leaves_every_byte_of_it() {
     let files: [(&str, &[u8]); 5] = [
@@ -89,11 +82,12 @@ fn a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no
     let source = attach(&mut vault, Adapter::Shipped(Format::SlackExport), false);
     let ran = run(&mut vault, source, &zip_of(&files, &[]), Some("Example"));
     assert_eq!((ran.counts.landed, ran.counts.left_out), (0, 2), "no conversation lands: {:?}", ran.left_out);
+    assert_eq!(ran.left_out.len(),2);
     assert!(ran.left_out.iter().all(|left| left.why == LeftOutWhy::ReadersNotKept), "each is left out for its readers");
     assert_eq!((ran.upload_kept, ran.upload_erased_with, ran.upload_lost), (true, 0, false), "the file is kept, written from no document");
     let notes = folder(&mut vault, false);
     let landed = run(&mut vault, notes, &zip_of(&[("heron.md", b"A heron stands in the reeds.\n")], &[]), None);
-    let heron = documents_of(&mut vault, landed.batch)[0];
+    let heron = only_document(&mut vault, landed.batch);
     switch(&mut vault, core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, heron), home());
     nothing_holds(&mut vault, &[b"reeds"]);
@@ -161,22 +155,25 @@ fn a_text_file_and_its_title_land_whole_until_the_owner_sets_a_bound() {
 
 #[test]
 fn a_run_with_unlanded_bytes_that_cannot_be_kept_is_refused_unless_the_caller_declares_the_loss() {
-    let log = [
-        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Task for Friday: pay the plumber 500 and send him the receipt."}}"#,
-        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I am sending the mail now."},{"type":"tool_use","id":"t-1","name":"mail.message.send","input":{"to":"plumber@example.com","body":"The money is on its way"}}]}}"#,
-    ]
-    .join("\n");
+    let log = mail_log();
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
     let ran = run(&mut vault, source, log.as_bytes(), Some("s-1"));
     assert_eq!((ran.upload_kept, ran.not_landed.tool_calls > 0), (true, true), "the first run keeps the file holding the unlanded tool arguments");
-    let thread = documents_of(&mut vault, ran.batch)[0];
+    let thread = only_document(&mut vault, ran.batch);
     switch(&mut vault, core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, thread), home());
     switch(&mut vault, core_pack::verbs::SWITCH_ON);
     let again = upload(&mut vault, log.as_bytes());
-    let refused_run = Run { source, upload: Some(again), file_stem: Some("s-1".to_owned()), lose_unlanded: false };
+    let refused_run = request(source, Some(again), Some("s-1"));
     let refusal = proofs_host::refused(vault.owner_answer(verbs::RUN, &refused_run, home()));
     assert_eq!(refusal.word, pack_source_import::words::UPLOAD_CANNOT_BE_KEPT, "{}", refusal.why);
     assert_eq!(uploads(&mut vault), 1, "the refused run took and deleted nothing");
+
+    let allowed = Run {lose_unlanded:true,..refused_run};
+    let ran: Ran = vault.owner(verbs::RUN, &allowed, home());
+    assert!(ran.upload_lost && !ran.upload_kept);
+    assert_eq!((ran.counts.known,ran.counts.landed),(1,0));
+    assert_eq!(uploads(&mut vault),0);
+    assert!(stored_documents(&mut vault).is_empty());
 }

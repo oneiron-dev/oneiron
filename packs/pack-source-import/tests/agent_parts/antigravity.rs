@@ -1,55 +1,18 @@
-//! Antigravity CLI's full step log through `HistoryFile::antigravity_messages` and through the
-//! import's source contract. Every log here is made up: no CLI runs and no sample of one is kept.
-
-use pack_source_import::history::{DELEGATING_AGENT, HistoryFile};
+use super::{DELEGATING_AGENT, HistoryFile, RECORDED_AT, column, file, log, with};
 use pack_source_import::normalized::{AntigravitySource, IngestSource};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-const RECORDED_AT: u64 = 1_800_000_000_000;
-
-fn file() -> HistoryFile {
-    HistoryFile {
-        stem: "conversation-1".into(),
-        parent: None,
-    }
-}
-
-fn log(steps: &[Value]) -> String {
-    steps.iter().map(|step| format!("{step}\n")).collect()
-}
-
 fn read(steps: &[Value]) -> Vec<Value> {
-    file()
+    file("conversation-1")
         .antigravity_messages(&log(steps), RECORDED_AT)
         .expect("the log reads")
 }
 
-fn column(messages: &[Value], name: &str) -> Vec<Value> {
-    messages
-        .iter()
-        .map(|message| message[name].clone())
-        .collect()
-}
-
-/// A step's type with what it holds, finished at a place in the log.
 fn step(index: usize, kind: &str, held: Value) -> Value {
-    let mut step = json!({"step_index": index, "type": kind, "status": "DONE"});
-    for (name, value) in held.as_object().expect("a step holds fields") {
-        step[name] = value.clone();
-    }
-    step
-}
-
-fn planner(index: usize, calls: Value) -> Value {
-    step(index, "PLANNER_RESPONSE", json!({"tool_calls": calls}))
-}
-
-fn generic(index: usize, content: &str) -> Value {
-    step(
-        index,
-        "GENERIC",
-        json!({"source": "MODEL", "content": content}),
+    with(
+        json!({"step_index":index, "type":kind, "status":"DONE"}),
+        held,
     )
 }
 
@@ -85,11 +48,10 @@ fn six_steps() -> Vec<Value> {
 fn a_delegated_prompt_is_the_delegating_agents() {
     let file = HistoryFile {
         parent: Some("conversation-0".into()),
-        ..file()
+        ..file("conversation-1")
     };
-    let messages = file
-        .antigravity_messages(&log(&six_steps()), RECORDED_AT)
-        .unwrap();
+    let story = log(&six_steps());
+    let messages = file.antigravity_messages(&story, RECORDED_AT).unwrap();
     assert_eq!(messages[0]["role"], "user");
     assert_eq!(messages[0]["speakerId"], DELEGATING_AGENT);
     assert!(
@@ -98,9 +60,7 @@ fn a_delegated_prompt_is_the_delegating_agents() {
             .all(|message| message["speakerId"].is_null())
     );
     assert_eq!(column(&messages, "parent"), ["conversation-0"; 6]);
-    let batch = AntigravitySource(file)
-        .normalize(&log(&six_steps()))
-        .unwrap();
+    let batch = AntigravitySource(file).normalize(&story).unwrap();
     assert_eq!(batch.records[0].speaker.as_deref(), Some(DELEGATING_AGENT));
     assert_eq!(batch.records[2].speaker.as_deref(), Some("assistant"));
 }
@@ -202,8 +162,9 @@ proptest! {
 #[test]
 fn returns_written_out_of_place_pair_by_step_index() {
     let calls = json!([{"name": "look", "args": 0}, {"name": "look", "args": 1}]);
+    let generic = |i, text: &str| step(i, "GENERIC", json!({"source":"MODEL","content":text}));
     let steps = [
-        planner(67, calls),
+        step(67, "PLANNER_RESPONSE", json!({"tool_calls":calls})),
         generic(69, "the second's"),
         generic(68, "the first's"),
     ];
