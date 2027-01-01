@@ -45,7 +45,7 @@ fn every_term_must_admit_the_reader_and_the_owner_reads_beside_them() {
     let held_by_a = Readers::named([id("a")]);
     assert!(judge(&a, Some(id("a")), &held_by_a), "A is named");
     assert!(!judge(&b, Some(id("b")), &held_by_a), "B is not named");
-    assert!(!judge(&b, Some(id("a")).filter(|_| false), &held_by_a), "a reader for no person passes no named term");
+    assert!(!judge(&b, None, &held_by_a), "a reader for no person passes no named term");
     assert!(judge(&member("agent of a", level::RESTRICTED), Some(id("a")), &held_by_a), "an agent passes as the person it acts for");
     assert!(!judge(&member("agent of a", level::RESTRICTED), Some(id("agent of a")), &held_by_a), "and never as itself");
     assert!(judge(&owner(), None, &held_by_a), "the Owner reads beside the judge");
@@ -59,25 +59,6 @@ fn every_term_must_admit_the_reader_and_the_owner_reads_beside_them() {
     let later: Readers = postcard::from_bytes(&postcard::to_allocvec(&vec![(9u32, vec![1u8])]).unwrap()).unwrap();
     assert!(matches!(later.terms(), [Term::Later { .. }]));
     assert!(!judge(&a, Some(id("a")), &later.meet(&held_by_a)) && judge(&owner(), None, &later), "a term this build does not know: the Owner alone");
-}
-
-#[test]
-fn a_roster_term_admits_a_member_now_and_one_who_was_in_at_the_rows_moment() {
-    let first = human(id("first"));
-    let room = id("room");
-    let r = RoomRoster::make(room, Place::whole_world(world()), RoomRoles::shipped(), &first, Moment(1)).unwrap().roster;
-    let r = r.add(&first, id("left"), History::Full, None, Moment(2)).unwrap().roster;
-    let r = r.add(&first, id("late"), History::Full, None, Moment(8)).unwrap().roster;
-    let r = r.remove_by(&first, VaultStanding::Other, id("left"), Moment(7)).unwrap().roster;
-    let bytes = r.to_bytes();
-    let on = |of: Id, person: Id, written: Moment| member_now_or_at(of, Some(&bytes), None, person, written);
-    let judge = |who: &str| row_readers_admit(&member(who, level::RESTRICTED), Some(id(who)), &Readers::roster(room), at(), &on);
-    assert!(judge("first"), "in now and then");
-    assert!(judge("left"), "one who left keeps what was written while in");
-    assert!(judge("late"), "a member now");
-    assert!(!judge("never"), "never in");
-    assert!(!row_readers_admit(&member("first", level::RESTRICTED), Some(id("first")), &Readers::roster(id("another room")), at(), &on), "a term whose id is not this room's");
-    assert!(!member_now_or_at(room, None, None, id("first"), Moment(5)), "no roster row admits no one");
 }
 
 // Guards against a pack handing a room-only row to a caller outside the room.
@@ -94,17 +75,29 @@ fn a_roster_term_as_a_caller_admits_only_a_caller_on_the_roster_or_the_owner() {
 // Guards SP-3: a former member must not read a roster row written after their removal.
 #[test]
 fn a_roster_term_does_not_admit_a_former_member_for_a_row_written_after_their_removal() {
-    let first = human(id("first"));
     let room = id("room");
-    let r = RoomRoster::make(room, Place::whole_world(world()), RoomRoles::shipped(), &first, Moment(1)).unwrap().roster;
-    let r = r.add(&first, id("left"), History::Full, None, Moment(2)).unwrap().roster;
-    let r = r.remove_by(&first, VaultStanding::Other, id("left"), Moment(7)).unwrap().roster;
-    let bytes = r.to_bytes();
-    let on = |of: Id, person: Id, written: Moment| member_now_or_at(of, Some(&bytes), None, person, written);
-    let judge = |who: &str, written: Moment| row_readers_admit(&member(who, level::RESTRICTED), Some(id(who)), &Readers::roster(room), HeldAt { written, ..at() }, &on);
-    assert!(judge("left", Moment(5)), "written while in");
-    assert!(!judge("left", Moment(9)), "written after removal");
-    assert!(judge("first", Moment(9)), "still in now");
+    let first = human(id("first"));
+    let made = RoomRoster::make(room, at().place, RoomRoles::shipped(), &first, Moment(1)).unwrap().roster;
+    let joined = made.add(&first, id("left"), History::Full, None, Moment(2)).unwrap().roster;
+    let left = joined.remove_by(&first, VaultStanding::Other, id("left"), Moment(7)).unwrap().roster;
+    for history in [History::Full, History::FromNow] {
+        let bytes = left.add(&first, id("late"), history, None, Moment(8)).unwrap().roster.to_bytes();
+        let on = |of, person, written| member_now_or_at(of, Some(&bytes), None, person, written);
+        let admits = |of, who: &str, written| {
+            let row = HeldAt { written: Moment(written), ..at() };
+            row_readers_admit(&member(who, level::RESTRICTED), Some(id(who)), &Readers::roster(of), row, &on)
+        };
+        for who in ["first", "late", "never", "left"] {
+            for when in [5, 7, 9] {
+                let allowed = matches!(who, "first" | "late") || (who == "left" && when < 7);
+                assert_eq!(admits(room, who, when), allowed, "{who} at {when}");
+            }
+        }
+        assert!(!admits(id("another room"), "first", 5));
+    }
+    for missing in [None, Some(&[0xff][..])] {
+        assert!(!member_now_or_at(room, missing, None, id("first"), Moment(5)));
+    }
 }
 
 fn readers() -> impl Strategy<Value = Readers> {
@@ -139,227 +132,61 @@ fn row_readers_field_enforces_tier_a_never_tier_b() {
     use core_rows::scope::Axis;
 
     let whole = Place::whole_world(world());
-    let room_place = Place {
-        relationship: Axis::One(id("room-tier-a")),
-        ..whole
-    };
-    let family_place = Place {
-        facet: Axis::One(id("family-tier-a")),
-        ..whole
-    };
-    let at_room = HeldAt {
-        place: room_place,
-        written: Moment(5),
-    };
-    let at_family = HeldAt {
-        place: family_place,
-        written: Moment(5),
-    };
-
-    let owner_scope = owner();
-    let guest_scope = reader_scope(
-        id("guest"),
-        Moment(9),
-        Proved::Sights(&[Sight {
-            place: room_place,
-            window: Window::ALWAYS,
-            floor: level::PUBLIC,
-        }]),
-    );
-    let alice_scope = member("alice", level::PRIVATE);
-    let bob_scope = member("bob", level::PRIVATE);
-
-    let clamp_owner_with_guest = Clamp::with_profile(
-        &owner_scope,
-        Some(&owner_scope),
-        &[guest_scope.clone()],
-        DisclosureProfile::OwnerPresentTierB,
-    );
-    let clamp_owner_alone = Clamp::with_profile(
-        &owner_scope,
-        Some(&owner_scope),
-        &[],
-        DisclosureProfile::OwnerPresentTierB,
-    );
-    let clamp_meet_all = Clamp::with_profile(
-        &owner_scope,
-        Some(&owner_scope),
-        &[guest_scope],
-        DisclosureProfile::MeetAllReaders,
-    );
-    let clamp_alice_bob = Clamp::with_profile(
-        &alice_scope,
-        None,
-        &[bob_scope],
-        DisclosureProfile::OwnerPresentTierB,
+    let room = Place { relationship: Axis::One(id("room-tier-a")), ..whole };
+    let family = Place { facet: Axis::One(id("family-tier-a")), ..whole };
+    let private = (HeldAt { place: family, ..at() }, level::PRIVATE);
+    let public = (HeldAt { place: room, ..at() }, level::PUBLIC);
+    let host = owner();
+    let guest = reader_scope(id("guest"), Moment(9), Proved::Sights(&[Sight {
+        place: room, window: Window::ALWAYS, floor: level::PUBLIC,
+    }]));
+    let pair = [guest];
+    let profile = DisclosureProfile::OwnerPresentTierB;
+    let shared = Clamp::with_profile(&host, Some(&host), &pair, profile);
+    let alone = Clamp::with_profile(&host, Some(&host), &[], profile);
+    let all = Clamp::with_profile(&host, Some(&host), &pair, DisclosureProfile::MeetAllReaders);
+    let peers = Clamp::with_profile(
+        &member("alice", level::PRIVATE), None, &[member("bob", level::PRIVATE)], profile,
     );
 
-    let room_id = id("roster-room");
-    let owner_only_roster = |of: Id, person: Id, _: Moment| of == room_id && person == id("owner");
-    let both_on_roster = |of: Id, person: Id, _: Moment| {
-        of == room_id && (person == id("owner") || person == id("guest"))
-    };
+    let (owner, guest, bob) = (Some(id("owner")), Some(id("guest")), Some(id("bob")));
+    let both = Readers::named([id("owner"), id("guest")]);
+    let owner_only = Readers::named([id("owner")]);
+    let empty = Readers::named([]);
+    let band = Readers::level(level::PRIVATE);
+    let roster = Readers::roster(id("roster-room"));
+    let room_host = |of, person, _| of == id("roster-room") && person == id("owner");
+    let room_both = |of, person, _| of == id("roster-room") && [id("owner"), id("guest")].contains(&person);
+    let alice = Readers::named([id("alice")]).meet(&band);
+    let together = Readers::named([id("alice"), id("bob")]).meet(&band);
 
     for surface in [
-        DisclosureSurface::RowRead,
-        DisclosureSurface::DerivedResult,
-        DisclosureSurface::ViewerRead,
-        DisclosureSurface::StreamRevalidation,
+        DisclosureSurface::RowRead, DisclosureSurface::DerivedResult,
+        DisclosureSurface::ViewerRead, DisclosureSurface::StreamRevalidation,
     ] {
-        let control = field_admits_clamped(
-            &clamp_owner_with_guest,
-            surface,
-            Tier::B,
-            Some(id("owner")),
-            None,
-            at_family,
-            level::PRIVATE,
-            &on_no_roster,
-        );
-        assert!(control.admitted && control.presence_notice);
-
-        let named_both = Readers::named([id("owner"), id("guest")]);
-        for person in [Some(id("owner")), Some(id("guest")), None] {
-            let v = field_admits_clamped(
-                &clamp_owner_with_guest,
-                surface,
-                Tier::B,
-                person,
-                Some(&named_both),
-                at_family,
-                level::PRIVATE,
-                &on_no_roster,
-            );
-            assert!(!v.admitted && !v.presence_notice);
+        let check = |scope, person, field, (held, band), on: &dyn Fn(Id, Id, Moment) -> bool| {
+            let v = field_admits_clamped(scope, surface, Tier::B, person, field, held, band, on);
+            (v.admitted, v.presence_notice)
+        };
+        assert_eq!(check(&shared, owner, None, private, &on_no_roster), (true, true));
+        for (scope, who, field, at, admitted) in [
+            (&shared, owner, &both, private, false),
+            (&shared, guest, &both, private, false),
+            (&shared, None, &both, private, false),
+            (&shared, guest, &owner_only, public, false),
+            (&shared, None, &owner_only, public, false),
+            (&shared, owner, &empty, public, false),
+            (&shared, owner, &band, public, false),
+            (&all, guest, &owner_only, public, false),
+            (&alone, owner, &empty, private, true),
+            (&shared, guest, &both, public, true),
+            (&peers, bob, &together, private, true),
+            (&peers, bob, &alice, private, false),
+        ] {
+            let verdict = check(scope, who, Some(field), at, &on_no_roster);
+            assert_eq!(verdict, (admitted, false), "{surface:?} {who:?} {field:?}");
         }
-
-        let named_owner = Readers::named([id("owner")]);
-        for person in [Some(id("guest")), None] {
-            let v = field_admits_clamped(
-                &clamp_owner_with_guest,
-                surface,
-                Tier::B,
-                person,
-                Some(&named_owner),
-                at_room,
-                level::PUBLIC,
-                &on_no_roster,
-            );
-            assert!(!v.admitted && !v.presence_notice);
-        }
-
-        let owner_alone_field = Readers::named([]);
-        let v_empty = field_admits_clamped(
-            &clamp_owner_with_guest,
-            surface,
-            Tier::B,
-            Some(id("owner")),
-            Some(&owner_alone_field),
-            at_room,
-            level::PUBLIC,
-            &on_no_roster,
-        );
-        assert!(!v_empty.admitted && !v_empty.presence_notice);
-
-        let level_private = Readers::level(level::PRIVATE);
-        let v_level = field_admits_clamped(
-            &clamp_owner_with_guest,
-            surface,
-            Tier::B,
-            Some(id("owner")),
-            Some(&level_private),
-            at_room,
-            level::PUBLIC,
-            &on_no_roster,
-        );
-        assert!(!v_level.admitted && !v_level.presence_notice);
-
-        let roster_field = Readers::roster(room_id);
-        let v_roster_denied = field_admits_clamped(
-            &clamp_owner_with_guest,
-            surface,
-            Tier::B,
-            Some(id("guest")),
-            Some(&roster_field),
-            at_room,
-            level::PUBLIC,
-            &owner_only_roster,
-        );
-        assert!(!v_roster_denied.admitted && !v_roster_denied.presence_notice);
-
-        let v_meet = field_admits_clamped(
-            &clamp_meet_all,
-            surface,
-            Tier::B,
-            Some(id("guest")),
-            Some(&named_owner),
-            at_room,
-            level::PUBLIC,
-            &on_no_roster,
-        );
-        assert!(!v_meet.admitted && !v_meet.presence_notice);
-
-        let ok_owner = field_admits_clamped(
-            &clamp_owner_alone,
-            surface,
-            Tier::B,
-            Some(id("owner")),
-            Some(&owner_alone_field),
-            at_family,
-            level::PRIVATE,
-            &on_no_roster,
-        );
-        assert!(ok_owner.admitted && !ok_owner.presence_notice);
-
-        let ok_shared_named = field_admits_clamped(
-            &clamp_owner_with_guest,
-            surface,
-            Tier::B,
-            Some(id("guest")),
-            Some(&named_both),
-            at_room,
-            level::PUBLIC,
-            &on_no_roster,
-        );
-        assert!(ok_shared_named.admitted && !ok_shared_named.presence_notice);
-
-        let ok_shared_roster = field_admits_clamped(
-            &clamp_owner_with_guest,
-            surface,
-            Tier::B,
-            Some(id("guest")),
-            Some(&roster_field),
-            at_room,
-            level::PUBLIC,
-            &both_on_roster,
-        );
-        assert!(ok_shared_roster.admitted && !ok_shared_roster.presence_notice);
-
-        let alice_and_bob =
-            Readers::named([id("alice"), id("bob")]).meet(&Readers::level(level::PRIVATE));
-        let ok_multi = field_admits_clamped(
-            &clamp_alice_bob,
-            surface,
-            Tier::B,
-            Some(id("bob")),
-            Some(&alice_and_bob),
-            at_family,
-            level::PRIVATE,
-            &on_no_roster,
-        );
-        assert!(ok_multi.admitted && !ok_multi.presence_notice);
-
-        let alice_only = Readers::named([id("alice")]).meet(&Readers::level(level::PRIVATE));
-        let denied_multi = field_admits_clamped(
-            &clamp_alice_bob,
-            surface,
-            Tier::B,
-            Some(id("bob")),
-            Some(&alice_only),
-            at_family,
-            level::PRIVATE,
-            &on_no_roster,
-        );
-        assert!(!denied_multi.admitted && !denied_multi.presence_notice);
+        assert_eq!(check(&shared, guest, Some(&roster), public, &room_host), (false, false));
+        assert_eq!(check(&shared, guest, Some(&roster), public, &room_both), (true, false));
     }
 }

@@ -661,13 +661,7 @@ fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8], what: &str) -> Result<T, c
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_values::human;
-    use core_base::fingerprint::Purpose;
-
-    const P: Purpose = Purpose::new("test.scope");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
+    use crate::test_values::{human, id};
 
     #[test]
     fn open_point_direct_reach_tag_round_trips() {
@@ -698,7 +692,7 @@ mod tests {
     use crate::log::History;
     use crate::roles::RoomRoles;
     use crate::room::{RoomRoster, RoomState};
-    use crate::thread::{PrivateThread};
+    use crate::thread::PrivateThread;
 
     fn room_place() -> Place {
         Place { relationship: Axis::One(id("room")), ..Place::whole_world(id("world")) }
@@ -829,22 +823,26 @@ mod tests {
         assert_eq!(z.state_of(&id("friend")), RoomState::In);
     }
 
-    // Guards SP-4: an add needing a promotion must fall with it when the logs meet.
-    #[test]
-    fn an_add_that_needed_a_promotion_falls_with_the_promotion_when_the_logs_meet() {
-        let (maker, second, member) = (human(id("maker")), human(id("second owner")), human(id("member")));
+    fn promotion_racing_removal() -> (RoomRoster, RoomRoster) {
+        let (maker, second, member) = (human(id("maker")), human(id("second")), human(id("member")));
         let base = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
         let base = base.add(&maker, second.who, History::Full, Some(roles::OWNER), Moment(2)).unwrap().roster;
         let base = base.add(&maker, member.who, History::Full, None, Moment(3)).unwrap().roster;
-        let x = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
-        let y = base.set_role(&second, member.who, roles::OWNER, Moment(12)).unwrap().roster;
-        let y = y.add(&member, id("by the promotion"), History::Full, Some(roles::ADMIN), Moment(13)).unwrap().roster;
-        let y = y.add(&member, id("by the member"), History::Full, None, Moment(14)).unwrap().roster;
-        assert_eq!(y.state_of(&id("by the promotion")), RoomState::In, "counted alone, before the logs meet");
-        let xy = x.merge(&y).unwrap();
-        assert_eq!(xy.role_of(&member.who), Some(roles::MEMBER), "the promotion falls with its maker");
-        assert_eq!(xy.state_of(&id("by the promotion")), RoomState::NotIn, "an add needing the promotion falls with it");
-        assert_eq!(xy.state_of(&id("by the member")), RoomState::In, "a plain member add stands");
+        let removed = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
+        let branch = base.set_role(&second, member.who, roles::OWNER, Moment(11)).unwrap().roster;
+        let branch = branch.add(&member, id("by promotion"), History::Full, Some(roles::ADMIN), Moment(12)).unwrap().roster;
+        let branch = branch.add(&member, id("ordinary"), History::Full, None, Moment(13)).unwrap().roster;
+        (removed, branch)
+    }
+
+    #[test]
+    fn an_add_that_needed_a_promotion_falls_with_the_promotion_when_the_logs_meet() {
+        let (removed, branch) = promotion_racing_removal();
+        assert_eq!(branch.state_of(&id("by promotion")), RoomState::In);
+        let joined = removed.merge(&branch).unwrap();
+        assert_eq!(joined.role_of(&id("member")), Some(roles::MEMBER));
+        assert_eq!(joined.state_of(&id("by promotion")), RoomState::NotIn);
+        assert_eq!(joined.state_of(&id("ordinary")), RoomState::In);
     }
 
     #[test]
@@ -870,84 +868,52 @@ mod tests {
         assert_eq!(t.add(&human(id("first")), id("second"), History::Full, Moment(4)).unwrap_err().word, words::PERSON_ERASED);
     }
 
-    // Guards against a guest added under a fallen promotion still reading the room.
     #[test]
     fn sp_4_an_add_that_needed_a_promotion_falls_with_it() {
-        let (maker, second, member) = (human(id("maker")), human(id("second")), human(id("member")));
-        let base = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
-        let base = base.add(&maker, second.who, History::Full, Some(roles::OWNER), Moment(2)).unwrap().roster;
-        let base = base.add(&maker, member.who, History::Full, None, Moment(3)).unwrap().roster;
-        let x = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
-        let y = base.set_role(&second, member.who, roles::OWNER, Moment(11)).unwrap().roster;
-        let y = y.add(&member, id("by the promotion"), History::Full, Some(roles::ADMIN), Moment(12)).unwrap().roster;
-        let y = y.add(&member, id("by the member"), History::Full, None, Moment(13)).unwrap().roster;
-        assert_eq!(y.state_of(&id("by the promotion")), RoomState::In, "the promotion carries it on its own machine");
-        let xy = x.merge(&y).unwrap();
-        assert_eq!(xy.role_of(&member.who), Some(roles::MEMBER), "the promotion by someone removed counts for nothing");
-        assert_eq!(xy.state_of(&id("by the promotion")), RoomState::NotIn);
-        assert_eq!(xy.state_of(&id("by the member")), RoomState::In, "an add needing no promotion stands");
+        let (removed, branch) = promotion_racing_removal();
+        assert_eq!(branch.state_of(&id("by promotion")), RoomState::In);
+        let joined = branch.merge(&removed).unwrap();
+        assert_eq!(joined, removed.merge(&branch).unwrap());
+        assert_eq!(joined.role_of(&id("member")), Some(roles::MEMBER));
+        assert_eq!(joined.state_of(&id("by promotion")), RoomState::NotIn);
+        assert_eq!(joined.state_of(&id("ordinary")), RoomState::In);
+        assert!(joined.sights_of(&id("by promotion")).is_empty());
+        assert!(!joined.sights_of(&id("ordinary")).is_empty());
     }
 }
 
 #[cfg(test)]
 mod replay_properties {
     use crate::ancestry::{inside_along, meet_along};
-    use crate::audience::Shown;
     use crate::log::History;
     use crate::reader::{Proved, reader_scope, resumed};
     use crate::roles::{ADMIN, MEMBER, OWNER, RoomRoles};
     use crate::room::{RoomRoster, RoomState};
     use crate::route::{Carry, Route};
-    use crate::test_values::{band, human, id, place, shown, sight};
-    use crate::{Axis, Moment, ParentChain, Place, Relation, ScopeValue, ScopeValueRules, Sight, Window, level, words};
+    use crate::test_values::{assert_partition, band, human, id, place, shown, sight};
+    use crate::{Axis, Moment, ParentChain, Place, Relation, ScopeValue, ScopeValueRules, Sight, Window, level};
     use core_base::fingerprint::Id;
     use core_base::register::Name;
     use proptest::collection::vec;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
 
-    fn axis_inside(a: &Axis, b: &Axis) -> bool {
-        match (*a, *b) {
-            (_, Axis::Whole) => true,
-            (Axis::Whole, Axis::One(_)) => false,
-            (Axis::One(x), Axis::One(y)) => x == y,
+    // Each axis in place() has at most two named points. A whole axis
+    // also contains an unnamed point, distinguishing it from a single value.
+    fn points(place: Place) -> std::collections::BTreeSet<[Id; 4]> {
+        let named = |axis, kind| match axis {
+            Axis::One(value) => vec![value],
+            Axis::Whole => (0..3).map(|n| id(&format!("{kind}{n}"))).collect(),
+        };
+        let mut points = std::collections::BTreeSet::new();
+        for facet in named(place.facet, "f") {
+            for relation in named(place.relationship, "r") {
+                for project in named(place.project, "p") {
+                    points.insert([place.world, facet, relation, project]);
+                }
+            }
         }
-    }
-
-    fn place_inside(a: &Place, b: &Place) -> bool {
-        a.world == b.world
-            && axis_inside(&a.facet, &b.facet)
-            && axis_inside(&a.relationship, &b.relationship)
-            && axis_inside(&a.project, &b.project)
-    }
-
-    fn axis_meet(a: &Axis, b: &Axis) -> Option<Axis> {
-        match (*a, *b) {
-            (Axis::Whole, x) | (x, Axis::Whole) => Some(x),
-            (Axis::One(x), Axis::One(y)) if x == y => Some(Axis::One(x)),
-            _ => None,
-        }
-    }
-
-    fn place_meet(a: &Place, b: &Place) -> Option<Place> {
-        if a.world != b.world {
-            return None;
-        }
-        Some(Place {
-            world: a.world,
-            facet: axis_meet(&a.facet, &b.facet)?,
-            relationship: axis_meet(&a.relationship, &b.relationship)?,
-            project: axis_meet(&a.project, &b.project)?,
-        })
-    }
-
-    fn relation_of(a: &Place, b: &Place) -> Relation {
-        match (place_inside(a, b), place_inside(b, a)) {
-            (true, true) => Relation::Same,
-            (true, false) => Relation::Inside,
-            (false, true) => Relation::Contains,
-            (false, false) => Relation::Apart,
-        }
+        points
     }
 
     fn at_project(project: u8, facet: u8) -> Place {
@@ -970,22 +936,28 @@ mod replay_properties {
 
         #[test]
         fn place_relation_and_meet_match_the_axis_oracle(a in place(), b in place(), c in place()) {
-            prop_assert_eq!(a.is_inside(&b), place_inside(&a, &b));
-            prop_assert_eq!(b.is_inside(&a), place_inside(&b, &a));
-            prop_assert_eq!(a.relation(&b), relation_of(&a, &b));
-            prop_assert_eq!(b.relation(&a), relation_of(&b, &a));
-            prop_assert_eq!(a.stricter(&b), place_meet(&a, &b));
-            prop_assert_eq!(a.stricter(&b), b.stricter(&a));
-            prop_assert_eq!(a.stricter(&b).and_then(|m| m.stricter(&c)), b.stricter(&c).and_then(|m| a.stricter(&m)));
+            let (x, y, z) = (points(a), points(b), points(c));
+            for (inner, outer, left, right) in [(a, b, &x, &y), (b, a, &y, &x)] {
+                let expected = match (left.is_subset(right), right.is_subset(left)) {
+                    (true, true) => Relation::Same,
+                    (true, false) => Relation::Inside,
+                    (false, true) => Relation::Contains,
+                    _ => Relation::Apart,
+                };
+                prop_assert_eq!(inner.is_inside(&outer), left.is_subset(right));
+                prop_assert_eq!(inner.relation(&outer), expected);
+            }
+            let met = a.stricter(&b);
+            prop_assert_eq!(met.is_none(), x.is_disjoint(&y));
+            prop_assert_eq!(met.map(points).unwrap_or_default(), &x & &y);
+            prop_assert_eq!(met, b.stricter(&a));
+            prop_assert_eq!(met.and_then(|m| m.stricter(&c)), b.stricter(&c).and_then(|m| a.stricter(&m)));
             prop_assert_eq!(a.stricter(&a), Some(a));
-            if place_inside(&a, &b) && place_inside(&b, &c) {
-                prop_assert!(a.is_inside(&c), "inside is not transitive");
+            if x.is_subset(&y) && y.is_subset(&z) {
+                prop_assert!(a.is_inside(&c));
             }
-            if let Some(m) = a.stricter(&b) {
-                prop_assert!(place_inside(&m, &a) && place_inside(&m, &b), "the meet is not inside both");
-            }
-            if place_inside(&c, &a) && place_inside(&c, &b) {
-                prop_assert!(a.stricter(&b).is_some_and(|m| place_inside(&c, &m)), "a place inside both is outside their meet");
+            if z.is_subset(&x) && z.is_subset(&y) {
+                prop_assert!(met.is_some_and(|m| c.is_inside(&m)));
             }
         }
 
@@ -998,25 +970,16 @@ mod replay_properties {
             let mut entries = vec![(0u32, at_project(0, 0))];
             entries.extend(extra.into_iter().map(|(d, p)| (d, at_project(p, 0))));
             let chain = ParentChain { ancestors: entries.clone() };
-            let mut best: BTreeMap<Id, u32> = BTreeMap::new();
-            for (d, p) in &entries {
-                if let Axis::One(project) = p.project {
-                    let seen = best.entry(project).or_insert(*d);
-                    *seen = (*seen).min(*d);
-                }
-            }
-            let mut want_projects: Vec<(u32, Id)> = best.into_iter().map(|(p, d)| (d, p)).collect();
-            want_projects.sort();
-            prop_assert_eq!(chain.projects(), want_projects);
-            let mut sorted = entries.clone();
-            sorted.sort();
-            let mut want_nearest: Vec<Place> = Vec::new();
-            for (_, p) in sorted {
-                if !want_nearest.contains(&p) {
-                    want_nearest.push(p);
-                }
-            }
-            prop_assert_eq!(chain.nearest_first(), want_nearest);
+            let mut ordered = entries.clone();
+            ordered.sort();
+            let mut seen = std::collections::BTreeSet::new();
+            ordered.retain(|(_, place)| seen.insert(*place));
+            let projects: Vec<_> = ordered.iter().map(|(d, place)| {
+                let Axis::One(project) = place.project else { unreachable!() };
+                (*d, project)
+            }).collect();
+            prop_assert_eq!(chain.projects(), projects);
+            prop_assert_eq!(chain.nearest_first(), ordered.into_iter().map(|(_, p)| p).collect::<Vec<_>>());
             let reversed = ParentChain { ancestors: entries.iter().rev().copied().collect() };
             prop_assert_eq!(reversed.projects(), chain.projects());
             prop_assert_eq!(reversed.nearest_first(), chain.nearest_first());
@@ -1037,35 +1000,19 @@ mod replay_properties {
             extra in (place(), band()),
             rows in vec(shown(), 0..6),
         ) {
-            let mk = |list: Vec<Carry>| Route { name: Name::new("route.test"), carries: list };
-            let first = mk(carries.iter().map(|(bound, floor)| Carry { bound: *bound, floor: *floor }).collect());
-            let mut wider_carries = first.carries.clone();
-            wider_carries.push(Carry { bound: extra.0, floor: extra.1 });
-            let wider = mk(wider_carries);
-            let travels_on = |route: &Route, row: &Shown| {
-                route.carries.iter().any(|c| row.place.is_inside(&c.bound) && row.level <= c.floor)
+            let empty = Route { name: Name::new("route.test"), carries: vec![] };
+            let first = Route {
+                carries: carries.into_iter().map(|(bound, floor)| Carry { bound, floor }).collect(),
+                ..empty.clone()
             };
-            let empty = mk(vec![]);
-            prop_assert!(empty.sort(&rows).travels.is_empty(), "an empty route let a row travel");
-            prop_assert_eq!(empty.sort(&rows).withheld, rows.iter().map(|r| r.row).collect::<Vec<_>>());
-            for route in [&first, &wider] {
-                let sorted = route.sort(&rows);
-                prop_assert_eq!(&sorted.travels, &rows.iter().filter(|r| travels_on(route, r)).map(|r| r.row).collect::<Vec<_>>());
-                prop_assert_eq!(&sorted.withheld, &rows.iter().filter(|r| !travels_on(route, r)).map(|r| r.row).collect::<Vec<_>>());
-                prop_assert_eq!(sorted.travels.len() + sorted.withheld.len(), rows.len());
+            let mut wider = first.clone();
+            wider.carries.push(Carry { bound: extra.0, floor: extra.1 });
+            for route in [&empty, &first, &wider] {
+                assert_partition(route, &rows)?;
             }
             for row in &rows {
-                let inside_any = first.carries.iter().any(|c| row.place.is_inside(&c.bound));
-                let verdict = first.check(&row.place, row.level);
-                if !inside_any {
-                    prop_assert_eq!(verdict.err().map(|r| r.word), Some(words::ROUTE_OUTSIDE));
-                } else if travels_on(&first, row) {
-                    prop_assert!(verdict.is_ok(), "a containing carry holds the row, yet it was refused");
-                } else {
-                    prop_assert_eq!(verdict.err().map(|r| r.word), Some(words::ROUTE_LEVEL));
-                }
                 if first.may_carry(&row.place, row.level) {
-                    prop_assert!(wider.may_carry(&row.place, row.level), "widening a route refused a row it let travel");
+                    prop_assert!(wider.may_carry(&row.place, row.level));
                 }
             }
         }
@@ -1074,95 +1021,72 @@ mod replay_properties {
         fn room_moves_preserve_roles_and_history_windows(
             ops in vec((0..4u8, 0..3u8, any::<bool>(), 0..3u8), 1..=12),
         ) {
-            let maker_id = id("maker");
-            let maker = human(maker_id);
-            let people: Vec<Id> = std::iter::once(maker_id)
-                .chain((0..3u8).map(|n| id(&format!("p{n}"))))
-                .chain(std::iter::once(id("never")))
-                .collect();
+            let people = ["maker", "p0", "p1", "p2", "never"].map(id);
+            let maker = human(people[0]);
             let room_id = id("room");
-            let room_place = Place { relationship: Axis::One(id("room-place")), ..Place::whole_world(id("world")) };
-            let mut room = RoomRoster::make(room_id, room_place, RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
-            let mut states = vec![RoomState::NotIn; people.len()];
-            states[0] = RoomState::In;
-            let mut model_roles: Vec<Option<Name>> = vec![None; people.len()];
-            model_roles[0] = Some(OWNER.clone());
-            // Keep the add moment separately: a full-history sight starts before its add.
-            let mut model_windows: Vec<Vec<(Moment, Window)>> = vec![Vec::new(); people.len()];
-            model_windows[0].push((Moment(1), Window::ALWAYS));
-            let add_role = |sel_role: u8| match sel_role { 0 => None, 1 => Some(MEMBER.clone()), _ => Some(ADMIN.clone()) };
-            let named_role = |sel_role: u8| match sel_role { 0 => MEMBER.clone(), 1 => ADMIN.clone(), _ => OWNER.clone() };
-            for (step, (kind, sel_target, full, sel_role)) in ops.into_iter().enumerate() {
+            let area = Place { relationship: Axis::One(id("room-place")), ..Place::whole_world(id("world")) };
+            let mut room = RoomRoster::make(room_id, area, RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
+            let mut roles = BTreeMap::from([(maker.who, OWNER)]);
+            let mut history = BTreeMap::from([(maker.who, vec![Window::ALWAYS])]);
+            for (step, (kind, target, full, role)) in ops.into_iter().enumerate() {
                 let at = Moment(10 * (step as u64 + 1));
-                let who_idx = 1 + sel_target as usize;
-                let who = people[who_idx];
-                let role_opt = add_role(sel_role);
-                let set_role = named_role(sel_role);
-                let before_len = room.log().len();
-                let before_roster = room.roster();
-                let predicted = match kind {
-                    0 => states[who_idx] != RoomState::In,
-                    _ => states[who_idx] == RoomState::In,
+                let who = people[target as usize + 1];
+                let on_join = [None, Some(MEMBER), Some(ADMIN)][role as usize].clone();
+                let change = [MEMBER, ADMIN, OWNER][role as usize].clone();
+                let before = room.roster();
+                let length = room.log().len();
+                let result = match kind {
+                    0 => room.add(&maker, who, if full { History::Full } else { History::FromNow }, on_join.clone(), at),
+                    1 => room.remove(&maker, who, at),
+                    2 => room.leave(&human(who), at),
+                    _ => room.set_role(&maker, who, change.clone(), at),
                 };
-                let outcome = match kind {
-                    0 => room.add(&maker, who, if full { History::Full } else { History::FromNow }, role_opt.clone(), at).map(|c| c.roster),
-                    1 => room.remove(&maker, who, at).map(|c| c.roster),
-                    2 => room.leave(&human(who), at).map(|c| c.roster),
-                    _ => room.set_role(&maker, who, set_role.clone(), at).map(|c| c.roster),
-                };
-                prop_assert_eq!(outcome.is_ok(), predicted);
-                match outcome {
-                    Ok(next) => {
-                        room = next;
-                        prop_assert_eq!(room.log().len(), before_len + 1);
-                        match kind {
-                            0 => {
-                                states[who_idx] = RoomState::In;
-                                model_roles[who_idx] = Some(role_opt.clone().unwrap_or_else(|| MEMBER.clone()));
-                                model_windows[who_idx].push((at, Window { from: if full { None } else { Some(at) }, until: None }));
-                            }
-                            1 | 2 => {
-                                states[who_idx] = RoomState::Out;
-                                model_roles[who_idx] = None;
-                                if let Some(open) = model_windows[who_idx].iter_mut().rev().find(|(_, w)| w.until.is_none()) {
-                                    open.1.until = Some(at);
-                                }
-                            }
-                            _ => model_roles[who_idx] = Some(set_role.clone()),
+                let accepted = roles.contains_key(&who) == (kind != 0);
+                prop_assert_eq!(result.is_ok(), accepted);
+                if let Ok(next) = result {
+                    room = next.roster;
+                    match kind {
+                        0 => {
+                            roles.insert(who, on_join.unwrap_or(MEMBER));
+                            history.entry(who).or_default().push(Window { from: (!full).then_some(at), until: None });
                         }
-                    }
-                    Err(_) => {
-                        prop_assert_eq!(room.log().len(), before_len);
-                        prop_assert_eq!(room.roster(), before_roster);
-                    }
-                }
-                for (idx, person) in people.iter().enumerate() {
-                    prop_assert_eq!(room.state_of(person), states[idx]);
-                    prop_assert_eq!(room.role_of(person), model_roles[idx].clone());
-                    let mut ordered = model_windows[idx].clone();
-                    ordered.sort_by_key(|(add_at, w)| (w.from, *add_at));
-                    let want_windows: Vec<Window> = ordered.iter().map(|(_, w)| *w).collect();
-                    let got_sights = room.sights_of(person);
-                    prop_assert!(got_sights.iter().all(|s| s.place == room_place && s.floor == level::RESTRICTED));
-                    prop_assert_eq!(got_sights.iter().map(|s| s.window).collect::<Vec<_>>(), want_windows);
-                    if states[idx] == RoomState::Out {
-                        if let Some(until) = model_windows[idx].last().and_then(|(_, w)| w.until) {
-                            let value = ScopeValue { reader: *person, at: Moment(9999), sights: got_sights.clone() };
-                            prop_assert!(!value.admits(&room_place, until, level::PUBLIC), "someone out still sees rows written at their removal");
+                        1 | 2 => {
+                            roles.remove(&who);
+                            history.get_mut(&who).unwrap().last_mut().unwrap().until = Some(at);
                         }
+                        _ => { roles.insert(who, change); }
+                    }
+                } else {
+                    prop_assert_eq!(room.roster(), before);
+                }
+                prop_assert_eq!(room.log().len(), length + usize::from(accepted));
+
+                let roster = room.roster();
+                prop_assert_eq!(roster.of, room_id);
+                prop_assert_eq!(roster.members.len(), roles.len());
+                let actual: BTreeMap<_, _> = roster.members.into_iter().map(|m| (m.who, (m.window, m.role))).collect();
+                for person in people {
+                    let role = roles.get(&person);
+                    let spans = history.get(&person).map_or(&[][..], Vec::as_slice);
+                    let state = match spans.last() {
+                        None => RoomState::NotIn,
+                        Some(Window { until: None, .. }) => RoomState::In,
+                        Some(_) => RoomState::Out,
+                    };
+                    prop_assert_eq!(room.state_of(&person), state);
+                    prop_assert_eq!(room.role_of(&person), role.cloned());
+                    let member = role.map(|r| (*spans.last().unwrap(), Some(r.clone())));
+                    prop_assert_eq!(actual.get(&person), member.as_ref());
+                    let mut expected: Vec<_> = spans.iter().map(|&window| Sight { place: area, window, floor: level::RESTRICTED }).collect();
+                    // Full history precedes limited history. Equal starts stay in join order.
+                    expected.sort_by_key(|s| s.window.from);
+                    let sights = room.sights_of(&person);
+                    prop_assert_eq!(&sights, &expected);
+                    if let Some(until) = spans.last().and_then(|w| w.until) {
+                        let value = ScopeValue { reader: person, at: Moment(9999), sights };
+                        prop_assert!(!value.admits(&area, until, level::PUBLIC));
                     }
                 }
-                let got_members: BTreeMap<Id, (Window, Option<Name>)> =
-                    room.roster().members.iter().map(|m| (m.who, (m.window, m.role.clone()))).collect();
-                let mut want_members: BTreeMap<Id, (Window, Option<Name>)> = BTreeMap::new();
-                for (idx, person) in people.iter().enumerate() {
-                    if states[idx] == RoomState::In {
-                        let current = model_windows[idx].iter().rev().find(|(_, w)| w.until.is_none()).map(|(_, w)| *w).unwrap();
-                        want_members.insert(*person, (current, model_roles[idx].clone()));
-                    }
-                }
-                prop_assert_eq!(room.roster().of, room_id);
-                prop_assert_eq!(got_members, want_members);
             }
         }
 

@@ -114,74 +114,37 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_values::{band, place, shown};
+    use crate::test_values::{assert_partition, band, place, shown};
 
-    use core_base::fingerprint::Purpose;
     use proptest::collection::vec;
     use proptest::prelude::*;
-
-    const P: Purpose = Purpose::new("test.scope.route");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
-
-    fn carry() -> impl Strategy<Value = Carry> {
-        (place(), band()).prop_map(|(bound, floor)| Carry { bound, floor })
-    }
 
     proptest! {
         #[test]
         fn sort_groups_matches_check_precedence_and_preserves_order_and_duplicates(
-            carries in vec(carry(), 0..4),
+            carries in vec((place(), band()), 0..4),
             groups in vec(vec(shown(), 1..5), 0..6),
         ) {
             let route = Route {
                 name: Name::new("route.prop"),
-                carries,
+                carries: carries.into_iter().map(|(bound, floor)| Carry { bound, floor }).collect(),
             };
-            let slices: Vec<&[Shown]> = groups.iter().map(Vec::as_slice).collect();
-            let verdicts = route.sort_groups(&slices);
-            prop_assert_eq!(verdicts.len(), groups.len());
-
-            for (group, verdict) in groups.iter().zip(verdicts.iter()) {
-                let mut saw_outside = false;
-                let mut saw_level = false;
-                for row in group {
-                    match route.check(&row.place, row.level) {
-                        Ok(()) => {}
-                        Err(refusal) if refusal.word == words::ROUTE_OUTSIDE => {
-                            saw_outside = true;
-                        }
-                        Err(refusal) if refusal.word == words::ROUTE_LEVEL => {
-                            saw_level = true;
-                        }
-                        Err(other) => prop_assert!(false, "unexpected word: {}", other.word),
-                    }
-                }
-                let expected = if saw_outside {
-                    Err(words::ROUTE_OUTSIDE)
-                } else if saw_level {
-                    Err(words::ROUTE_LEVEL)
-                } else {
-                    Ok(())
-                };
-                prop_assert_eq!(verdict, &expected);
-                prop_assert_eq!(verdict.is_ok(), route.sort(group).withheld.is_empty());
-                prop_assert_eq!(verdict.is_ok(), route.check_all(group).is_ok());
-
-                let mut reversed = group.clone();
-                reversed.reverse();
-                prop_assert_eq!(route.sort_groups(&[reversed.as_slice()]), vec![expected]);
-            }
-
+            let mut slices: Vec<_> = groups.iter().map(Vec::as_slice).collect();
             if let Some(first) = slices.first().copied() {
-                let mut doubled = slices.clone();
-                doubled.push(first);
-                let mut expected_doubled = verdicts.clone();
-                expected_doubled.push(verdicts[0].clone());
-                prop_assert_eq!(route.sort_groups(&doubled), expected_doubled);
-            } else {
-                prop_assert!(verdicts.is_empty());
+                slices.push(first);
+            }
+            let verdicts = route.sort_groups(&slices);
+            prop_assert_eq!(verdicts.len(), slices.len());
+            for (group, verdict) in slices.into_iter().zip(verdicts) {
+                let failures = assert_partition(&route, group)?;
+                let expected = if failures.contains(&words::ROUTE_OUTSIDE) {
+                    Err(words::ROUTE_OUTSIDE)
+                } else {
+                    failures.into_iter().next().map_or(Ok(()), Err)
+                };
+                prop_assert_eq!(&verdict, &expected);
+                let reversed: Vec<_> = group.iter().rev().copied().collect();
+                prop_assert_eq!(route.sort_groups(&[&reversed]), vec![expected]);
             }
         }
     }

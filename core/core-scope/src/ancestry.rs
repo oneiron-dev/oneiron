@@ -58,12 +58,7 @@ pub fn meet_along(a: &Place, b: &Place, chain: &ParentChain) -> Option<Place> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::fingerprint::Purpose;
-
-    const P: Purpose = Purpose::new("test.scope.ancestry");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
+    use crate::test_values::id;
     fn at(project: &str) -> Place {
         Place { project: Axis::One(id(project)), ..Place::whole_world(id("world")) }
     }

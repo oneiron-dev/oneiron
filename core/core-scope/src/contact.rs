@@ -93,12 +93,7 @@ pub fn contact_scope_value(contact: Id, given: Option<&ContactScope>, at: Moment
 mod tests {
     use super::*;
     use crate::{Axis, ScopeValueRules};
-    use core_base::fingerprint::Purpose;
-
-    const P: Purpose = Purpose::new("test.scope.contact");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
+    use crate::test_values::id;
 
     #[test]
     fn an_unknown_contact_sees_only_what_is_public() {

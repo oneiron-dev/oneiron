@@ -445,12 +445,7 @@ mod tests {
     use crate::room::RoomRoster;
     use crate::thread::PrivateThread;
     use crate::{Axis, Sight, Window, level};
-    use core_base::fingerprint::Purpose;
-
-    const P: Purpose = Purpose::new("test.scope.audience");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
+    use crate::test_values::id;
     fn world() -> Place {
         Place::whole_world(id("world"))
     }

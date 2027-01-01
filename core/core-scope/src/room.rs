@@ -670,16 +670,11 @@ impl RoleRules for RoomRoles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_values::human;
+    use crate::test_values::{human, id, person};
     use crate::roles::{ADMIN, MEMBER, OWNER};
     use crate::{Axis, Window};
-    use core_base::fingerprint::Purpose;
     use core_base::register::WORD_NO_SUCH_MOVE;
 
-    const P: Purpose = Purpose::new("test.scope.room");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
     fn agent(s: &str) -> Actor {
         Actor { who: id(s), kind: ActorKind::Agent }
     }
@@ -701,26 +696,21 @@ mod tests {
         assert_eq!(r.role_of(&id("first")), Some(OWNER));
         let r = r.add(&human(id("first")), id("second"), History::FromNow, None, Moment(5)).unwrap().roster;
         assert_eq!(r.role_of(&id("second")), Some(MEMBER));
-        // A member may add; a member may not remove nor give a role.
         let r = r.add(&human(id("second")), id("third"), History::Full, None, Moment(6)).unwrap().roster;
         assert_eq!(r.remove(&human(id("second")), id("third"), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
         assert_eq!(r.add(&human(id("second")), id("fourth"), History::Full, Some(ADMIN), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
         assert_eq!(r.set_role(&human(id("second")), id("third"), ADMIN, Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
-        // Someone outside the room has no role at all.
         assert_eq!(r.add(&human(id("outsider")), id("newcomer"), History::Full, None, Moment(7)).unwrap_err().word, words::NOT_A_MEMBER);
-        // The owner sets roles; an undeclared role is refused.
         let r = r.set_role(&human(id("first")), id("second"), ADMIN, Moment(8)).unwrap().roster;
         assert_eq!(r.role_of(&id("second")), Some(ADMIN));
         assert_eq!(r.set_role(&human(id("first")), id("second"), Name::new("x.guest"), Moment(8)).unwrap_err().word, words::UNKNOWN_ROLE);
         let r = r.remove(&human(id("second")), id("third"), Moment(9)).unwrap().roster;
         assert_eq!(r.state_of(&id("third")), RoomState::Out);
-        // A move that is not a row of the table is refused by the table.
         assert_eq!(r.remove(&human(id("first")), id("third"), Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
         assert_eq!(r.add(&human(id("first")), id("second"), History::Full, None, Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
         let r = r.leave(&human(id("second")), Moment(11)).unwrap().roster;
         assert_eq!(r.state_of(&id("second")), RoomState::Out);
         assert_eq!(r.leave(&human(id("second")), Moment(12)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        // Someone who left may be added again.
         let r = r.add(&human(id("first")), id("second"), History::FromNow, None, Moment(13)).unwrap().roster;
         assert_eq!(r.state_of(&id("second")), RoomState::In);
         let names: Vec<Id> = r.roster().members.iter().map(|m| m.who).collect();
@@ -729,9 +719,6 @@ mod tests {
         assert_eq!(RoomRoster::from_bytes(b"not a roster").unwrap_err().word, words::ROW_UNREADABLE);
     }
 
-    /// "The vault's Owner is the implicit owner of every room": from outside the room the Owner
-    /// adds, gives a role and removes; an Admin of the vault, and anyone else, moves by their role
-    /// in the room only.
     #[test]
     fn the_owner_of_the_vault_holds_every_power_in_a_room_they_are_not_in() {
         use VaultStanding::{Admin, Other, Owner};
@@ -745,18 +732,13 @@ mod tests {
         let r = r.add_by(&outside, Owner, id("guest"), History::Full, Some(ADMIN), Moment(2)).unwrap().roster;
         let r = r.set_role_by(&outside, Owner, id("guest"), MEMBER, Moment(3)).unwrap().roster;
         assert_eq!(r.role_of(&id("guest")), Some(MEMBER));
-        // A member's own standing as an Owner of the vault lifts the limit of their role in the room.
         assert_eq!(r.remove_by(&human(id("guest")), Other, id("first"), Moment(4)).unwrap_err().word, words::ROLE_LACKS_POWER);
         let r = r.remove_by(&outside, Owner, id("first"), Moment(4)).unwrap().roster;
         assert_eq!((r.state_of(&id("first")), r.state_of(&outside.who)), (RoomState::Out, RoomState::NotIn), "the Owner moved the room and is still not in it");
-        // The table still holds: nobody removes someone who is not in.
         assert_eq!(r.remove_by(&outside, Owner, id("first"), Moment(5)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        // And an agent that is no person's Owner standing still never joins on its own.
         assert_eq!(r.add_by(&agent("helper"), Other, id("helper"), History::FromNow, None, Moment(6)).unwrap_err().word, words::AGENT_NEVER_JOINS_ALONE);
     }
 
-    /// Design chapter 8, the roster's table: "By default an agent joins only by a mention or a
-    /// task; a Setting lets it join by itself." The refusal names that Setting.
     #[test]
     fn an_agent_joins_by_itself_only_while_the_setting_lets_it() {
         let r = room();
@@ -768,9 +750,7 @@ mod tests {
         let joined = r.join_by_itself(&agent("helper"), true, Moment(3)).unwrap().roster;
         assert_eq!((joined.state_of(&id("helper")), joined.role_of(&id("helper"))), (RoomState::In, Some(MEMBER)));
         assert_eq!(joined.sights_of(&id("helper"))[0].window, Window { from: Some(Moment(3)), until: None }, "from now, never the history");
-        // The Setting is about agents: a person is in a room when someone there adds them.
         assert_eq!(r.join_by_itself(&human(id("passer-by")), true, Moment(3)).unwrap_err().word, words::NOT_A_MEMBER);
-        // An erased agent stays out, and joining twice is no move of the table.
         assert_eq!(r.erase(id("helper"), id("first"), Moment(4)).roster.join_by_itself(&agent("helper"), true, Moment(5)).unwrap_err().word, words::PERSON_ERASED);
         assert_eq!(joined.join_by_itself(&agent("helper"), true, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
     }
@@ -781,179 +761,70 @@ mod tests {
         let first = human(id("first"));
         let member = human(id("member"));
         let outsider = human(id("outsider"));
-        let r = room()
-            .add_by(&first, Other, member.who, History::FromNow, None, Moment(2))
-            .unwrap()
-            .roster;
+        let r = room().add_by(&first, Other, member.who, History::FromNow, None, Moment(2)).unwrap().roster;
         let erased = r.erase(id("erased"), first.who, Moment(3)).roster;
-
-        assert!(matches!(
-            r.add_by_checked(&outsider, Other, id("new"), History::FromNow, None, Moment(4)),
-            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::NOT_A_MEMBER
-        ));
-        assert!(matches!(
-            r.add_by_checked(&member, Other, id("new"), History::FromNow, Some(ADMIN), Moment(4)),
-            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::ROLE_LACKS_POWER
-        ));
-        assert!(matches!(
-            r.set_role_by_checked(&member, Other, first.who, ADMIN, Moment(4)),
-            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::ROLE_LACKS_POWER
-        ));
-        assert!(matches!(
-            r.remove_by_checked(&member, Other, first.who, Moment(4)),
-            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::ROLE_LACKS_POWER
-        ));
+        let at = Moment(4);
+        let add = |who, whom, role| r.add_by_checked(who, Other, id(whom), History::FromNow, role, at);
+        for (result, word) in [
+            (add(&outsider, "new", None), words::NOT_A_MEMBER),
+            (add(&member, "new", Some(ADMIN)), words::ROLE_LACKS_POWER),
+            (r.set_role_by_checked(&member, Other, first.who, ADMIN, at), words::ROLE_LACKS_POWER),
+            (r.remove_by_checked(&member, Other, first.who, at), words::ROLE_LACKS_POWER),
+        ] {
+            assert!(matches!(result, Err(RoomMoveRefusal::Authority(e)) if e.word == word));
+        }
         let ghost = Name::new("scope.role.ghost");
-        assert!(matches!(
-            r.add_by_checked(
-                &agent("helper"),
-                Other,
-                id("helper"),
-                History::FromNow,
-                None,
-                Moment(4),
-            ),
-            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::AGENT_NEVER_JOINS_ALONE
-        ));
-        assert!(matches!(
-            erased.add_by_checked(&first, Other, id("erased"), History::FromNow, None, Moment(4)),
-            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::PERSON_ERASED
-        ));
-        assert!(
-            erased
-                .add_let_back_in_checked(
-                    &first,
-                    Other,
-                    id("erased"),
-                    History::FromNow,
-                    None,
-                    Moment(4),
-                )
-                .is_ok()
-        );
-        assert!(matches!(
-            r.add_by_checked(
-                &first,
-                Other,
-                id("new"),
-                History::FromNow,
-                Some(ghost.clone()),
-                Moment(4),
-            ),
-            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::UNKNOWN_ROLE
-        ));
-        assert!(matches!(
-            r.set_role_by_checked(&first, Other, member.who, ghost, Moment(4)),
-            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::UNKNOWN_ROLE
-        ));
-        assert!(matches!(
-            r.remove_by_checked(&first, Other, id("absent"), Moment(4)),
-            Err(RoomMoveRefusal::Other(ref e)) if e.word == WORD_NO_SUCH_MOVE
-        ));
+        let blocked = erased.add_by_checked(&first, Other, id("erased"), History::FromNow, None, at);
+        for (result, word) in [
+            (add(&agent("helper"), "helper", None), words::AGENT_NEVER_JOINS_ALONE),
+            (blocked, words::PERSON_ERASED),
+            (add(&first, "new", Some(ghost.clone())), words::UNKNOWN_ROLE),
+            (r.set_role_by_checked(&first, Other, member.who, ghost, at), words::UNKNOWN_ROLE),
+            (r.remove_by_checked(&first, Other, id("absent"), at), WORD_NO_SUCH_MOVE),
+        ] {
+            assert!(matches!(result, Err(RoomMoveRefusal::Other(e)) if e.word == word));
+        }
+        let allowed = erased.add_let_back_in_checked(&first, Other, id("erased"), History::FromNow, None, at);
+        assert!(allowed.is_ok());
     }
 
     #[test]
     fn implicit_house_room_membership_respects_explicit_removal_readd_and_erasure() {
         use VaultStanding::Owner;
         let owner = human(id("owner"));
-        let agent_a = id("agent-a");
-        let agent_b = id("agent-b");
-        let r = RoomRoster::make(
-            id("house"),
-            Place::whole_world(id("house-world")),
-            RoomRoles::shipped(),
-            &owner,
-            Moment(1),
-        )
-        .unwrap()
-        .roster;
+        let (a, b) = (id("agent-a"), id("agent-b"));
+        let place = Place::whole_world(id("house-world"));
+        let r = RoomRoster::make(id("house"), place, RoomRoles::shipped(), &owner, Moment(1)).unwrap().roster;
+        assert_eq!(r.state_of(&a), RoomState::NotIn);
+        assert_eq!(r.state_of_with_implicit(&a, true), RoomState::In);
+        assert!(r.roster_with_implicit(&[a]).member(&a).is_some());
+        assert_eq!(r.sights_of_with_implicit(&a, true)[0].window, Window::ALWAYS);
+        let seen = r.read_by_with_implicit(&owner.who, Owner, &Window::ALWAYS, &[a]).unwrap();
+        assert!(seen.iter().any(|m| m.who == a && m.in_now));
 
-        // Implicit agent A is on the roster and has full sight without an explicit Add.
-        assert_eq!(r.state_of(&agent_a), RoomState::NotIn);
-        assert_eq!(r.state_of_with_implicit(&agent_a, true), RoomState::In);
-        assert!(r.roster_with_implicit(&[agent_a]).member(&agent_a).is_some());
-        assert_eq!(
-            r.sights_of_with_implicit(&agent_a, true)[0].window,
-            Window::ALWAYS
-        );
-        let seen = r
-            .read_by_with_implicit(&owner.who, Owner, &Window::ALWAYS, &[agent_a])
-            .expect("owner reads roster");
-        assert!(seen.iter().any(|m| m.who == agent_a && m.in_now));
+        let removed = r.remove_by_with_implicit(&owner, Owner, a, true, Moment(10)).unwrap();
+        let out = removed.roster;
+        let roster = out.roster_with_implicit(&[a, b]);
+        assert_eq!(out.state_of_with_implicit(&a, true), RoomState::Out);
+        assert_eq!(out.state_of_with_implicit(&b, true), RoomState::In);
+        assert!(roster.member(&a).is_none() && roster.member(&b).is_some());
+        let past = Window { from: None, until: Some(Moment(10)) };
+        assert_eq!(out.sights_of_with_implicit(&a, true)[0].window, past);
+        let again = out.remove_by_with_implicit(&owner, Owner, a, true, Moment(11));
+        assert_eq!(again.unwrap_err().word, WORD_NO_SUCH_MOVE);
 
-        // Explicit remove of implicit agent A succeeds, moves A to Out, and persists when agent B joins.
-        let removed = r
-            .remove_by_with_implicit(&owner, Owner, agent_a, true, Moment(10))
-            .expect("owner removes implicit agent A");
-        let r_out = removed.roster;
-        assert_eq!(r_out.state_of_with_implicit(&agent_a, true), RoomState::Out);
-        assert_eq!(r_out.state_of_with_implicit(&agent_b, true), RoomState::In);
-        assert!(
-            r_out
-                .roster_with_implicit(&[agent_a, agent_b])
-                .member(&agent_a)
-                .is_none()
-        );
-        assert!(
-            r_out
-                .roster_with_implicit(&[agent_a, agent_b])
-                .member(&agent_b)
-                .is_some()
-        );
-        assert_eq!(
-            r_out.sights_of_with_implicit(&agent_a, true)[0].window,
-            Window {
-                from: None,
-                until: Some(Moment(10)),
-            }
-        );
-        // Removing A a second time is refused; take_line accepts the removal only with implicit_member.
-        assert_eq!(
-            r_out
-                .remove_by_with_implicit(&owner, Owner, agent_a, true, Moment(11))
-                .unwrap_err()
-                .word,
-            WORD_NO_SUCH_MOVE
-        );
-        let first_line = r.log().heads();
-        let mover_ok = crate::acts::Mover {
-            standing: Owner,
-            implicit_member: Some(agent_a),
-            ..crate::test_values::person(owner.who)
-        };
-        let mover_no = crate::acts::Mover {
-            standing: Owner,
-            ..crate::test_values::person(owner.who)
-        };
-        assert_eq!(
-            r.take_line(&removed.line, &first_line, &mover_ok).unwrap(),
-            r_out
-        );
-        assert_eq!(
-            r.take_line(&removed.line, &first_line, &mover_no)
-                .unwrap_err()
-                .word,
-            WORD_NO_SUCH_MOVE
-        );
+        let heads = r.log().heads();
+        let mover = crate::acts::Mover { standing: Owner, ..person(owner.who) };
+        let proved = crate::acts::Mover { implicit_member: Some(a), ..mover };
+        assert_eq!(r.take_line(&removed.line, &heads, &proved).unwrap(), out);
+        assert_eq!(r.take_line(&removed.line, &heads, &mover).unwrap_err().word, WORD_NO_SUCH_MOVE);
 
-        // SP-4: a concurrent Add made without seeing the Remove loses to the Remove.
-        let concurrent_add = r
-            .add_by(&owner, Owner, agent_a, History::Full, None, Moment(12))
-            .unwrap()
-            .roster;
-        let merged = r_out.merge(&concurrent_add).unwrap();
-        assert_eq!(merged.state_of_with_implicit(&agent_a, true), RoomState::Out);
-
-        // An explicit re-add after the Remove brings A back in.
-        let readded = r_out
-            .add_by(&owner, Owner, agent_a, History::Full, None, Moment(20))
-            .unwrap()
-            .roster;
-        assert_eq!(readded.state_of_with_implicit(&agent_a, true), RoomState::In);
-
-        // An erased agent stays out even when passed as implicit_member.
-        let erased = r.erase(agent_a, owner.who, Moment(30)).roster;
-        assert_eq!(erased.state_of_with_implicit(&agent_a, true), RoomState::NotIn);
-        assert!(erased.sights_of_with_implicit(&agent_a, true).is_empty());
+        let add = |r: &RoomRoster, at| r.add_by(&owner, Owner, a, History::Full, None, Moment(at)).unwrap().roster;
+        let concurrent = out.merge(&add(&r, 12)).unwrap();
+        assert_eq!(concurrent.state_of_with_implicit(&a, true), RoomState::Out);
+        assert_eq!(add(&out, 20).state_of_with_implicit(&a, true), RoomState::In);
+        let erased = r.erase(a, owner.who, Moment(30)).roster;
+        assert_eq!(erased.state_of_with_implicit(&a, true), RoomState::NotIn);
+        assert!(erased.sights_of_with_implicit(&a, true).is_empty());
     }
 }
