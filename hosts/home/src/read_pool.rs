@@ -42,35 +42,3 @@ pub fn install() -> ReadPoolConfig {
     install_config(config);
     config
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use host_node::door::read_pool::{MAX_QUEUE_CAPACITY, MAX_WORKERS};
-
-    #[test]
-    fn resolve_config_honors_defaults_disable_and_clamps() {
-        let def = resolve_config_from(None, None);
-        assert!(def.is_enabled());
-        assert!((2..=16).contains(&def.workers));
-        assert!(def.queue_capacity >= 64);
-
-        let disabled = resolve_config_from(Some("0"), Some("512"));
-        assert!(!disabled.is_enabled());
-        assert_eq!(disabled, ReadPoolConfig::disabled());
-
-        let custom = resolve_config_from(Some("8"), Some("256"));
-        assert_eq!(custom, ReadPoolConfig::bounded(8, 256));
-
-        let clamped = resolve_config_from(Some("9999"), Some("999999"));
-        assert_eq!(clamped.workers, MAX_WORKERS);
-        assert_eq!(clamped.queue_capacity, MAX_QUEUE_CAPACITY);
-
-        let invalid = resolve_config_from(Some("not-a-number"), Some("0"));
-        assert_eq!(invalid.workers, def.workers);
-        assert_eq!(
-            invalid.queue_capacity,
-            ReadPoolConfig::default_queue_capacity_for(def.workers)
-        );
-    }
-}

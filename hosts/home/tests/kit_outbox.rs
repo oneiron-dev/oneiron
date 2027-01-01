@@ -10,7 +10,6 @@ use std::fs;
 use std::process::Command;
 
 const HIT: &str = "PLUM-7731";
-/// What a run says of the files it holds back and refuses.
 const REST: &str = "held:7:refused:5";
 /// Starts the piece with a scanner on descriptor 7: it writes down all it reads, and once it has scanned
 /// the file `s-swap.txt` another stands at its name.
@@ -32,7 +31,6 @@ if os.fork() == 0:
 ours.close(); os.dup2(theirs.fileno(), 7)
 os.execv(sys.executable, [sys.executable, *piece])
 "#;
-/// The outbox: what is clean, what hides a hit, and what is no file to send.
 const FILES: &str = r#"
 import os, struct, sys, zipfile, zlib
 os.chdir(sys.argv[1]); hit = 'PLUM-7731'
@@ -57,7 +55,6 @@ put('t-wide.txt', hit.encode('utf-16'))
 os.symlink('/etc/hostname', 'm-link.txt'); put('n-empty.txt', ''); put('o-fake.png', 'words')
 os.mkdir('q-folder'); put('r-broken.zip', b'PK\x03\x04 no archive'); put('s-swap.txt', 'the bytes scanned\n')
 "#;
-/// The rows of the PNGs whose hex stands on each line, one after another.
 const ROWS: &str = r#"
 import struct, sys, zlib
 for line in sys.stdin:
@@ -77,7 +74,6 @@ struct Desk {
 }
 
 impl Desk {
-    /// The frame about a turn of these words that a seat posted, in a mode.
     fn frame(&self, by: &Seat, words: &str, mode: Value) -> Value {
         let turn = self.kit.post(&self.room, words, json!([]));
         let turn = self.kit.by(by, "talk.turn.post", turn);
@@ -112,7 +108,6 @@ impl Desk {
         self.scanned(frame, "policy-7", &[])
     }
 
-    /// The bytes of a pinned version.
     fn read(&self, pin: &Value) -> Vec<u8> {
         let whole = json!({"artifact":artifact(&pin["artifact"]),
             "version":pin["version"], "from":0, "len":null});
@@ -120,13 +115,11 @@ impl Desk {
         serde_json::from_value(read["bytes"].clone()).unwrap()
     }
 
-    /// The delivery a run answered, by its one pin.
     fn delivery(&self, reply: &Reply) -> Value {
         assert_eq!(reply.refs.as_array().unwrap().len(), 1);
         serde_json::from_slice(&self.read(&reply.refs[0])).unwrap()
     }
 
-    /// The names of the files at the transfer place, in order.
     fn stored(&self) -> Vec<String> {
         let all = json!({"after":null, "count":100});
         let files = (self.kit).by_at(&self.lead, &self.transfer, "artifacts.list", all);

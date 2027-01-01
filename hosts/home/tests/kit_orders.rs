@@ -1,40 +1,43 @@
-//! Helper orders end to end (`tools/house/kit/orders.py`): two lanes of one pool over one real vault. Each seat's
-//! kit runs as its own process, with the launch's four variables and nothing else. Leads file and authorise with
-//! ordinary lead credentials, the issuer holds no job power at all, and the shipped house clock redeems with the
-//! carrier's key. The job's scope is the real one over an inert backend, so no helper program runs.
+//! The shipped orders kit shares one slot between two lanes. The issuer has no job powers.
+//! Only the lead can authorize, only the carrier can redeem. The real local scope uses an
+//! inert unit backend, so no worker is started.
 
-use core_line::{LineSpec, Unit, UnitClass};
-use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
-use core_pack_api::base::hex;
-use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, pack_holder};
-use core_pack_api::decls::schedule::Trigger;
-use core_pack_api::rows::scope::{Moment, Place};
-use host_job_unit::{Backend, Cause, End, Error as UnitError, Observation, Plan};
+use core_pack_api::base::{fingerprint::file_hash, hex, register::Name};
+use core_pack_api::decls::{
+    grant::{Holder, pack_holder},
+    schedule::Trigger,
+};
+use core_pack_api::rows::scope::Place;
+use host_home::linked::linked;
+use host_job_unit::Cause;
 use host_node::detached::{Completion, Product};
-use host_node::door::{self, OwnKey};
-use host_node::outside::local_scope::{self, LocalScope};
-use host_node::program::{Linked, network_of};
-use host_node::{Host, Opening};
-use pack_budget_presets::policy;
-use pack_model_wire::Wire;
+use host_node::{
+    Opening, door,
+    outside::local_scope::{self, LocalScope},
+    program::network_of,
+};
 use pack_tasks::forms::CreateArgs;
-use proofs_host::program::program;
-use proofs_host::{Machine, output_of};
+use proofs_host::native::StandInDoor;
+use proofs_host::program::{Home, Seat, now_ms, program, read, tagged, text, wait_within, with};
+#[cfg(target_os = "linux")]
+use proofs_host::seats::clock::Clock;
+use proofs_host::seats::{self, CARRIER, Team, Unit};
 use proofs_outside_service::{Answer, Route, Service};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, File, Permissions};
-use std::io::{BufRead, BufReader, Write};
-use std::net::Shutdown;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 const PATIENCE: Duration = Duration::from_secs(300);
 const SETTLED: Duration = Duration::from_secs(600);
@@ -47,43 +50,10 @@ const PLAN: &str = "worker-plan";
 const PACK: &str = "What the pool does when a credit runs out.\nOne page, no links, no commands.\n";
 const FOUND: &str = "What the job found.\n";
 
-fn kit(name: &str) -> PathBuf {
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/house/kit");
-    tree.canonicalize().unwrap().join(name)
+fn until<T>(what: &str, seen: impl FnMut() -> Option<T>) -> T {
+    wait_within(PATIENCE, what, seen)
 }
 
-fn name_id(label: &str) -> Id {
-    Id::of(Purpose::new("test.kit_orders"), &[label.as_bytes()])
-}
-
-fn id(value: &Value) -> Id {
-    serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{e}: {value}"))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
-
-fn until<T>(what: &str, mut seen: impl FnMut() -> Option<T>) -> T {
-    let start = Instant::now();
-    loop {
-        if let Some(value) = seen() {
-            return value;
-        }
-        assert!(start.elapsed() < PATIENCE, "waited too long for {what}");
-        thread::sleep(Duration::from_millis(150));
-    }
-}
-
-fn private(folder: &Path) {
-    fs::create_dir_all(folder).unwrap();
-    fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
-}
-
-/// A file that last changed `ago` before now.
 fn put(path: &Path, bytes: &[u8], ago: Duration) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut file = File::create(path).unwrap();
@@ -91,401 +61,57 @@ fn put(path: &Path, bytes: &[u8], ago: Duration) {
     file.set_modified(SystemTime::now() - ago).unwrap();
 }
 
-/// A program for the test's own use, with these lines as its body.
 fn script(path: &Path, lines: &str) {
     put(path, format!("#!/bin/sh\n{lines}\n").as_bytes(), SETTLED);
     fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
 }
 
-/// Starts a program with these words as its input.
 fn fed(command: &mut Command, words: &Value) -> Child {
     let piped = command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut run = piped.stderr(Stdio::piped()).spawn().unwrap();
-    let _ = write!(run.stdin.take().unwrap(), "{words}");
+    write!(run.stdin.take().unwrap(), "{words}").unwrap();
     run
-}
-
-/// The far side of a job's scope: it runs nothing. It keeps every plan it was handed, and a job ends when the test
-/// left the work of its input here.
-#[derive(Default)]
-struct Bench {
-    plans: Mutex<Vec<Plan>>,
-    ends: Mutex<BTreeMap<Id, Observation>>,
-    works: Mutex<Vec<Work>>,
-}
-
-struct Work {
-    input: &'static str,
-    ticket: Id,
-    product: Product,
-    model: &'static str,
-    verdict: &'static str,
-}
-
-impl Bench {
-    fn launches(&self) -> usize {
-        self.plans.lock().unwrap().len()
-    }
-
-    fn leave(&self, work: Work) {
-        self.works.lock().unwrap().push(work);
-    }
-}
-
-impl Backend for Bench {
-    fn isolate(&self, _: &Plan) -> Result<(), UnitError> {
-        Ok(())
-    }
-
-    fn arm(&self, _: &Plan, _: &Path) -> Result<(), UnitError> {
-        Ok(())
-    }
-
-    fn exec(&self, plan: &Plan) -> Result<(), UnitError> {
-        self.plans.lock().unwrap().push(plan.clone());
-        let mut works = self.works.lock().unwrap();
-        let its = |work: &Work| {
-            let mut inputs = plan.request.inputs.iter();
-            inputs.any(|(name, _)| name == Path::new(work.input))
-        };
-        let Some(work) = works.iter().position(its).map(|at| works.remove(at)) else {
-            return Ok(());
-        };
-        let review = work.product == Product::Review;
-        let product = if review { "REVIEW" } else { "RESULT" };
-        let complete = json!(Completion {
-            ticket: work.ticket,
-            product: work.product,
-            digest: file_hash(FOUND.as_bytes()),
-            reported_model: format!("{}@rev-1", work.model),
-        });
-        let scratch = &plan.request.scratch;
-        fs::create_dir_all(scratch).unwrap();
-        for (name, text) in [
-            (product, FOUND),
-            ("VERDICT", work.verdict),
-            ("COMPLETE", &complete.to_string()),
-        ] {
-            fs::write(scratch.join(name), text).unwrap();
-        }
-        let empty = Moment(plan.start.0 + 200);
-        thread::sleep(Duration::from_millis(
-            empty.0.saturating_sub(now_ms()).min(5_000) + 5,
-        ));
-        let end = End {
-            key: plan.request.key,
-            unit: plan.unit.clone(),
-            cause: Cause::Exited,
-            exit: Some(0),
-            start: plan.start,
-            empty,
-            release: name_id(&plan.unit),
-        };
-        self.ends
-            .lock()
-            .unwrap()
-            .insert(plan.request.key, Observation::Empty(end));
-        Ok(())
-    }
-
-    fn observe(&self, plan: &Plan) -> Result<Observation, UnitError> {
-        let ends = self.ends.lock().unwrap();
-        Ok(ends
-            .get(&plan.request.key)
-            .cloned()
-            .unwrap_or(Observation::Live))
-    }
-
-    fn stop(&self, _: &Plan) -> Result<(), UnitError> {
-        Ok(())
-    }
-}
-
-fn linked() -> Linked {
-    let mut home = Linked::default()
-        .pack(
-            pack_talk::declaration(),
-            pack_talk::body(),
-            pack_talk::forms,
-        )
-        .pack(
-            pack_notes::declaration(),
-            pack_notes::body(),
-            pack_notes::forms,
-        )
-        .pack(
-            pack_tasks::declaration(),
-            pack_tasks::body(),
-            pack_tasks::forms,
-        )
-        .pack(
-            pack_model_routing::declaration(),
-            pack_model_routing::body(),
-            pack_model_routing::forms,
-        )
-        .pack(
-            pack_model_wire::declaration(Wire::Chat),
-            pack_model_wire::body(Wire::Chat),
-            pack_model_wire::forms,
-        )
-        .pack(
-            pack_budget_presets::declaration(),
-            pack_budget_presets::BudgetBody::new(),
-            |_| {},
-        )
-        .pack(
-            pack_gpu_jobs::declaration(),
-            pack_gpu_jobs::body(),
-            pack_gpu_jobs::forms,
-        )
-        .pack(
-            pack_linux_scope::declaration(),
-            pack_linux_scope::body(),
-            pack_linux_scope::forms,
-        );
-    home.forms.push(|forms| pack_budget_presets::forms(forms));
-    home
-}
-
-/// The host in this process. Dropped, it stops and closes the vault.
-struct Served {
-    owner: PathBuf,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Drop for Served {
-    fn drop(&mut self) {
-        let _ = door::ask(&self.owner, "stop", &json!({}));
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-/// `oneiron host clock`: the one existing way a ticket is redeemed.
-struct Clock(Child);
-
-impl Drop for Clock {
-    fn drop(&mut self) {
-        let _ = Command::new("kill").arg(self.0.id().to_string()).status();
-        let _ = self.0.wait();
-    }
-}
-
-/// The seats' door behind a line that breaks: it carries every request, and once the vault has answered the call
-/// of `verb` that answer is lost and nobody is served any more.
-fn broken_line(door: &Path, at: &Path, verb: &'static str) {
-    let _ = fs::remove_file(at);
-    let listener = UnixListener::bind(at).unwrap();
-    let (door, at) = (door.to_path_buf(), at.to_path_buf());
-    thread::spawn(move || {
-        for client in listener.incoming() {
-            let (door, at, client) = (door.clone(), at.clone(), client.unwrap());
-            thread::spawn(move || {
-                let vault = UnixStream::connect(door).unwrap();
-                let mut asked = BufReader::new(client.try_clone().unwrap()).lines();
-                let mut answers = BufReader::new(vault.try_clone().unwrap()).lines();
-                while let Some(Ok(line)) = asked.next() {
-                    writeln!(&vault, "{line}").unwrap();
-                    let Some(Ok(answer)) = answers.next() else {
-                        return;
-                    };
-                    if line.contains(&format!("\"{verb}\"")) {
-                        let _ = fs::remove_file(&at);
-                        let _ = client.shutdown(Shutdown::Both);
-                        return;
-                    }
-                    let _ = writeln!(&client, "{answer}");
-                }
-            });
-        }
-    });
-}
-
-struct Seat {
-    person: Id,
-    folder: PathBuf,
-    key: OwnKey,
 }
 
 struct Lane {
     name: &'static str,
-    place: Place,
-    room: Id,
-    lead: Seat,
-    grant: Id,
-    line: Id,
+    place: Value,
+    team: Team,
 }
 
 struct Lab {
-    served: RefCell<Option<Served>>,
-    machine: Machine,
-    vault: Id,
-    home: Id,
-    vera: Id,
-    owner: Owner,
-    carrier: Seat,
+    home: Home,
+    host: RefCell<Option<JoinHandle<()>>>,
+    scope: LocalScope,
     issuer: Seat,
     oak: Lane,
     elm: Lane,
-    bench: Arc<Bench>,
+    unit: Arc<Unit>,
     bank: Service,
-    /// The house's helper values as the Owner last set them, and whether both lanes' switch is off.
     helpers: RefCell<Value>,
     off: Cell<bool>,
-    /// The credits the profile approves, and how many hours from the start each one lasts.
     credits: RefCell<Vec<(&'static str, u64)>>,
     start: u64,
-    /// Every reply of every kit.
     told: RefCell<String>,
 }
 
-/// The Owner at the Owner's door. An act the Gate holds for a yes gets it here.
-struct Owner(PathBuf);
+const LEAD: &str = "\
+    memory.read model.offers tasks.get tasks.brief tasks.dispatch notes.create gpu.workload.pin \
+    gpu.order.authorize gpu.order.read gpu.order.by_key gpu.order.bound gpu.order.for_ticket \
+    gpu.order.cancel gpu.output.read gpu.order.status gpu.result.read gpu.report.page gpu.report.ack \
+    talk.turn.post talk.read.room talk.read.turn setting.read";
+const ISSUER: &str = "\
+    memory.read notes.list notes.brief.view notes.create notes.edit model.offers setting.read";
 
-impl Owner {
-    fn act(&self, place: &Place, verb: &str, args: Value) -> Value {
-        let call = json!({"verb": verb, "args": args, "place": place, "call": door::fresh_name()});
-        until(verb, || {
-            let mut reply = door::ask(&self.0, "call", &call).unwrap();
-            if reply["result"]["answer"] == "held" {
-                let asks = self.act(place, "checkin.open_asks", Value::Null);
-                self.answer(place, asks["output"].as_array().unwrap().last().unwrap());
-                return None;
-            }
-            assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-            Some(reply["result"].take())
-        })
-    }
-
-    fn answer(&self, place: &Place, ask: &Value) {
-        let yes = json!({"ask": ask["ask"], "effect": ask["effect"],
-            "reply": "ApproveOnce", "proof": "ConfirmByHand"});
-        self.act(place, "checkin.answer", yes);
-    }
-
-    fn set(&self, place: &Place, key: &str, at: Value, value: Value) {
-        self.act(
-            place,
-            "setting.set",
-            json!({"key": key, "place": at, "value": value}),
-        );
-    }
-
-    fn seat(&self, place: &Place, root: &Path, vault: Id, home: Id, name: &str) -> Seat {
-        let invite = self.act(
-            place,
-            "people.invite",
-            json!({"kind": "Agent", "label": name, "lasts": 86_400_000, "by_link": false,
-                "asks_account": false}),
-        );
-        let person = &invite["output"]["person"];
-        let invitation = &invite["output"]["invitation"];
-        self.act(place, "people.accept", json!({"invitation": invitation}));
-        self.act(
-            place,
-            "machine.name_agent",
-            json!({"agent": person, "machine": home, "moved_from": null}),
-        );
-        let folder = root.join(name);
-        let key = OwnKey::make(&folder).unwrap();
-        let enrol = key.enrol_args(
-            serde_json::from_value(json!(vault)).unwrap(),
-            serde_json::from_value(person.clone()).unwrap(),
-        );
-        self.act(place, "people.enrol_key", json!(enrol));
-        Seat {
-            person: id(person),
-            folder,
-            key,
-        }
-    }
-
-    fn join(&self, place: &Place, room: Id, seat: &Seat) {
-        self.act(
-            place,
-            "scope.add_to_room",
-            json!({"room": room, "who": seat.person, "history": "Full", "role": null}),
-        );
-    }
-
-    fn grant(&self, place: &Place, holder: Holder, powers: &[&str], maxima: Value) -> Id {
-        let given = self.act(
-            place,
-            "grant.give",
-            json!({"holder": holder, "powers": powers, "role": null, "reach": {"At": place},
-                "kind": "Ordinary", "line_maxima": maxima, "widens": null}),
-        );
-        let changed = given["receipt"]["changed"].as_array().unwrap();
-        let row = changed
-            .iter()
-            .find(|row| row["table"] == "grant.grant")
-            .unwrap();
-        let key: Vec<u8> = serde_json::from_value(row["key"].clone()).unwrap();
-        Id::from_stored(&key).unwrap()
-    }
-}
-
-/// The host over this vault, in this process, with the bank as the one far side its network reaches.
-fn serve(machine: &Machine, bank: &Service, scope: Option<(LocalScope, Arc<Bench>)>) -> Served {
-    let packs = linked();
-    let mut opening = Opening::on_this_machine(machine.data(), machine.keys());
-    let reach = [(bank.address().to_string(), bank.address())];
-    opening.network = network_of(&packs.compiled, &reach, Duration::from_secs(10), 1 << 20);
-    opening.compiled = packs.compiled;
-    opening.bodies = packs.bodies;
-    opening.forms = packs.forms;
-    if let Some((scope, bench)) = scope {
-        local_scope::install(&mut opening, scope, bench).unwrap();
-    }
-    let owner = door::door_in(&machine.keys());
-    let seats = machine.folder().join("seats");
-    let _ = fs::remove_file(&owner);
-    let _ = fs::remove_file(&seats);
-    let mut host = Host::open(opening).unwrap();
-    let doors = (owner.clone(), seats.clone());
-    let thread = thread::spawn(move || {
-        host.serve_with_seats(&doors.0, Some(&doors.1)).unwrap();
-    });
-    until("the doors", || {
-        [&owner, &seats]
-            .iter()
-            .all(|door| UnixStream::connect(door).is_ok())
-            .then_some(())
-    });
-    Served {
-        owner,
-        thread: Some(thread),
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
 impl Lab {
-    fn new() -> Lab {
-        let machine = Machine::new();
-        let root = machine.folder().to_path_buf();
-        for folder in ["", "home", "new", "state", "scope-state", "scratch", "kit"] {
-            private(&root.join(folder));
-        }
-        put(&root.join("inputs/bin/worker"), b"#!/bin/sh\n", SETTLED);
-        put(
-            &root.join("inputs/bin/reviewer"),
-            b"#!/bin/sh\n#\n",
-            SETTLED,
-        );
-        let made = output_of(
-            Command::new(program())
-                .arg("make")
-                .arg(machine.data())
-                .arg(machine.keys())
-                .args(["--first-person", "Vera"]),
-        );
-        assert!(made.status.success(), "{made:?}");
-        let refused =
-            |_: &_| Answer::new(402, r#"{"error":{"message":"Payment required: top up"}}"#);
-        let bank = Service::start(vec![Route::new("POST", "/v1/chat/completions", refused)]);
-        let served = serve(&machine, &bank, None);
-        let owner = Owner(door::door_in(&machine.keys()));
-        for pack in [
+    fn new() -> Self {
+        let mut home = Home::of_its_own(&[
             "talk",
             "notes",
             "tasks",
@@ -494,164 +120,134 @@ impl Lab {
             "budget",
             "linux-scope",
             "gpu",
-        ] {
-            let installed = output_of(
-                Command::new(program())
-                    .env(door::DOOR_VAR, &owner.0)
-                    .args(["install", pack]),
-            );
-            assert!(installed.status.success(), "{installed:?}");
+        ]);
+        for folder in ["state", "scope-state", "scratch", "kit"] {
+            let dir = home.file(folder);
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
         }
-        let status = door::ask(&owner.0, "status", &json!({})).unwrap();
-        let [vault, home, vera] =
-            ["vault", "machine", "first_person"].map(|field| id(&status["result"][field]));
-        let places = ["oak", "elm"].map(|name| Place::whole_world(name_id(name)));
-        owner.act(
-            &places[0],
-            "checkin.write_mode_row",
-            json!({"Put": {"id": name_id("mode"), "at": "Vault", "whom": "Everyone",
-                "about": {"Class": "checkin.class.reversible_work"}, "mode": "NeverAsk",
-                "author": {"PolicyHolder": vera}}}),
+        put(&home.file("inputs/bin/worker"), b"#!/bin/sh\n", SETTLED);
+        put(
+            &home.file("inputs/bin/reviewer"),
+            b"#!/bin/sh\n#\n",
+            SETTLED,
         );
-        let carrier = owner.seat(&places[0], &root, vault, home, "carrier-oak");
-        let issuer = owner.seat(&places[0], &root, vault, home, "issuer");
-        let lane = |name: &'static str, place: Place| {
-            let room = id(&owner.act(&place, "scope.make_room", Value::Null)["output"]);
-            let lead = owner.seat(&place, &root, vault, home, &format!("lead-{name}"));
-            owner.join(&place, room, &lead);
-            owner.join(&place, room, &carrier);
-            let spec = LineSpec {
-                payer: vera,
-                unit: Unit::new(UnitClass::ComputeSeconds, Name::new("second")),
-                place,
-                issuer: None,
-            };
-            let line = id(&owner.act(&place, "line.open", json!(spec))["output"]);
-            owner.set(
-                &place,
-                "line.cap",
-                json!({"Item": line}),
-                json!({"Int": LINE_SECONDS}),
+        let bank = Service::start(vec![Route::new("POST", "/v1/chat/completions", |_| {
+            Answer::new(402, r#"{"error":{"message":"Payment required: top up"}}"#)
+        })]);
+        let world = |name| json!(Place::whole_world(seats::id(name)));
+        home.place = world("oak");
+        home.never_ask();
+        let carrier = home.seat("carrier-oak");
+        let issuer = home.seat("issuer");
+        let machine = home.machine_id();
+        let mut lane = |name: &'static str| {
+            home.place = world(name);
+            let lead = home.seat(&format!("lead-{name}"));
+            let room = home.room(&[&lead, &carrier]);
+            let line = home.opens_line("ComputeSeconds", "second", LINE_SECONDS);
+            let limits = [None, Some(&lead)].map(|person| {
+                home.limit_on(
+                    ["linux-scope", "ComputeSeconds", "second"],
+                    person,
+                    LINE_SECONDS,
+                )
+            });
+            home.machine.at(now_ms());
+            home.sign("home-policy", limits.into());
+            home.member(&lead);
+            let grant = home.grant_of(&lead, LEAD, json!({(text(&line)): LINE_SECONDS}));
+            home.grant_of(&carrier, CARRIER, json!({}));
+            home.grant_of(&issuer, ISSUER, json!({}));
+            home.give(
+                json!(pack_holder(&pack_gpu_jobs::PACK)),
+                &["tasks.get", "tasks.brief", "memory.read", "model.offers"],
             );
-            budget(&owner, &place, vera, lead.person);
-            owner.act(
-                &place,
-                "grant.give_role",
-                json!({"holder": Holder::person(lead.person), "role": "member",
-                    "reach": {"At": place}}),
+            home.give(
+                json!(Holder::machine(machine)),
+                &[
+                    "gpu.result.observe",
+                    "gpu.result.finish",
+                    "gpu.report.intake",
+                ],
             );
-            let maxima = json!({line.to_hex(): LINE_SECONDS});
-            let grant = owner.grant(&place, Holder::person(lead.person), LEAD_POWERS, maxima);
-            for (holder, powers) in [
-                (Holder::person(carrier.person), CARRIER_POWERS),
-                (Holder::person(issuer.person), ISSUER_POWERS),
-                (pack_holder(&pack_gpu_jobs::PACK), PACK_POWERS),
-                (Holder::machine(home), MACHINE_POWERS),
-            ] {
-                owner.grant(&place, holder, powers, json!({}));
-            }
-            catalogue(&owner, &place);
-            Lane {
-                name,
-                place,
-                room,
+            catalogue(&home);
+            let team = Team {
                 lead,
+                carrier: carrier.clone(),
+                room,
                 grant,
+            };
+            (
+                Lane {
+                    name,
+                    place: home.place.clone(),
+                    team,
+                },
                 line,
-            }
+            )
         };
-        let [oak, elm] = [lane("oak", places[0]), lane("elm", places[1])];
-        // Only oak replays an authorization. Its nested reads serve the vault's model.roles
-        // and scan both lanes' rooms and catalogues before filtering by place. SC17 checks
-        // all those sources again. Job and note powers stay at the lead's own place.
-        let settings = super::seat_detached_builder_returns_to_its_lead::settings_place();
-        for at in [settings, elm.place] {
-            owner.grant(
-                &at,
-                Holder::person(oak.lead.person),
+        let (oak, line) = lane("oak");
+        let (elm, _) = lane("elm");
+        home.place = oak.place.clone();
+
+        // SC17 rechecks the sources read by the replay, including vault settings and Elm's
+        // room and catalogue. Only Oak replays. Job and note powers stay in the lead's lane.
+        let settings = core_setting::store_place(&core_setting::SettingPlace::Vault);
+        for at in [&json!(settings), &elm.place] {
+            home.give_at(
+                at,
+                oak.team.lead.holder(),
                 &["memory.read"],
-                json!({}),
+                json!("Ordinary"),
             );
         }
-        let offers = |names: &[&str]| {
-            let names: Vec<_> = names.iter().map(|name| json!({"Text": name})).collect();
-            json!({"List": names})
-        };
-        let roles = json!({"Map": {"build.hard": offers(&[PLAN]),
-            "review.medium": offers(&[CASH, FRESH, LATE, EARLY])}});
-        owner.set(&oak.place, "model.roles", json!("Vault"), roles);
-        let address = json!({"Text": bank.address().to_string()});
-        owner.set(&oak.place, "wire_chat.own_server", json!("Vault"), address);
-        let here = json!({"Machine": home});
-        owner.set(
-            &oak.place,
-            "gpu.scope.filled_by",
-            here.clone(),
-            json!({"Text": "linux-scope"}),
+        home.set(
+            "model.roles",
+            tagged(&json!({
+                "build.hard":[PLAN], "review.medium":[CASH,FRESH,LATE,EARLY]
+            })),
         );
-        owner.set(
-            &oak.place,
-            "gpu.machine.execution",
-            here,
-            json!({"Name": "on"}),
+        home.set(
+            "wire_chat.own_server",
+            json!({"Text":bank.address().to_string()}),
         );
-        let fast = json!(
-            Trigger::Every {
-                period_ms: 200,
-                first: None
-            }
-            .to_value()
-        );
-        for key in ["gpu.loop.place_every", "gpu.loop.serve_every"] {
-            owner.set(&oak.place, key, json!("Vault"), fast.clone());
+        home.set_machine("gpu.scope.filled_by", json!({"Text":"linux-scope"}));
+        home.set_machine("gpu.machine.execution", json!({"Name":"on"}));
+        let fast = Trigger::Every {
+            period_ms: 200,
+            first: None,
         }
-        owner.set(
-            &oak.place,
-            "gpu.offer.stale_after_ms",
-            json!("Vault"),
-            json!({"Int": 6_000}),
-        );
-        // What the house clock carries for the lane `oak`, and how often it may wake its lead.
-        let handler = |via: &str, accepts: &str| {
-            let accepts = json!([{"Text": accepts}]);
-            json!({"Map": {"via": {"Text": via}, "accepts": {"List": accepts}}})
-        };
-        let handlers = json!({"ask": handler("relay", "ask"), "job": handler("ticket", "job")});
-        let carry = json!({"room": {"Text": oak.room}, "lead": {"Text": oak.lead.person},
-            "handlers": {"Map": handlers}});
-        let whole = format!("{}:*:*:*", oak.place.world.to_hex());
-        owner.set(
-            &oak.place,
-            "talk.carry",
-            json!("Vault"),
-            json!({"Map": {(whole): {"Map": carry}}}),
-        );
-        let wakes =
-            json!({"gap_s": {"Int": 1}, "per_hour": {"Int": 16}, "deadline_s": {"Int": 120}});
-        owner.set(
-            &oak.place,
-            "talk.wake.clock",
-            json!("Vault"),
-            json!({"Map": {(oak.place.world.to_hex()): {"Map": wakes}}}),
-        );
-        let kept = json!({"extraction": null, "level": null, "retention": null,
-            "archive_after_days": null});
-        let resumed = json!({"kind": "observation", "title": "resumed", "text": "resumed",
-            "tags": ["wake-pause"], "about": [], "source": "UserStated", "written_from": [],
-            "origin": null, "overrides": kept});
-        owner.act(&oak.place, "notes.create", resumed);
-        let lab = Lab {
-            served: RefCell::new(Some(served)),
+        .to_value();
+        for key in ["gpu.loop.place_every", "gpu.loop.serve_every"] {
+            home.set(key, json!(fast));
+        }
+        home.set("gpu.offer.stale_after_ms", json!({"Int":6_000}));
+        home.carries(&oak.team.room, &oak.team.lead, &[]);
+        home.wake_limits_with_deadline(1, 16, 120);
+        home.wakes("resumed");
+        home.stop();
+
+        let scope = LocalScope {
             machine,
-            vault,
+            place: read(&oak.place),
+            room: read(&oak.team.room),
+            lead: read(&oak.team.lead.id),
+            mirror: home.file("inputs"),
+            state: home.file("scope-state"),
+            scratch: home.file("scratch"),
+            account: "helpers".into(),
+            line: read(&line),
+            unit: Name::new("second"),
+        };
+        let lab = Self {
             home,
-            vera,
-            owner,
-            carrier,
+            scope,
+            host: RefCell::default(),
             issuer,
             oak,
             elm,
-            bench: Arc::default(),
+            unit: Arc::default(),
             bank,
             helpers: RefCell::default(),
             off: Cell::new(false),
@@ -659,77 +255,103 @@ impl Lab {
             start: now_ms(),
             told: RefCell::default(),
         };
-        lab.house(json!({"intake_min": 0, "pool_slots": 1}));
         lab.restart();
+        lab.house(json!({"intake_min":0,"pool_slots":1}));
         lab
     }
 
-    fn seats(&self) -> PathBuf {
-        self.machine.folder().join("seats")
-    }
-
-    /// The file that is there once anything has run a request's words, or a program that was only named.
-    fn ran(&self) -> PathBuf {
-        self.machine.folder().join("ran")
-    }
-
-    fn input(&self, name: &str, bytes: &[u8], ago: Duration) {
-        put(&self.machine.folder().join("inputs").join(name), bytes, ago);
-    }
-
-    /// The host stops, and opens the same vault again with the job's scope of the lane `oak`.
-    fn restart(&self) {
-        self.served.take();
-        let root = self.machine.folder();
-        let scope = LocalScope {
-            machine: self.home,
-            place: self.oak.place,
-            room: self.oak.room,
-            lead: self.oak.lead.person,
-            mirror: root.join("inputs"),
-            state: root.join("scope-state"),
-            scratch: root.join("scratch"),
-            account: "helpers".into(),
-            line: self.oak.line,
-            unit: Name::new("second"),
-        };
-        let bench = self.bench.clone();
-        self.served
-            .replace(Some(serve(&self.machine, &self.bank, Some((scope, bench)))));
-    }
-
-    /// The Owner changes these helper values, and sets the two lanes' switch as `off` says.
-    fn house(&self, change: Value) {
-        let read = self
-            .owner
-            .act(&self.oak.place, "setting.read", json!("talk.lead.defaults"));
-        let mut defaults = read["output"]["value"].clone();
-        let fields = defaults["Map"]["helpers"]["Map"].as_object_mut().unwrap();
-        for (key, value) in change.as_object().unwrap() {
-            fields.insert(key.clone(), json!({"Int": value}));
+    fn close(&self) {
+        if let Some(host) = self.host.take() {
+            let _ = door::ask(&self.home.door, "stop", &json!({}));
+            let result = host.join();
+            if !thread::panicking() {
+                result.unwrap();
+            }
         }
-        let values: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k, v["Int"].clone())).collect();
-        self.helpers.replace(json!(values));
-        let vault = json!("Vault");
-        self.owner.set(
-            &self.oak.place,
-            "talk.lead.defaults",
-            vault.clone(),
-            defaults,
+    }
+
+    fn restart(&self) {
+        self.close();
+        let packs = linked();
+        let machine = &self.home.machine;
+        let mut opening = Opening::on_this_machine(machine.data(), machine.keys());
+        let bank = self.bank.address();
+        opening.network = network_of(
+            &packs.compiled,
+            &[(bank.to_string(), bank)],
+            Duration::from_secs(10),
+            1 << 20,
         );
+        opening.compiled = packs.compiled;
+        opening.bodies = packs.bodies;
+        opening.forms = packs.forms;
+        local_scope::install(&mut opening, self.scope.clone(), self.unit.clone()).unwrap();
+        let mut host = proofs_host::open(opening);
+        let (owner, seats) = (self.home.door.clone(), self.home.seats.clone());
+        self.host.replace(Some(thread::spawn(move || {
+            host.serve_with_seats(&owner, Some(&seats)).unwrap()
+        })));
+        until("the doors", || {
+            assert!(!self.host.borrow().as_ref().unwrap().is_finished());
+            [&self.home.door, &self.home.seats]
+                .into_iter()
+                .all(|door| UnixStream::connect(door).is_ok())
+                .then_some(())
+        })
+    }
+
+    fn input(&self, name: &str, bytes: &[u8], age: Duration) {
+        put(&self.scope.mirror.join(name), bytes, age);
+    }
+
+    fn hand_in(&self, input: &str, ticket: &Value, product: Product, offer: &str, verdict: &str) {
+        let plan = until(input, || {
+            self.unit.launches().into_iter().find(|plan| {
+                plan.request
+                    .inputs
+                    .iter()
+                    .any(|(name, _)| name == Path::new(input))
+            })
+        });
+        let name = if product == Product::Review {
+            "REVIEW"
+        } else {
+            "RESULT"
+        };
+        let complete = json!(Completion {
+            ticket: read(ticket),
+            product,
+            digest: file_hash(FOUND.as_bytes()),
+            reported_model: format!("{}@rev-1", model_of(offer)),
+        })
+        .to_string();
+        fs::create_dir_all(&plan.request.scratch).unwrap();
+        for (file, contents) in [(name, FOUND), ("VERDICT", verdict), ("COMPLETE", &complete)] {
+            fs::write(plan.request.scratch.join(file), contents).unwrap();
+        }
+        until("the end of the billed interval", || {
+            (now_ms() > plan.start.0 + 200).then_some(())
+        });
+        self.unit.end(plan.request.key, Cause::Exited, Some(0), 200);
+    }
+
+    fn house(&self, change: Value) {
+        let mut defaults =
+            self.home.owner("setting.read", json!("talk.lead.defaults"))["value"].take();
+        let helpers = &mut defaults["Map"]["helpers"];
+        let plain = with(&proofs_host::program::plain(helpers), change);
+        *helpers = tagged(&plain);
+        self.helpers.replace(plain);
+        self.home.set("talk.lead.defaults", defaults);
         let places: BTreeMap<_, _> = [&self.oak, &self.elm]
             .map(|lane| {
-                let entry = json!({"Map": {"room": {"Text": lane.room},
-                    "lead": {"Text": lane.lead.person}, "orders": {"Bool": !self.off.get()}}});
-                (lane.place.world.to_hex(), entry)
+                let entry = json!({
+                    "room": lane.team.room, "lead": lane.team.lead.id, "orders": !self.off.get()
+                });
+                (text(&lane.place["world"]), entry)
             })
             .into();
-        self.owner.set(
-            &self.oak.place,
-            "talk.lead.places",
-            vault,
-            json!({"Map": places}),
-        );
+        self.home.set("talk.lead.places", tagged(&json!(places)));
     }
 
     fn switch(&self, on: bool) {
@@ -737,13 +359,12 @@ impl Lab {
         self.house(json!({}));
     }
 
-    /// The file every kit of this house is launched with. It names no key and no path to one.
     fn profile(&self) -> PathBuf {
-        let root = self.machine.folder();
+        let root = self.home.machine.folder();
         let lane = |lane: &Lane, astra: Value, fable: Value| {
             json!({"aliases": [format!("{}-tree", lane.name)], "place": lane.place,
-                "room": lane.room, "lead": lane.lead.person, "carrier": self.carrier.person,
-                "grant": lane.grant, "machine": self.home, "inputs": root.join("inputs"),
+                "room": lane.team.room, "lead": lane.team.lead.id, "carrier": lane.team.carrier.id,
+                "grant": lane.team.grant, "machine": self.scope.machine, "inputs": root.join("inputs"),
                 "roots": ["notes", "src/pool"], "astra": astra, "fable": fable})
         };
         let worker = |role: &str, entry: &str| {
@@ -757,7 +378,7 @@ impl Lab {
             .iter()
             .map(|(offer, hours)| json!({"offer": offer, "until": until(*hours)}));
         let profile = json!({
-            "issuer": self.issuer.person,
+            "issuer": self.issuer.id,
             "state": root.join("state"),
             "lanes": {
                 "oak": lane(&self.oak, json!({"parallel": 1, "day": 20}), json!({"day": 2})),
@@ -775,26 +396,32 @@ impl Lab {
     }
 
     fn frame(&self, lane: &Lane, op: &str, input: Value) -> Value {
-        json!({"vault": self.vault, "place": lane.place, "room": lane.room,
-            "lead": lane.lead.person, "phase": op, "source": "ORDERS",
+        json!({"vault": self.home.status["vault"], "place": lane.place, "room": lane.team.room,
+            "lead": lane.team.lead.id, "phase": op, "source": "ORDERS",
             "revision": door::fresh_name(),
             "settings": {"helpers": *self.helpers.borrow()}, "input": input})
     }
 
-    /// Starts a seat's kit, with `env` over what a launch gives.
     fn start(&self, seat: &Seat, op: &str, frame: &Value, env: &[(&str, PathBuf)]) -> Child {
         let mut run = Command::new("/usr/bin/python3");
-        run.arg("-I").arg(kit("orders.py")).arg(op).current_dir("/");
+        run.arg("-I")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tools/house/kit/orders.py")
+                    .canonicalize()
+                    .unwrap(),
+            )
+            .arg(op)
+            .current_dir("/");
         run.env_clear()
             .env("ONEIRON_PROGRAM", program())
-            .env("ONEIRON_DOOR", self.seats())
+            .env("ONEIRON_DOOR", &self.home.seats)
             .env("ONEIRON_AS", &seat.folder)
             .env("ONEIRON_KIT_PROFILE", self.profile())
             .envs(env.iter().cloned());
         fed(&mut run, frame)
     }
 
-    /// The exit code and the reply of a kit that was started.
     fn finish(&self, op: &str, run: Child) -> (i32, Value) {
         let out = run.wait_with_output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
@@ -827,36 +454,27 @@ impl Lab {
         self.launch(seat, op, &self.frame(lane, op, input), &[])
     }
 
-    /// A task the lead gives out, as an order's `row`.
     fn task(&self, lane: &Lane, line: &str) -> Value {
         let mut create = CreateArgs::line(line);
         create.brief.objective = format!("{line}, with the files the order names");
-        let made = self.owner.act(&lane.place, "tasks.create", json!(create));
-        let task = made["output"]["task"].clone();
-        let gives = json!({"gives": [{"task": task, "to": self.carrier.person}]});
-        self.done(&lane.lead, lane, "tasks.dispatch", gives);
+        let made = self
+            .home
+            .owner_at(&lane.place, "tasks.create", json!(create));
+        let task = made["task"].clone();
+        let gives = json!({"gives": [{"task": task, "to": lane.team.carrier.id}]});
+        self.done(lane, "tasks.dispatch", gives);
         task
     }
 
-    fn ask(&self, seat: &Seat, lane: &Lane, verb: &str, args: Value) -> Value {
-        let call = json!({"verb": verb, "place": lane.place, "args": args});
-        door::call_as(&self.seats(), &seat.key, &call.to_string())
-            .unwrap()
-            .0
+    fn done(&self, lane: &Lane, verb: &str, args: Value) -> Value {
+        proofs_host::program::output(self.home.call_as(&lane.team.lead, &lane.place, verb, args))
     }
 
-    fn done(&self, seat: &Seat, lane: &Lane, verb: &str, args: Value) -> Value {
-        let mut reply = self.ask(seat, lane, verb, args);
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        reply["result"]["output"].take()
-    }
-
-    /// The bank refuses one real call on this prepaid credit, so the vault itself knows it is spent.
     fn spend(&self, offer: &str) {
         let place = &self.oak.place;
         let bank = self.bank.address().to_string();
-        self.owner
-            .act(place, "model.provider.put", provider(offer, Some(&bank)));
+        self.home
+            .owner_at(place, "model.provider.put", provider(offer, Some(&bank)));
         let ping = json!({"role": "User",
             "parts": [{"Text": {"text": "ping", "signature": null}}]});
         let call = json!({"offer": offer, "kind": "Generate", "ends_when_held": false, "call": {
@@ -865,101 +483,19 @@ impl Lab {
         let asked = json!({"verb": "model.attempt.free", "args": call, "place": place,
             "call": door::fresh_name()});
         let reply = until("the bank's answer", || {
-            let reply = door::ask(&self.owner.0, "call", &asked).unwrap();
+            let reply = self.home.ask("call", asked.clone());
             (reply["result"]["answer"] != "held").then_some(reply)
         });
         let spent = &reply["result"]["output"]["answer"]["Failed"]["spent"];
         assert_eq!(spent, "Credit", "{reply}");
-        self.owner
-            .act(place, "model.provider.put", provider(offer, None));
-    }
-
-    /// The shipped house clock for the lane `oak`, with a stand-in for the lead's own session.
-    fn clock(&self) -> Command {
-        let root = self.machine.folder();
-        let oak = &self.oak;
-        for seat in [&oak.lead, &self.carrier] {
-            let record = format!(
-                "company=oak\nperson={}\nroom={}\nplace={}\nkey={}\n",
-                seat.person.to_hex(),
-                oak.room.to_hex(),
-                json!(oak.place),
-                json!(seat.key.public())
-            );
-            let made = seat.folder.with_added_extension("made");
-            fs::write(&made, record).unwrap();
-            fs::set_permissions(&made, Permissions::from_mode(0o600)).unwrap();
-        }
-        let session = root.join("session");
-        script(&session, "cat >/dev/null\necho Read.");
-        let seats = self.seats();
-        let mcp = json!({"mcpServers": {"oneiron": {"command": program(),
-            "args": ["--as", oak.lead.folder, "mcp"],
-            "env": {"ONEIRON_DOOR": seats, "ONEIRON_PLACE": json!(oak.place).to_string(),
-                "ONEIRON_ROOM": oak.room, "ONEIRON_HARNESS": "claude-code",
-                "ONEIRON_MODEL": "unknown"}}}});
-        fs::write(root.join("new/.mcp.json"), mcp.to_string()).unwrap();
-        let profile = json!({"vault": self.vault, "place": oak.place, "room": oak.room,
-            "lead": oak.lead.person, "carrier": self.carrier.person, "seats": seats,
-            "carrier_key": self.carrier.folder, "lead_key": oak.lead.folder,
-            "new": root.join("new"), "program": program(), "harness": session,
-            "resume": "fixed-session", "receivers": []});
-        let file = root.join("clock.json");
-        fs::write(&file, profile.to_string()).unwrap();
-        fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
-        let mut clock = Command::new(program());
-        clock
-            .env("HOME", root.join("home"))
-            .args(["host", "clock"])
-            .arg(file);
-        clock
+        self.home
+            .owner_at(place, "model.provider.put", provider(offer, None));
     }
 }
 
-fn budget(owner: &Owner, place: &Place, payer: Id, lead: Id) {
-    let limit = |person| policy::Limit {
-        scope: policy::Scope {
-            line: policy::LineKey {
-                provider: "linux-scope".into(),
-                payer,
-                class: policy::Class::ComputeSeconds,
-                unit: Name::new("second"),
-            },
-            place: *place,
-            account: None,
-            person,
-            tree: None,
-            project: None,
-            purpose: None,
-        },
-        aliases: vec![],
-        owner: payer,
-        kind: policy::Kind::Authority,
-        from: Moment(0),
-        until: Moment(u64::MAX / 2),
-        zone: "UTC".into(),
-        windows: vec![],
-        cap: LINE_SECONDS,
-        max_price: None,
-        slots: None,
-        permission: name_id("limit"),
-    };
-    let change = policy::Change {
-        source: "home-policy".into(),
-        place: *place,
-        revision: 1,
-        replaces: None,
-        words: "The helpers' compute at this place".into(),
-        spoken_at: Moment(now_ms()),
-        limits: vec![limit(None), limit(Some(lead))],
-    };
-    owner.act(place, "budget.limits.change", json!(change));
-}
-
-/// A provider's row: away from here with a login, or, while the bank is asked, the bank itself.
 fn provider(offer: &str, bank: Option<&str>) -> Value {
-    let login = json!({"login": name_id(&format!("login-{offer}")),
-        "account": name_id(&format!("account-{offer}"))});
+    let login = json!({"login": seats::id(&format!("login-{offer}")),
+        "account": seats::id(&format!("account-{offer}"))});
     let away = format!("{offer}.invalid");
     json!({"name": format!("of-{offer}"), "filler": "wire_chat",
         "locality": if bank.is_some() { "OwnServer" } else { "ThirdParty" },
@@ -980,13 +516,12 @@ fn model_of(offer: &str) -> &'static str {
     }
 }
 
-fn catalogue(owner: &Owner, place: &Place) {
+fn catalogue(home: &Home) {
     for offer in [EARLY, LATE, FRESH, CASH, PLAN] {
         let model = model_of(offer);
-        owner.act(place, "model.provider.put", provider(offer, None));
+        home.owner("model.provider.put", provider(offer, None));
         let price = if offer == CASH { 10 } else { 0 };
-        owner.act(
-            place,
+        home.owner(
             "model.model.put",
             json!({"id": model, "kinds": ["Generate"], "takes_images": false, "takes_audio": false,
                 "context_tokens": 32_768, "max_output_tokens": 4_096,
@@ -995,8 +530,7 @@ fn catalogue(owner: &Owner, place: &Place) {
                 "descriptions": [model, "", "", ""], "scores": [], "retires_at": null,
                 "abilities": []}),
         );
-        owner.act(
-            place,
+        home.owner(
             "model.offer.put",
             json!({"name": offer, "model": model, "provider": format!("of-{offer}"),
                 "wire_model": offer, "kinds": ["Generate"],
@@ -1005,110 +539,43 @@ fn catalogue(owner: &Owner, place: &Place) {
     }
 }
 
-const LEAD_POWERS: &[&str] = &[
-    "memory.read",
-    "model.offers",
-    "tasks.get",
-    "tasks.brief",
-    "tasks.dispatch",
-    "notes.create",
-    "gpu.workload.pin",
-    "gpu.order.authorize",
-    "gpu.order.read",
-    "gpu.order.by_key",
-    "gpu.order.bound",
-    "gpu.order.for_ticket",
-    "gpu.order.cancel",
-    "gpu.output.read",
-    "gpu.order.status",
-    "gpu.result.read",
-    "gpu.report.page",
-    "gpu.report.ack",
-    "talk.turn.post",
-    "talk.read.room",
-    "talk.read.turn",
-    "setting.read",
-];
-/// It redeems and carries back, and never authorises.
-const CARRIER_POWERS: &[&str] = &[
-    "memory.read",
-    "tasks.get",
-    "tasks.brief",
-    "gpu.order.by_key",
-    "gpu.order.place_bound",
-    "gpu.result.delivery",
-    "gpu.result.reconcile",
-    "talk.turn.job_end",
-    "talk.wake.read",
-    "talk.wake.take",
-    "talk.read.place_asks",
-    "talk.turn.carry_answer",
-];
-/// Notes of its own and what the plan offers. No power over a job.
-const ISSUER_POWERS: &[&str] = &[
-    "memory.read",
-    "notes.list",
-    "notes.brief.view",
-    "notes.create",
-    "notes.edit",
-    "model.offers",
-    "setting.read",
-];
-const PACK_POWERS: &[&str] = &["tasks.get", "tasks.brief", "memory.read", "model.offers"];
-const MACHINE_POWERS: &[&str] = &[
-    "gpu.result.observe",
-    "gpu.result.finish",
-    "gpu.report.intake",
-];
-
-/// The order with this id in a kit's reply.
 fn line<'a>(reply: &'a Value, id: &str) -> &'a Value {
     let refs = reply["refs"].as_array().unwrap();
     let found = refs.iter().find(|line| line["id"] == id);
     found.unwrap_or_else(|| panic!("no {id} in {reply}"))
 }
 
-/// How an order stands, and the safe code that says why.
 fn stands(line: &Value) -> (&str, &str) {
-    (
-        line["status"].as_str().unwrap(),
-        line["reason"].as_str().unwrap(),
-    )
+    (text(&line["status"]), text(&line["reason"]))
 }
 
-/// The orders that a pass of the issuer gave a slot, in turn.
 fn given(pass: &Value) -> Vec<&str> {
     let lines = pass["refs"].as_array().unwrap().iter();
     let given = lines.filter(|line| line["status"] == "accepted");
-    given.map(|line| line["id"].as_str().unwrap()).collect()
+    given.map(|line| text(&line["id"])).collect()
 }
 
 impl Lab {
-    /// The issuer's pass over the pool.
     fn pass(&self) -> Value {
         self.run(&self.issuer, &self.oak, "tick", json!({})).1
     }
 
-    /// The lead's step: `job authorize` for each order of its lane that holds a slot.
     fn step(&self, lane: &Lane) -> Value {
-        self.run(&lane.lead, lane, "tick", json!({})).1
+        self.run(&lane.team.lead, lane, "tick", json!({})).1
     }
 
-    /// The lead's direct command.
     fn request(&self, lane: &Lane, order: &Value) -> (i32, Value) {
-        self.run(&lane.lead, lane, "request", json!({"order": order}))
+        self.run(&lane.team.lead, lane, "request", json!({"order": order}))
     }
 
-    /// The lead's list, written again whole.
     fn list(&self, lane: &Lane, orders: &[&Value]) -> Value {
-        self.run(&lane.lead, lane, "after", json!({"orders": orders}))
+        self.run(&lane.team.lead, lane, "after", json!({"orders": orders}))
             .1
     }
 
-    /// The lead asks what became of one order: the exit code and the order's line.
     fn poll(&self, lane: &Lane, id: &str) -> (i32, Value) {
         let (code, reply) = self.run(
-            &lane.lead,
+            &lane.team.lead,
             lane,
             "read",
             json!({"lane": lane.name, "id": id}),
@@ -1116,23 +583,16 @@ impl Lab {
         (code, line(&reply, id).clone())
     }
 
-    /// The lane's Notes of one form, the oldest first.
     fn notes(&self, lane: &Lane, form: &str) -> Vec<Value> {
         let tag = format!("orders-form-{form}");
         let asked = json!({"kind": null, "tag": tag, "about": null, "count": null});
-        let mut notes = self.done(&lane.lead, lane, "notes.list", asked);
-        let mut notes = notes.as_array_mut().map(std::mem::take).unwrap();
+        let mut notes: Vec<Value> = read(&self.done(lane, "notes.list", asked));
         notes.sort_by_key(|note| (note["written"].as_u64(), note["note"].to_string()));
         notes
     }
 
     fn text(&self, lane: &Lane, note: &Value) -> String {
-        let seen = self.done(
-            &lane.lead,
-            lane,
-            "notes.brief.view",
-            json!({"note": note["note"]}),
-        );
+        let seen = self.done(lane, "notes.brief.view", json!({"note": note["note"]}));
         seen["text"].as_str().unwrap().into()
     }
 
@@ -1140,7 +600,6 @@ impl Lab {
         serde_json::from_str(&self.text(lane, note)).unwrap()
     }
 
-    /// How many slots the lane holds: the issuer's releases that no outcome of the lead has closed.
     fn held(&self, lane: &Lane) -> usize {
         let outcomes = self.notes(lane, "outcome");
         let mut slots = self.notes(lane, "release");
@@ -1152,12 +611,10 @@ impl Lab {
         slots.len()
     }
 
-    /// What the vault has under a ticket: the moment it was authorised and the order it became.
     fn ticket(&self, lane: &Lane, ticket: &Value) -> Value {
-        self.done(&lane.lead, lane, "gpu.order.for_ticket", ticket.clone())
+        self.done(lane, "gpu.order.for_ticket", ticket.clone())
     }
 
-    /// The words the lead's kit kept for `job authorize`, for the newest try of an order.
     fn dispatch(&self, lane: &Lane, id: &str) -> Value {
         let title = format!("Helper ticket for {}/{id}", lane.name);
         let mut plans = self.notes(lane, "plan").into_iter();
@@ -1170,62 +627,58 @@ impl Lab {
         words
     }
 
-    /// The shipped `job authorize` with this seat's key: its exit code and its answer.
     fn authorize(&self, seat: &Seat, lane: &Lane, words: &Value) -> (i32, Value) {
-        let mut cli = Command::new(program());
-        cli.env_clear()
-            .env(door::DOOR_VAR, self.seats())
+        let mut cli = self.home.program();
+        cli.env(door::DOOR_VAR, &self.home.seats)
             .arg("--as")
             .arg(&seat.folder)
             .args(["job", "authorize", "--args-stdin", "--place"])
-            .arg(json!(lane.place).to_string());
-        let out = fed(&mut cli, words).wait_with_output().unwrap();
+            .arg(lane.place.to_string());
+        let out = proofs_host::program::fed(&mut cli, words.to_string().as_bytes());
         (
             out.status.code().unwrap(),
             serde_json::from_slice(&out.stdout).unwrap(),
         )
     }
 
-    fn redeem<const N: usize>(&self, names: [&str; N], tickets: [&Value; N]) -> [Value; N] {
-        let mut clock = self.clock();
-        let _running = if cfg!(target_os = "macos") {
-            let output = clock.output().unwrap();
-            assert_eq!(output.status.code(), Some(1));
-            assert_eq!(output.stderr, b"clock.unavailable\n");
-            // macOS has no house runner. Redeem the same handles at the carrier's door.
-            for (name, ticket) in names.into_iter().zip(tickets) {
+    fn redeem<const N: usize>(&self, _names: [&str; N], tickets: [&Value; N]) -> [Value; N] {
+        let team = &self.oak.team;
+        let profile = self.home.profile(team, "cat >/dev/null\necho Read.", &[]);
+        #[cfg(target_os = "macos")]
+        {
+            crate::home::house_clock_refused(&self.home, team, &profile);
+            for (name, ticket) in _names.into_iter().zip(tickets) {
                 assert!(self.ticket(&self.oak, ticket)["order"].is_null());
                 let request = self.dispatch(&self.oak, name)["target"]["request"].take();
-                let args = json!({"ticket": ticket, "request": request, "expected": null});
-                self.done(&self.carrier, &self.oak, "gpu.order.place_bound", args);
+                let args = json!({"ticket":ticket,"request":request,"expected":null});
+                self.home.by(&team.carrier, "gpu.order.place_bound", args);
             }
-            None
-        } else {
-            Some(Clock(clock.stdout(Stdio::null()).spawn().unwrap()))
-        };
-        tickets.map(|ticket| {
+        }
+        #[cfg(target_os = "linux")]
+        let clock = Clock::start(&self.home, &profile);
+        let orders = tickets.map(|ticket| {
             until("the carrier to place a job", || {
                 let mut told = self.ticket(&self.oak, ticket);
                 told["order"].is_string().then(|| told["order"].take())
             })
-        })
+        });
+        #[cfg(target_os = "linux")]
+        clock.stop();
+        orders
     }
 
-    /// Waits until the vault has the end of this order's job.
     fn over(&self, order: &Value) {
         until("the job to end", || {
             let asked = json!({"order": order});
-            let seen = self.done(&self.oak.lead, &self.oak, "gpu.result.read", asked);
+            let seen = self.done(&self.oak, "gpu.result.read", asked);
             let given_up = seen["order"]["state"]["state"] == "GivenUp";
             (given_up || seen["result"].is_object()).then_some(())
         });
     }
 
-    /// A worker's order over one file of its own. The brief is words for a person: whatever ran them would leave
-    /// the file `ran`.
     fn work(&self, lane: &Lane, id: &str, input: &str) -> Value {
         self.input(input, id.as_bytes(), SETTLED);
-        let ran = self.ran();
+        let ran = self.home.file("ran");
         let ran = ran.display();
         let brief = format!(
             "Say what {input} holds.\n$(touch {ran}) `touch {ran}`; touch {ran} # \"done\""
@@ -1244,13 +697,10 @@ impl Lab {
     }
 }
 
-/// What `count` orders come to, each on the model of this offer.
 fn basis(count: usize, helper: &str, offer: &str, cost: &str) -> Value {
     json!({"count": count, "helper": helper, "model": model_of(offer), "cost": cost})
 }
 
-/// The direct command and the boxed list file one and the same request for the same words, and only the lane's
-/// own lead files any.
 fn both_doors_file_one_request(lab: &Lab, first: &Value, second: &Value) {
     let oak = &lab.oak;
     let (code, reply) = lab.request(oak, first);
@@ -1264,17 +714,14 @@ fn both_doors_file_one_request(lab: &Lab, first: &Value, second: &Value) {
 
     let request = &lab.notes(oak, "request")[0];
     assert_eq!(request["note"], filed["request"]);
-    assert_eq!(request["writer"], json!(oak.lead.person));
+    assert_eq!(request["writer"], oak.team.lead.id);
     let words = lab.words(oak, request);
     assert_eq!(words["order"], *first);
     let pin = hex::encode(&file_hash(b"oak-1"));
     assert_eq!(words["inputs"], json!([["data/one.txt", pin]]));
 
     let but = |order: &Value, id: &str, field: &str, value: Value| {
-        let mut other = order.clone();
-        other["id"] = json!(id);
-        other[field] = value;
-        other
+        with(order, json!({"id":id, (field):value}))
     };
     let reply = lab.list(
         oak,
@@ -1310,15 +757,15 @@ fn both_doors_file_one_request(lab: &Lab, first: &Value, second: &Value) {
         (2, ("refused", "changed"))
     );
     let third = but(first, "oak-3", "brief", json!("Do this for me."));
-    for seat in [&lab.issuer, &lab.elm.lead] {
+    for seat in [&lab.issuer, &lab.elm.team.lead] {
         let (code, reply) = lab.run(seat, oak, "request", json!({"order": third}));
         assert_eq!((code, &reply["refs"]), (2, &json!([])), "{reply}");
     }
     assert_eq!(lab.notes(oak, "request"), requests);
 
     // A program that is only named is never searched for, on the path or by its old name.
-    let other = lab.machine.folder().join("other/oneiron");
-    script(&other, &format!("touch {}", lab.ran().display()));
+    let other = lab.home.file("other/oneiron");
+    script(&other, &format!("touch {}", lab.home.file("ran").display()));
     let path = format!("{}:/usr/bin:/bin", other.parent().unwrap().display());
     let env = [
         ("ONEIRON_PROGRAM", "oneiron".into()),
@@ -1326,12 +773,10 @@ fn both_doors_file_one_request(lab: &Lab, first: &Value, second: &Value) {
         ("ONEIRON_BIN", other),
     ];
     let frame = lab.frame(oak, "request", json!({"order": third}));
-    let (code, reply) = lab.launch(&oak.lead, "request", &frame, &env);
+    let (code, reply) = lab.launch(&oak.team.lead, "request", &frame, &env);
     assert_eq!((code, &reply["reason"]), (2, &json!("launch")));
 }
 
-/// Two lanes want the pool's one slot. It goes to the order that waited longest, by the order of the file within a
-/// lane, and the others are told what they wait for.
 fn two_contenders_for_one_slot(lab: &Lab) {
     let pass = lab.pass();
     assert_eq!(given(&pass), ["oak-1"]);
@@ -1343,7 +788,7 @@ fn two_contenders_for_one_slot(lab: &Lab) {
     let slots = lab.notes(&lab.oak, "release");
     assert_eq!(
         (slots.len(), &slots[0]["writer"]),
-        (1, &json!(lab.issuer.person))
+        (1, &json!(lab.issuer.id))
     );
     let slot = lab.words(&lab.oak, &slots[0]);
     assert_eq!(
@@ -1353,7 +798,6 @@ fn two_contenders_for_one_slot(lab: &Lab) {
     );
 }
 
-/// The lead alone gets the ticket of its slot, frozen, and the same one however often its list is written again.
 fn one_frozen_ticket(lab: &Lab, first: &Value, second: &Value) -> Value {
     let oak = &lab.oak;
     let step = lab.step(oak);
@@ -1367,25 +811,20 @@ fn one_frozen_ticket(lab: &Lab, first: &Value, second: &Value) -> Value {
     );
 
     let words = lab.dispatch(oak, "oak-1");
-    for seat in [&lab.issuer, &lab.carrier] {
+    for seat in [&lab.issuer, &lab.oak.team.carrier] {
         assert_eq!(lab.authorize(seat, oak, &words), (1, json!("Denied")));
     }
-    let (code, frozen) = lab.authorize(&oak.lead, oak, &words);
+    let (code, frozen) = lab.authorize(&oak.team.lead, oak, &words);
     assert_eq!((code, &frozen["ticket"]), (0, ticket), "{frozen}");
     assert_eq!(frozen["need"], first["need"]);
-    assert!(
-        frozen["prompt"]
-            .as_str()
-            .unwrap()
-            .starts_with(first["brief"].as_str().unwrap())
-    );
+    assert!(text(&frozen["prompt"]).starts_with(text(&first["brief"])));
     assert_eq!(
         frozen["inputs"],
         json!([["data/one.txt", file_hash(b"oak-1")]])
     );
     assert_eq!(frozen["model"], model_of(PLAN));
-    assert_eq!(frozen["recipient"], json!(oak.lead.person));
-    assert!(frozen["rule"].as_str().unwrap().starts_with("plan-v1:"));
+    assert_eq!(frozen["recipient"], oak.team.lead.id);
+    assert!(text(&frozen["rule"]).starts_with("plan-v1:"));
 
     let reply = lab.list(oak, &[second, first]);
     let listed = line(&reply, "oak-1");
@@ -1401,12 +840,10 @@ fn one_frozen_ticket(lab: &Lab, first: &Value, second: &Value) -> Value {
     frozen
 }
 
-/// With more slots than its own share a lane may borrow one. The issuer writes down that it did, and how long the
-/// order had waited.
 fn a_borrowed_start(lab: &Lab) {
     let stale = lab.frame(&lab.oak, "read", json!({}));
     lab.house(json!({"pool_slots": 4}));
-    let (code, reply) = lab.launch(&lab.oak.lead, "read", &stale, &[]);
+    let (code, reply) = lab.launch(&lab.oak.team.lead, "read", &stale, &[]);
     assert_eq!((code, &reply["reason"]), (75, &json!("policy_changed")));
 
     let pass = lab.pass();
@@ -1421,16 +858,14 @@ fn a_borrowed_start(lab: &Lab) {
     assert!(slot["waited_s"].as_u64() > Some(0), "{slot}");
 }
 
-/// A call the vault holds for the Owner's yes is one question however often the kit asks again, and the yes makes
-/// one ticket.
 fn a_held_ticket_is_one_question(lab: &Lab) {
     let elm = &lab.elm;
     let ask_first = |mode: &str| {
-        let row = json!({"id": name_id("held"), "about": {"Effect": "gpu.rows"}, "at": "Vault",
-            "mode": mode, "whom": {"Person": elm.lead.person},
-            "author": {"PolicyHolder": lab.vera}});
-        lab.owner
-            .act(&elm.place, "checkin.write_mode_row", json!({"Put": row}));
+        let row = json!({"id": seats::id("held"), "about": {"Effect": "gpu.rows"}, "at": "Vault",
+            "mode": mode, "whom": {"Person": elm.team.lead.id},
+            "author": {"PolicyHolder": lab.home.first_person()}});
+        lab.home
+            .owner_at(&elm.place, "checkin.write_mode_row", json!({"Put": row}));
     };
     ask_first("AlwaysAsk");
     // The form of the job is held first, then the ticket itself.
@@ -1438,10 +873,14 @@ fn a_held_ticket_is_one_question(lab: &Lab) {
         for _ in 0..steps {
             assert_eq!(line(&lab.step(elm), "elm-1")["status"], "unknown");
         }
-        let asks = lab.owner.act(&elm.place, "checkin.open_asks", Value::Null);
-        let asks = asks["output"].as_array().unwrap();
-        assert_eq!(asks.len(), 1, "{asks:?}");
-        lab.owner.answer(&elm.place, &asks[0]);
+        let asks = lab
+            .home
+            .owner_at(&elm.place, "checkin.open_asks", Value::Null);
+        let [ask] = asks.as_array().unwrap().as_slice() else {
+            panic!("expected one pending ask: {asks}")
+        };
+        let approval = json!({"ask":ask["ask"],"effect":ask["effect"],"reply":"ApproveOnce","proof":"ConfirmByHand"});
+        lab.home.owner_at(&elm.place, "checkin.answer", approval);
     }
     until("the yes to make the ticket", || {
         let step = lab.step(elm);
@@ -1454,19 +893,16 @@ fn a_held_ticket_is_one_question(lab: &Lab) {
     );
 }
 
-/// Switched off, the house gives no slot and gets every one back whose job is not placed yet, ticket or not. A run
-/// of the lead's step that was slower gets no ticket for a slot that went back, and an order that the list leaves
-/// out is not started either.
 fn no_slot_outlives_the_switch(lab: &Lab, first: &Value, second: &Value) {
     let (oak, elm) = (&lab.oak, &lab.elm);
-    let [slow, met, go] = ["slow", "met", "go"].map(|name| lab.machine.folder().join(name));
+    let [slow, met, go] = ["slow", "met", "go"].map(|name| lab.home.file(name));
     let program = program();
     let [at, on, through] = [&met, &go, &program].map(|path| path.display());
     let stop = format!("touch {at}; until [ -e {on} ]; do sleep 0.1; done");
     let lines = format!("case \"$*\" in *gpu.workload.pin*) {stop};; esac\nexec {through} \"$@\"");
     script(&slow, &lines);
     let frame = lab.frame(oak, "tick", json!({}));
-    let run = lab.start(&oak.lead, "tick", &frame, &[("ONEIRON_PROGRAM", slow)]);
+    let run = lab.start(&oak.team.lead, "tick", &frame, &[("ONEIRON_PROGRAM", slow)]);
     until("the slow run to come to its first write", || {
         met.exists().then_some(())
     });
@@ -1502,15 +938,30 @@ fn no_slot_outlives_the_switch(lab: &Lab, first: &Value, second: &Value) {
     assert_eq!(given(&lab.pass()), ["oak-2"]);
 }
 
-/// The vault's answer to `job authorize` is lost on its way. The kit does not know, says so, and asks what stands
-/// before it goes on: the ticket is there, and stays the only one.
 fn a_lost_answer_is_looked_up(lab: &Lab) {
     let elm = &lab.elm;
-    let broken = lab.machine.folder().join("broken");
-    broken_line(&lab.seats(), &broken, "gpu.order.authorize");
+    let door = lab.home.seats.clone();
+    let lost = AtomicBool::new(false);
+    let broken = StandInDoor::new(move |method, args| {
+        if lost.load(Ordering::SeqCst) {
+            return Value::Null;
+        }
+        let reply = door::ask(&door, method, args).unwrap();
+        if args["verb"] == "gpu.order.authorize" {
+            lost.store(true, Ordering::SeqCst);
+            Value::Null
+        } else {
+            reply
+        }
+    });
     let frame = lab.frame(elm, "tick", json!({}));
-    let env = [("ONEIRON_DOOR", broken)];
-    let (_, reply) = lab.launch(&elm.lead, "tick", &frame, &env);
+    let env = [("ONEIRON_DOOR", broken.door.clone())];
+    let (_, reply) = lab.launch(&elm.team.lead, "tick", &frame, &env);
+    let calls = broken.heard();
+    let attempts = calls
+        .iter()
+        .filter(|(_, args)| args["verb"] == "gpu.order.authorize");
+    assert_eq!(attempts.count(), 1);
     assert_eq!(reply["state"], "unknown");
     assert_eq!(line(&reply, "elm-1")["status"], "unknown");
 
@@ -1526,22 +977,14 @@ fn a_lost_answer_is_looked_up(lab: &Lab) {
     );
 }
 
-/// The house clock alone redeems a ticket, with the carrier's key. The job is shut in, nothing of the request's
-/// words is in what starts it, and its result is there to poll.
 fn the_house_clock_redeems(lab: &Lab, withdrawn: &Value) {
     let oak = &lab.oak;
     let step = lab.step(oak);
     let [ticket, other] = ["oak-1", "oak-2"].map(|id| &line(&step, id)["ticket"]);
     assert_ne!(*ticket, withdrawn["ticket"]);
-    let (_, frozen) = lab.authorize(&oak.lead, oak, &lab.dispatch(oak, "oak-1"));
-    lab.bench.leave(Work {
-        input: "data/one.txt",
-        ticket: id(ticket),
-        product: Product::Result,
-        model: model_of(PLAN),
-        verdict: "PASS",
-    });
+    let (_, frozen) = lab.authorize(&oak.team.lead, oak, &lab.dispatch(oak, "oak-1"));
     let [order, running] = lab.redeem(["oak-1", "oak-2"], [ticket, other]);
+    lab.hand_in("data/one.txt", ticket, Product::Result, PLAN, "PASS");
     lab.over(&order);
     let step = lab.step(oak);
     assert_eq!(stands(line(&step, "oak-2")), ("running", "running"));
@@ -1553,24 +996,22 @@ fn the_house_clock_redeems(lab: &Lab, withdrawn: &Value) {
         [&seen["ticket"], &seen["order"], &seen["verdict"]],
         [ticket, &order, &json!("PASS")]
     );
-    let result = lab.done(&oak.lead, oak, "gpu.result.read", json!({"order": order}));
+    let result = lab.done(oak, "gpu.result.read", json!({"order": order}));
     assert_eq!(result["result"]["handle"], seen["result"]);
-    let bound = lab.done(&oak.lead, oak, "gpu.order.bound", json!({"order": order}));
+    let bound = lab.done(oak, "gpu.order.bound", json!({"order": order}));
     assert_eq!(bound["ticket"], frozen);
     assert_eq!(lab.ticket(oak, &withdrawn["ticket"])["order"], Value::Null);
 
     until("both launches", || {
-        (lab.bench.launches() == 2).then_some(())
+        (lab.unit.launches().len() == 2).then_some(())
     });
-    for plan in lab.bench.plans.lock().unwrap().iter() {
+    for plan in lab.unit.launches() {
         assert!(!plan.network && plan.file_wall);
         assert!(!plan.request.args.iter().any(|arg| arg.contains("touch")));
     }
-    assert!(!lab.ran().exists());
+    assert!(!lab.home.file("ran").exists());
 }
 
-/// A pack that holds something shaped like a secret is refused before any of it is kept, so it starts nothing. What
-/// is no settled one-file pack on an approved lane and credit is not filed either.
 fn a_secret_shaped_pack_starts_nothing(lab: &Lab, worker: &Value) {
     let oak = &lab.oak;
     let secret = format!("AKIA{}", "Q".repeat(16));
@@ -1581,7 +1022,7 @@ fn a_secret_shaped_pack_starts_nothing(lab: &Lab, worker: &Value) {
     );
     lab.input("packs/dry.md", PACK.as_bytes(), SETTLED);
     let requests = lab.notes(oak, "request");
-    let launches = lab.bench.launches();
+    let launches = lab.unit.launches().len();
     let (code, reply) = lab.request(oak, &lab.review("leak", "packs/leak.md"));
     assert_eq!(
         (code, stands(line(&reply, "leak"))),
@@ -1610,11 +1051,9 @@ fn a_secret_shaped_pack_starts_nothing(lab: &Lab, worker: &Value) {
     lab.step(oak);
     assert_eq!(lab.notes(oak, "request"), requests);
     assert!(lab.notes(oak, "pack").is_empty());
-    assert_eq!(lab.bench.launches(), launches);
+    assert_eq!(lab.unit.launches().len(), launches);
 }
 
-/// A review goes to the approved credit that ends first and to nothing else. With every approved credit spent it
-/// waits, its slot free again and its pack as it was. The day counts the reviews in flight and those that finished.
 fn reviews_wait_for_an_approved_credit(lab: &Lab, worker: &Value) {
     let oak = &lab.oak;
     let packs = [
@@ -1649,7 +1088,7 @@ fn reviews_wait_for_an_approved_credit(lab: &Lab, worker: &Value) {
     // Only the worker that runs still holds a slot, and no review had a ticket.
     assert_eq!((lab.held(oak), lab.notes(oak, "job").len()), (1, 2));
     assert_eq!(lab.notes(oak, "pack"), packs);
-    let pack = lab.machine.folder().join("inputs/packs/b.md");
+    let pack = lab.home.file("inputs/packs/b.md");
     assert_eq!(fs::read_to_string(pack).unwrap(), PACK);
 
     // The Owner approves another credit. Until now it was able to pay, and was not used.
@@ -1661,25 +1100,14 @@ fn reviews_wait_for_an_approved_credit(lab: &Lab, worker: &Value) {
     let tickets = ["older", "newer"].map(|id| &line(&step, id)["ticket"]);
     // The second one leaves no verdict, so it is no finished review and does not count.
     let works = [("packs/b.md", "APPROVE"), ("packs/a.md", "")];
-    for ((input, verdict), ticket) in works.into_iter().zip(tickets) {
-        lab.bench.leave(Work {
-            input,
-            ticket: id(ticket),
-            product: Product::Review,
-            model: model_of(FRESH),
-            verdict,
-        });
-    }
     let orders = lab.redeem(["older", "newer"], tickets);
+    for ((input, verdict), ticket) in works.into_iter().zip(tickets) {
+        lab.hand_in(input, ticket, Product::Review, FRESH, verdict);
+    }
     for order in &orders {
         lab.over(order);
     }
-    let bound = lab.done(
-        &oak.lead,
-        oak,
-        "gpu.order.bound",
-        json!({"order": orders[0]}),
-    );
+    let bound = lab.done(oak, "gpu.order.bound", json!({"order": orders[0]}));
     assert_eq!(bound["ticket"]["model"], model_of(FRESH));
     let step = lab.step(oak);
     assert_eq!(stands(line(&step, "older")), ("finished", "finished"));
@@ -1688,13 +1116,11 @@ fn reviews_wait_for_an_approved_credit(lab: &Lab, worker: &Value) {
     assert_eq!(line(&lab.step(oak), "third")["status"], "authorised");
 }
 
-/// The host stops and starts again and every kit is a new process. Each order stands as it did, and no step
-/// authorises, places or starts anything again.
 fn nothing_new_after_a_restart(lab: &Lab) {
     let lanes = [&lab.oak, &lab.elm];
     let look = || {
         lanes.map(|lane| {
-            let (_, seen) = lab.run(&lane.lead, lane, "read", json!({}));
+            let (_, seen) = lab.run(&lane.team.lead, lane, "read", json!({}));
             let lines = seen["refs"].as_array().unwrap().iter();
             let tickets = lines.filter(|line| line["ticket"].is_string());
             let tickets: Vec<_> = tickets
@@ -1704,7 +1130,7 @@ fn nothing_new_after_a_restart(lab: &Lab) {
             (seen, tickets, forms.map(|form| lab.notes(lane, form)))
         })
     };
-    let (before, launches) = (look(), lab.bench.launches());
+    let (before, launches) = (look(), lab.unit.launches().len());
     assert_eq!(before.each_ref().map(|lane| lane.1.len()), [5, 1]);
     lab.restart();
     lab.pass();
@@ -1712,10 +1138,9 @@ fn nothing_new_after_a_restart(lab: &Lab) {
         lab.step(lane);
     }
     assert_eq!(look(), before);
-    assert_eq!(lab.bench.launches(), launches);
+    assert_eq!(lab.unit.launches().len(), launches);
 }
 
-/// Neither a seat's key nor the way to it is in a reply, in a Note or in the profile.
 fn no_key_is_told(lab: &Lab) {
     let mut told = lab.told.borrow().clone();
     told += &fs::read_to_string(lab.profile()).unwrap();
@@ -1729,7 +1154,12 @@ fn no_key_is_told(lab: &Lab) {
             }
         }
     }
-    for seat in [&lab.oak.lead, &lab.elm.lead, &lab.issuer, &lab.carrier] {
+    for seat in [
+        &lab.oak.team.lead,
+        &lab.elm.team.lead,
+        &lab.issuer,
+        &lab.oak.team.carrier,
+    ] {
         assert!(!told.contains(seat.folder.to_str().unwrap()));
         let files = fs::read_dir(&seat.folder).unwrap();
         let mut keys: Vec<_> = files

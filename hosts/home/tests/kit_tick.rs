@@ -80,7 +80,6 @@ impl Desk {
         desk
     }
 
-    /// What the Owner sets for this world.
     fn set(&self, key: &str, fields: Value) {
         let world = self.kit.place["world"].as_str().unwrap();
         self.kit.set(key, json!({"Map":{(world):{"Map":fields}}}));
@@ -114,7 +113,6 @@ impl Desk {
         json!({"class":class, "source":source["note"], "revision":source["pin"], "input":input})
     }
 
-    /// One step at a phase over these jobs.
     fn start(&self, change: Value, work: &[&Value]) -> Child {
         static NEXT_PROFILE: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT_PROFILE.fetch_add(1, Ordering::Relaxed);

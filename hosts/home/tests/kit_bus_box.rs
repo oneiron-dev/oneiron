@@ -49,7 +49,6 @@ impl Desk {
         }
     }
 
-    /// A fresh turn note of the lead's and the `after` frame that names it.
     fn frame(&self, clean: bool) -> Value {
         let (kit, answers) = (
             &self.kit,
@@ -64,7 +63,6 @@ impl Desk {
         kit.frame(&self.lead, &self.room, "after", &source, settings, input)
     }
 
-    /// A delivery to the lead by this writer: its pin.
     fn deliver(&self, by: &Seat, order: u32, kind: &str, re: &Value, words: &str) -> Value {
         let body = json!({"id":format!("event-{order}"), "kind":kind, "to":self.lead.id, "actor":by.id,
             "order":order, "thread":"job-4", "re":re, "text":words, "part":1, "parts":1});
@@ -72,7 +70,6 @@ impl Desk {
         json!({"note":made["note"], "pin":made["pin"]})
     }
 
-    /// The bus-in requests as the broker reads them: whom each goes to.
     fn inputs(&self) -> Vec<Value> {
         let by = |verb, args| self.kit.by_at(&self.broker, &self.input, verb, args);
         let list = by("notes.list", json!({"tag":"bus-in"}));

@@ -1,12 +1,39 @@
 //! A lead's step opened through the real start hook: all of its state the first time, then only what changed, always
 //! what is still true at the moment it is read, within the bytes the Owner allows.
 #[path = "../src/native/lead_start.rs"]
-mod lead_start;
+pub(super) mod lead_start;
 
 use lead_start::{Input, Opening, open};
 use proofs_host::program::{Home, Seat, program, text};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+pub(super) fn lead_input<'a>(
+    home: &'a Home,
+    lead: &'a Seat,
+    room: &'a Value,
+    place: &'a str,
+    program: &'a Path,
+) -> Input<'a> {
+    Input {
+        program,
+        door: &home.seats,
+        key: &lead.folder,
+        person: text(&lead.id),
+        place,
+        room: text(room),
+        session: "sail",
+        wake: "lighthouse",
+        model: "paper",
+        system: "Use the evidence.",
+        steps: "",
+        prior: None,
+        compact: false,
+        window: usize::MAX,
+        reserve: 7,
+        measure: |system, data| system.len() + data.len(),
+    }
+}
 
 struct Desk {
     home: Home,
@@ -43,27 +70,15 @@ impl Desk {
     }
 
     fn input(&self) -> Input<'_> {
-        Input {
-            program: &self.program,
-            door: &self.home.seats,
-            key: &self.lead.folder,
-            person: text(&self.lead.id),
-            place: &self.place,
-            room: text(&self.room),
-            session: "sail",
-            wake: "lighthouse",
-            model: "paper",
-            system: "Use the evidence.",
-            steps: "",
-            prior: None,
-            compact: false,
-            window: usize::MAX,
-            reserve: 7,
-            measure: |system, data| system.len() + data.len(),
-        }
+        lead_input(
+            &self.home,
+            &self.lead,
+            &self.room,
+            &self.place,
+            &self.program,
+        )
     }
 
-    /// One step from its opening to the end of its turn: the opening, how it was framed, and the data it gave.
     fn step(&self, input: &Input<'_>) -> (Opening, Value, String) {
         let opened = open(input).unwrap();
         let receipt = self
@@ -114,7 +129,6 @@ fn lead_start() {
     let named = data.lines().find(|line| line.starts_with(&head)).unwrap();
     assert!(named.contains("memory.read_document_at ") && !data.contains("Find the blueprints."));
 
-    // The next step of the session is told what changed, and only named what it was told before.
     desk.edit(&plan, "Replace the moorings.");
     let warm = Input {
         prior: Some(&first),
@@ -137,41 +151,28 @@ fn lead_start() {
 
     // Another's key, a window that does not hold it, another model, and a source that changed meanwhile.
     let peer = home.seat("peer");
-    assert!(
-        open(&Input {
-            person: text(&peer.id),
-            key: &peer.folder,
-            ..desk.input()
-        })
-        .is_err()
-    );
+    let foreign = Input {
+        person: text(&peer.id),
+        key: &peer.folder,
+        ..desk.input()
+    };
+    assert!(open(&foreign).is_err());
     let opened = open(&input).unwrap();
     let (system, data) = opened.input(&input).unwrap();
     let exact = system.len() + data.len() + input.reserve;
-    assert!(
-        opened
-            .input(&Input {
-                window: exact,
-                ..desk.input()
-            })
-            .is_ok()
-    );
-    assert!(
-        opened
-            .input(&Input {
-                window: exact - 1,
-                ..desk.input()
-            })
-            .is_err()
-    );
-    assert!(
-        opened
-            .input(&Input {
-                model: "other",
-                ..desk.input()
-            })
-            .is_err()
-    );
+    let fit = |window| {
+        opened.input(&Input {
+            window,
+            ..desk.input()
+        })
+    };
+    assert!(fit(exact).is_ok());
+    assert!(fit(exact - 1).is_err());
+    let changed = Input {
+        model: "other",
+        ..desk.input()
+    };
+    assert!(opened.input(&changed).is_err());
     desk.edit(&charter, "Save the charts at once.");
     assert!(opened.input(&input).is_err());
 }
@@ -186,13 +187,8 @@ fn a_part_that_does_not_fit_is_named() {
     set(400);
     let (_, _, data) = desk.step(&desk.input());
     assert!(!data.contains('水'), "{data}");
-    let call = data
-        .split_once("memory.read_document_at ")
-        .unwrap()
-        .1
-        .lines()
-        .next()
-        .unwrap();
+    let (_, rest) = data.split_once("memory.read_document_at ").unwrap();
+    let call = rest.lines().next().unwrap();
     let read = desk.home.by(
         &desk.lead,
         "memory.read_document_at",

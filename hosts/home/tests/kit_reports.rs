@@ -12,7 +12,6 @@ struct Desk {
     designer: Seat,
     carrier: Seat,
     lane: Value,
-    /// One scope for each route, by the route's name.
     routes: Value,
     profile: Value,
 }
@@ -47,7 +46,6 @@ impl Desk {
         }
     }
 
-    /// A request as its writer hands it in: a note in their own scope, and its frame.
     fn request(&self, by: &Seat, lead: &Seat, scope: &Value, input: &Value) -> Value {
         let note = self.kit.filed(by, &scope["place"], "request", input);
         let settings = json!({"desk":{"report_lines_per_day":40}});

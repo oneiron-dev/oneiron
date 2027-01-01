@@ -46,7 +46,6 @@ impl Desk {
     }
 }
 
-/// The frame with these inputs put over its own.
 fn told(frame: &Value, input: Value) -> Value {
     with(frame, json!({"input":with(&frame["input"], input)}))
 }

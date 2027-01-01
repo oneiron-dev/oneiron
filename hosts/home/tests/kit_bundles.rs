@@ -48,7 +48,6 @@ print(json.dumps({'answer': 'done', 'receipt': receipt, 'output': out}))
 "#;
 const RESULT: &str = "The parser reads an empty slice.\n";
 
-/// A job's ticket, what is asked to stage it, and its report's item.
 struct Job {
     ticket: Value,
     asked: Value,
@@ -71,7 +70,6 @@ fn id(name: &str, number: u8) -> Value {
     ))
 }
 
-/// The same value, which must be a form of the pack's as the door writes it.
 fn formed<T: serde::Serialize + serde::de::DeserializeOwned>(value: Value) -> Value {
     assert_eq!(json!(read::<T>(&value)), value);
     value
@@ -137,7 +135,6 @@ impl Desk {
         fs::write(&held, records.to_string()).unwrap();
     }
 
-    /// A job a helper of this role was authorised to do over these inputs, not started yet.
     fn job(&self, role: &str, deliverable: &str, inputs: &[(&str, &str)]) -> Job {
         let number = self.jobs.replace(self.jobs.get() + 1);
         let (mut pins, mut files) = (vec![], json!({}));

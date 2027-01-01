@@ -32,7 +32,6 @@ impl Person {
         self.folder.path().join(path)
     }
 
-    /// `host init` with these words, and `first` before the system's folders in the path.
     fn init(&self, first: &Path, words: &[&str], to: &Path) -> Output {
         let path = std::env::join_paths([first, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let mut init = Command::new(program());

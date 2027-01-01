@@ -65,7 +65,6 @@ struct Asked {
     live: Stands,
 }
 
-/// The answer after one change of what was asked or of what stands: the pinned model, or why not.
 fn pin(change: impl Fn(&mut Asked)) -> Result<String, NoPermission> {
     let model = "own/second@r1".to_string();
     let mut asked = Asked {

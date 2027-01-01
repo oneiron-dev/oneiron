@@ -55,7 +55,6 @@ impl Bus {
             .request(seat, self.scope(seat, key), note, &settings, input)
     }
 
-    /// A request as its sender hands it in: a note in their own inbox, and its frame.
     fn request(&self, seat: &Seat, input: &Value) -> Value {
         let place = &self.scope(seat, "inbox")["place"];
         self.frame(
@@ -76,7 +75,6 @@ impl Bus {
         self.told(&self.request(seat, input), &[])
     }
 
-    /// What the helper's `new` answers: their unread deliveries, asked about one of them.
     fn unread(&self, note: &Value) -> Vec<Value> {
         let place = &self.scope(&self.helper, "delivery")["place"];
         let view = self
@@ -104,7 +102,6 @@ impl Bus {
         )
     }
 
-    /// One delivered part as it stands in the reader's scope.
     fn delivered(&self, seat: &Seat, note: &Value) -> Value {
         let place = &self.scope(seat, "delivery")["place"];
         let view = self

@@ -54,7 +54,6 @@ impl User {
         }
     }
 
-    /// The same, who has a fish config folder with nothing in it.
     fn of_fish() -> Self {
         let user = Self::new();
         fs::create_dir_all(user.at(".config/fish")).unwrap();
@@ -87,7 +86,6 @@ impl User {
         cmd
     }
 
-    /// The setup is refused with `code` and a reason, and nothing anywhere is changed.
     fn refuses(&self, args: &[&str], code: i32) {
         let before = tree(self.root.path());
         let out = self.init(args).output().unwrap();
@@ -119,7 +117,6 @@ fn done(cmd: &mut Command) -> Said {
     said
 }
 
-/// The seed of the one kit in `text`.
 fn seed(text: &str) -> &str {
     let mut kits = text.split(RECOVERY_KIT_HEAD).skip(1);
     let kit = kits.next().expect("no kit");
@@ -182,7 +179,6 @@ fn same_bytes(one: &Path, other: &Path) -> bool {
     }
 }
 
-/// The whole job of the vault in `vault`, started by `program`.
 fn job(program: &Path, vault: &Path) -> String {
     let (program, folder) = (program.display(), vault.display());
     let name = vault.file_name().unwrap().display();
@@ -226,7 +222,6 @@ fn job(program: &Path, vault: &Path) -> String {
     )
 }
 
-/// The command that launchd would run for the job in `file`.
 fn started(user: &User, file: &Path) -> Command {
     let read = "import json, plistlib, sys
 print(json.dumps(plistlib.load(open(sys.argv[1], 'rb'))['ProgramArguments']))";
@@ -237,7 +232,6 @@ print(json.dumps(plistlib.load(open(sys.argv[1], 'rb'))['ProgramArguments']))";
     cmd
 }
 
-/// A host that is reaped even when an assertion fails.
 struct Serving(Child);
 
 impl Drop for Serving {

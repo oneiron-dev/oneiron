@@ -4,13 +4,8 @@
 //! nothing is done twice. A lead that does one act a step is `lead_reply`'s.
 #![cfg(target_os = "linux")]
 
-#[path = "../src/inference.rs"]
-mod inference;
-#[allow(dead_code)]
-#[path = "../src/native/mod.rs"]
-mod native;
+use crate::{lead_reply, native, native_builder_program::ports};
 
-use core_gate::Ports;
 use core_pack_api::runner::IMPORT_NOT_NAMED;
 use host_home::linked;
 use pack_code_mode::kinds::RUN;
@@ -21,25 +16,17 @@ use proofs_host::seats::native_lead::{
 use proofs_host::shows;
 use serde_json::{Value, json};
 
-/// A noon that is over, its day, and the day after it.
 const NOON: u64 = 1_749_124_800_000;
 const DAY: &str = "2025-06-05";
 const NEXT_DAY: &str = "2025-06-06";
 
-/// A lead that may do all of it, and the order that the operator approved as `tide-table`.
 fn with_an_order() -> (NativeLead, Value) {
     let lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS]);
     let order = lead.approves("the tide table");
     (lead, order)
 }
 
-/// The test `name` with a lead that may rule, in a house whose clock stands at [`NOON`] until the test moves it. The
-/// test's process serves it as `oneiron` does, and is its own: the log that the host writes stays off the test's line.
 fn at_noon(name: &str, test: impl FnOnce(NativeLead)) {
-    fn ports(ports: &mut Ports) {
-        inference::configure_ports(ports);
-        native::ports::configure_ports(ports);
-    }
     in_a_home_of_its_own(module_path!(), name, |_| {
         let oneiron = Serving {
             linked: linked::linked,
@@ -51,13 +38,11 @@ fn at_noon(name: &str, test: impl FnOnce(NativeLead)) {
     });
 }
 
-/// The words of the steps of the lead's turns, in the order they were made.
 fn steps(lead: &NativeLead) -> String {
     let words: Vec<String> = lead.steps().into_iter().map(|(word, _)| word).collect();
     words.join(" ")
 }
 
-/// Calls of a program by their verbs: these were done, and these others ended so.
 fn calls(done: &str, others: &[(&str, &str)]) -> Vec<(String, String)> {
     let done = done.split_whitespace().map(|verb| (verb, "Applied"));
     let all = done.chain(others.iter().copied());
@@ -67,14 +52,12 @@ fn calls(done: &str, others: &[(&str, &str)]) -> Vec<(String, String)> {
     all
 }
 
-/// The lead's notes of this kind, as a list shows them.
 fn notes(lead: &NativeLead, kind: &str) -> Vec<Value> {
     let mut notes: Vec<Value> = read(&lead.home.owner("notes.list", json!({"kind": kind})));
     notes.retain(|note| note["writer"] == lead.team.lead.id);
     notes
 }
 
-/// Those of them that are the request of this order.
 fn requests(lead: &NativeLead, order: &Value) -> Vec<Value> {
     let title = format!("request job: ticket:{}", text(&order["ticket"]));
     let mut notes = notes(lead, "observation");
@@ -82,7 +65,6 @@ fn requests(lead: &NativeLead, order: &Value) -> Vec<Value> {
     notes
 }
 
-/// The lead's rulings in the order of their days: the title of each, and its text.
 fn rulings(lead: &NativeLead) -> Vec<(String, String)> {
     let shown = |ruling: &Value| {
         let note = json!({"note": ruling["note"]});
@@ -94,14 +76,12 @@ fn rulings(lead: &NativeLead) -> Vec<(String, String)> {
     rulings
 }
 
-/// The ruling on the tide table, and what it is kept as on this day.
 const RULING: &str = "await rule('The tide table', 'The June paper stands.');";
 fn ruled(day: &str) -> (String, String) {
     let text = format!("Decided {day}: The June paper stands.");
     (format!("{day} The tide table"), text)
 }
 
-/// What the lead's programs left in the vault: how many receipts of theirs, and how many runs that it keeps.
 fn runs(lead: &NativeLead) -> (usize, usize) {
     let receipts = lead.home.receipts().into_iter();
     let ran = receipts.filter(|call| call["verb"] == "codemode.execute");
@@ -110,30 +90,10 @@ fn runs(lead: &NativeLead) -> (usize, usize) {
     (ran.count(), kept.count())
 }
 
-/// A question that a note, a pin, a task and a turn answer. A lead that does one act a step asks its model six times for
-/// the reads and the reply. A program does as much, and looks for the note itself, in one ask: each of its calls has a
-/// receipt. It is offered all that a lead can do but an order, for none is approved.
 #[test]
 fn a_question_takes_one_ask_where_it_took_six() {
     let asks = |lead: &NativeLead| steps(lead).matches("model").count();
-    let mut lead = NativeLead::open(&[LEAD_READS]);
-    let tide = lead.is_asked_of_the_tide();
-    let document = json!({"entity": tide["note"], "fork": null});
-    lead.starts(json!({}));
-    for act in [
-        json!({"op": "read_pins"}),
-        json!({"op": "read_task", "task": tide["task"]}),
-        json!({"op": "read_turn", "turn": tide["asked"]}),
-        json!({"op": "read_pinned", "document": document, "at": tide["first"]}),
-        json!({"op": "read_note", "note": tide["note"]}),
-        json!({"op": "reply", "text": "At nine."}),
-    ] {
-        lead.asked();
-        lead.says(act);
-    }
-    shows!(lead.ends(1), {"outcome": "complete"});
-    assert_eq!(asks(&lead), 6);
-
+    assert_eq!(lead_reply::check_tide(&[LEAD_READS]), 6);
     let all = [LEAD_READS, LEAD_WORKS, LEAD_PROGRAMS, "notes.find"];
     let mut lead = NativeLead::of(Line::Program, &all);
     let tide = lead.is_asked_of_the_tide();
@@ -165,8 +125,6 @@ await reply("At nine.");"#
     assert_eq!(lead.open_marks(), 0);
 }
 
-/// One program reads a file as it was committed, the room's pins and a task, keeps a ruling with its day, gives an
-/// approved order, says a word and ends the turn. The order answers at once: nobody has placed it.
 #[test]
 fn one_program_reads_rules_orders_and_speaks() {
     let (mut lead, order) = with_an_order();
@@ -212,7 +170,6 @@ await reply("It is made by the June paper.");"#,
     assert_eq!(rulings(&lead), [ruled(&lead.day(2))]);
 }
 
-/// The day of a ruling is that of the act that made it, as the vault has it: here a day that the test sets.
 #[test]
 fn a_ruling_by_program_carries_the_day_of_its_act() {
     let name = "a_ruling_by_program_carries_the_day_of_its_act";
@@ -227,7 +184,6 @@ fn a_ruling_by_program_carries_the_day_of_its_act() {
     });
 }
 
-/// One ruling made by two programs of one day is one note, the one that stands; made again on the next day, another.
 #[test]
 fn the_same_ruling_on_two_days_is_two_notes_and_twice_on_one_day_is_one() {
     let name = "the_same_ruling_on_two_days_is_two_notes_and_twice_on_one_day_is_one";
@@ -250,8 +206,6 @@ fn the_same_ruling_on_two_days_is_two_notes_and_twice_on_one_day_is_one() {
     });
 }
 
-/// What no Grant gives and what nobody approved is refused with a word that the program may catch, and it goes on. One
-/// it lets go ends it there: nothing behind that is done, and the next ask is told which call it was and what stands.
 #[test]
 fn a_refused_act_is_the_programs_to_catch() {
     let (mut lead, order) = with_an_order();
@@ -290,8 +244,6 @@ await say("They hold.");"#,
     lead.has_said(&[refused, "Another is to rule."], "Complete");
 }
 
-/// Whatever a program calls, it can order what the operator approved and nothing else: the verb that takes a name finds
-/// no other order, and the one that takes an order of its caller's own is handed to no program, though a Grant gives it.
 #[test]
 fn a_program_can_order_nothing_else() {
     let (mut lead, order) = with_an_order();
@@ -324,7 +276,6 @@ await call("gpu.order.authorize", {own});"#
     assert!(requests(&lead, &order).is_empty());
 }
 
-/// An act that waits for the Owner's yes answers the program at once with `Held`, and what goes on is the program.
 #[test]
 fn a_held_act_is_the_programs_to_catch() {
     let (mut lead, order) = with_an_order();
@@ -342,8 +293,6 @@ await reply(`${held instanceof Held}, ${held instanceof Denied}: it waits`);"#,
     assert_eq!(lead.called(2), calls(done, &[("gpu.order.submit", "Held")]));
 }
 
-/// One it lets go ends the program and parks the turn as it stands. When the Owner said yes, the next wake may even
-/// send the very same program: the ruling, the request and the order that stand are the ones it finds.
 #[test]
 fn a_turn_that_waits_is_parked_and_nothing_is_made_twice() {
     let (mut lead, order) = with_an_order();
@@ -385,7 +334,6 @@ await reply("It is ordered.");"#;
     assert_eq!(submitted.count(), 1);
 }
 
-/// One reply ends the turn. A second is refused to the program, and nobody posts it.
 #[test]
 fn a_second_reply_is_refused() {
     let mut lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
@@ -402,7 +350,6 @@ fn a_second_reply_is_refused() {
     assert_eq!(lead.open_marks(), 0);
 }
 
-/// A turn that another hand ended while the model thought is not the lead's to end: its program is not run.
 #[test]
 fn a_turn_that_another_ended_is_not_ended_again() {
     let mut lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
@@ -419,8 +366,6 @@ fn a_turn_that_another_ended_is_not_ended_again() {
     assert_eq!((runs(&lead), steps(&lead)), (before, "model".into()));
 }
 
-/// A reply that is not a program and nothing else starts nothing: the vault never hears of it, the room stays as it is,
-/// and the next ask is told why. What a program has not is said above every ask.
 #[test]
 fn a_reply_that_is_no_program_starts_nothing() {
     let mut lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
@@ -458,9 +403,6 @@ fn a_reply_that_is_no_program_starts_nothing() {
     lead.has_said(&["At nine."], "Complete");
 }
 
-/// Where the definition says so, one fenced block is the program and any word around it makes the reply none. What a
-/// program hands back starts nothing: a lead's acts are its calls. One that the definition does not name is refused
-/// though a Grant gives it.
 #[test]
 fn one_fenced_block_runs_and_what_it_hands_back_starts_nothing() {
     let grants = [LEAD_READS, LEAD_PROGRAMS, "notes.find"];
@@ -500,7 +442,6 @@ finish([{ op: "say", text: word }, { op: "reply", text: "At ten." }]);"#,
     lead.has_said(&["At nine."], "Complete");
 }
 
-/// The wake of a lead that may run no program waits, and the clock says why: it is answered once a Grant lets it.
 #[test]
 fn a_lead_that_may_run_no_program_is_not_woken() {
     let mut lead = NativeLead::of(Line::Program, &[LEAD_READS]);
