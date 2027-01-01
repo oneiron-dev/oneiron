@@ -52,8 +52,8 @@ mod tests;
 
 pub use doc_head::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key, document_head_owner};
 pub use graph::{
-    EdgeEntry, RESTART, ScanEdges, WALK_DEGREE_CAP, WALK_PRUNE_EPS, WALK_STEPS_MAX, WalkOptions,
-    edge_key,
+    EdgeEntry, RESTART, ScanEdges, WALK_DEGREE_CAP, WALK_PRUNE_EPS, WALK_STEPS_MAX, WalkDirection,
+    WalkEdgeFilter, WalkOptions, edge_key,
 };
 pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, facet_of_row_kind, facet_of_tag, facet_of_writer, facets_of, file_held_by_writer, keep_no_order, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_kept, order_owed, order_prefix, newest_entries};
 pub use physics_embed::{
@@ -456,6 +456,23 @@ pub fn graph_walk_with(
     weighed(view, || graph::walk(view, scan, None, seeds, steps, options))
 }
 
+/// [`graph_walk_with`] restricted and reweighted by `filter`.
+pub fn graph_walk_filtered(
+    view: &dyn View,
+    scope: &ScopeValue,
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+    filter: WalkEdgeFilter<'_>,
+) -> Vec<(Id, f32)> {
+    let scan = &|node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)| {
+        graph::scan_edges(view, Narrowing::Scope(scope), node, each);
+    };
+    weighed(view, || {
+        graph::walk_filtered(view, scan, None, seeds, steps, options, filter)
+    })
+}
+
 /// `walk` with every row it reads weighed (`View::weighs`): a walk hands ids and weights, no row's content, so no row
 /// it stood on or crossed is a use of it (objective 52).
 fn weighed<T>(view: &dyn View, walk: impl FnOnce() -> T) -> T {
@@ -487,13 +504,36 @@ pub fn graph_walk_shown_with(
     steps: u32,
     options: WalkOptions,
 ) -> Vec<(Id, f32)> {
+    graph_walk_shown_filtered(
+        view,
+        scope,
+        inside,
+        seeds,
+        steps,
+        options,
+        WalkEdgeFilter::default(),
+    )
+}
+
+/// [`graph_walk_shown_with`] restricted and reweighted by `filter`.
+pub fn graph_walk_shown_filtered(
+    view: &dyn View,
+    scope: &ScopeValue,
+    inside: &[Place],
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+    filter: WalkEdgeFilter<'_>,
+) -> Vec<(Id, f32)> {
     let row = |key: &RowKey| crate::read_row(view, scope, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
     let reader = Narrowing::Scope(scope);
     let scan = &|node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)| {
         graph::scan_edges(view, reader.inside(inside), node, each);
     };
-    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps, options))
+    weighed(view, || {
+        graph::walk_filtered(view, scan, Some(&given), seeds, steps, options, filter)
+    })
 }
 
 /// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`]. As a hit of that
@@ -516,7 +556,19 @@ pub fn graph_walk_narrowed_with(
     steps: u32,
     options: WalkOptions,
 ) -> Vec<(Id, f32)> {
-    graph_walk_narrowed_by_with(view, inside, seeds, steps, options, &|node, each| {
+    graph_walk_narrowed_filtered(view, inside, seeds, steps, options, WalkEdgeFilter::default())
+}
+
+/// [`graph_walk_narrowed_with`] restricted and reweighted by `filter`.
+pub fn graph_walk_narrowed_filtered(
+    view: &dyn View,
+    inside: &[Place],
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+    filter: WalkEdgeFilter<'_>,
+) -> Vec<(Id, f32)> {
+    graph_walk_narrowed_by_filtered(view, inside, seeds, steps, options, filter, &|node, each| {
         graph::scan_edges(view, Narrowing::View.inside(inside), node, each);
     })
 }
@@ -549,9 +601,32 @@ pub fn graph_walk_narrowed_by_with(
     options: WalkOptions,
     scan: &ScanEdges<'_>,
 ) -> Vec<(Id, f32)> {
+    graph_walk_narrowed_by_filtered(
+        view,
+        inside,
+        seeds,
+        steps,
+        options,
+        WalkEdgeFilter::default(),
+        scan,
+    )
+}
+
+/// [`graph_walk_narrowed_by_with`] restricted and reweighted by `filter`.
+pub fn graph_walk_narrowed_by_filtered(
+    view: &dyn View,
+    inside: &[Place],
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+    filter: WalkEdgeFilter<'_>,
+    scan: &ScanEdges<'_>,
+) -> Vec<(Id, f32)> {
     let row = |key: &RowKey| crate::narrowed::read_row(view, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
-    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps, options))
+    weighed(view, || {
+        graph::walk_filtered(view, scan, Some(&given), seeds, steps, options, filter)
+    })
 }
 
 /// How a search narrows to what its reader may see (third pass): by the reader's scope value, or

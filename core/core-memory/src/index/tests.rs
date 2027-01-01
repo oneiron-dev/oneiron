@@ -920,6 +920,287 @@ fn ppr_walk_deadline_mid_scan_after_rows_a_look_discards_partial_adjacency() {
     }
 }
 
+const DEPENDS_ON: Name = Name::new("lean.depends_on");
+const MENTIONS: Name = Name::new("notes.mentions");
+
+/// Index the same document that Memory would rebuild from a stored edge.
+fn index_edge(
+    store: &Store,
+    w: &mut WriteHandle,
+    place: Place,
+    (from, to): (Id, Id),
+    relation: Name,
+    weight: f32,
+    level: u8,
+) -> RowKey {
+    use crate::{EdgeBody, EntityId, Writer, WriterClass};
+
+    let edge = EdgeBody {
+        from: EntityId(from),
+        to: EntityId(to),
+        relation,
+        weight,
+        level,
+        writer: Writer { id: stamp(1).who, class: WriterClass::Human },
+    };
+    let key = crate::edge_key(edge.from, edge.to, &edge.relation);
+    let draft = crate::stored::draft(key.clone(), crate::shapes::KIND_EDGE, place, &edge);
+    apply(w, Batch::new().put(draft)).unwrap();
+    let (_, doc, _) = crate::indexing::stored_doc(&store.snapshot(), &key).unwrap();
+    index(store, w, &doc);
+    key
+}
+
+/// Count edge reads, including admission, and catch reads outside the walk's weighing scope.
+struct WalkReads<'a> {
+    inner: &'a dyn View,
+    weighing: std::cell::Cell<bool>,
+    edges: std::cell::RefCell<BTreeMap<RowKey, usize>>,
+}
+
+impl<'a> WalkReads<'a> {
+    fn new(inner: &'a dyn View) -> Self {
+        Self { inner, weighing: Default::default(), edges: Default::default() }
+    }
+
+    fn reads(&self, key: &RowKey) -> usize {
+        self.edges.borrow().get(key).copied().unwrap_or_default()
+    }
+}
+
+impl View for WalkReads<'_> {
+    fn weighs(&self, begins: bool) -> bool {
+        assert_ne!(self.weighing.replace(begins), begins);
+        self.inner.weighs(begins)
+    }
+
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        assert!(self.weighing.get());
+        if key.table == core_rows::memory::TABLE_EDGE {
+            *self.edges.borrow_mut().entry(key.clone()).or_default() += 1;
+        }
+        self.inner.get(key)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        assert!(self.weighing.get());
+        self.inner.scan(table, prefix)
+    }
+
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
+
+    fn past_deadline(&self) -> bool {
+        self.inner.past_deadline()
+    }
+}
+
+#[test]
+fn ppr_walk_edge_direction_filter_outward_inward_and_both() {
+    use WalkDirection::{Both, Inward, Outward};
+
+    let (store, mut w) = Store::open_in_memory();
+    let chain = [("a", "b", 1.0), ("b", "c", 1.0)];
+    index(&store, &mut w, &doc(&key(&NOTE, "chain"), world(), 1, 0, "", &chain));
+    let view = store.snapshot();
+    let [a, b, c] = ["a", "b", "c"].map(id);
+    let options = WalkOptions::default();
+    let walk = |seed, direction| {
+        let filter = WalkEdgeFilter { direction, ..Default::default() };
+        let reached = graph_walk_filtered(&view, &sees_all(), &[(seed, 1.0)], 2, options, filter);
+        assert_unit_mass(&reached);
+        reached
+    };
+    for (start, direction, end) in [(a, Outward, c), (c, Inward, a)] {
+        let reached = walk(start, direction);
+        assert!(mass_at(&reached, b) > 0.0);
+        assert_eq!(mass_at(&reached, end), (1.0 - RESTART).powi(2) as f32);
+    }
+    assert_eq!(walk(a, Inward), [(a, 1.0)]);
+    assert_eq!(walk(c, Outward), [(c, 1.0)]);
+    assert_eq!(walk(a, Both), graph_walk_with(&view, &sees_all(), &[(a, 1.0)], 2, options));
+}
+
+#[test]
+fn ppr_walk_edge_relation_allowlist_and_empty_filter() {
+    let (store, mut w) = Store::open_in_memory();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(id);
+    for (other, relation) in [(b, DEPENDS_ON), (c, MENTIONS), (d, Name::new("claims.supports"))] {
+        index_edge(&store, &mut w, world(), (a, other), relation, 1.0, 0);
+    }
+    let note = key(&NOTE, "synthetic");
+    let draft = core_rows::store::Draft::new(note.clone(), NOTE, world(), b"note".to_vec());
+    apply(&mut w, Batch::new().put(draft)).unwrap();
+    for (row, other) in [(note, "synthetic"), (key(&NOTE, "absent"), "missing")] {
+        index(&store, &mut w, &doc(&row, world(), 1, 0, "", &[("a", other, 1.0)]));
+    }
+    let view = store.snapshot();
+    let options = WalkOptions { restart: 0.0, ..Default::default() };
+    let walk = |seeds: &[(Id, f64)], filter| {
+        let reached = graph_walk_filtered(&view, &sees_all(), seeds, 1, options, filter);
+        assert_unit_mass(&reached);
+        reached
+    };
+    let seed = [(a, 1.0)];
+    let allowed = [DEPENDS_ON];
+    let only = WalkEdgeFilter { relations: Some(&allowed), ..Default::default() };
+    assert_eq!(walk(&seed, only), [(b, 1.0)]);
+    let none = WalkEdgeFilter { relations: Some(&[]), ..only };
+    assert_eq!(walk(&[(a, 1.0), (b, 3.0)], none), [(b, 0.75), (a, 0.25)]);
+
+    let weights = [(DEPENDS_ON, 2.0)];
+    let all = WalkEdgeFilter { relation_weights: &weights, ..Default::default() };
+    let reached = walk(&seed, all);
+    assert_eq!(mass_at(&reached, b), 2.0 / 6.0);
+    for other in [c, d, id("synthetic"), id("missing")] {
+        assert_eq!(mass_at(&reached, other), 1.0 / 6.0);
+    }
+}
+
+#[test]
+fn ppr_walk_edge_relation_weights_scale_prioritize_and_exclude_nonpositive() {
+    let (store, mut w) = Store::open_in_memory();
+    let [a, b, c] = ["a", "b", "c"].map(id);
+    index_edge(&store, &mut w, world(), (a, b), DEPENDS_ON, 1.0, 0);
+    index_edge(&store, &mut w, world(), (a, c), MENTIONS, 3.0, 0);
+    // A second row in the other direction shares b's slot but not its multiplier.
+    index_edge(&store, &mut w, world(), (b, a), Name::new("claims.supports"), 1.0, 0);
+    let view = store.snapshot();
+    let walk = |relation_weights: &[(Name, f64)], max_neighbours| {
+        let options = WalkOptions { restart: 0.0, max_neighbours, ..Default::default() };
+        let filter = WalkEdgeFilter { relation_weights, ..Default::default() };
+        let reached = graph_walk_filtered(&view, &sees_all(), &[(a, 1.0)], 1, options, filter);
+        assert_unit_mass(&reached);
+        reached
+    };
+    assert_eq!(walk(&[], 1), [(c, 1.0)]);
+    let boost = [(DEPENDS_ON, 0.0), (DEPENDS_ON, 5.0)];
+    let scaled = walk(&boost, 2);
+    assert_eq!(mass_at(&scaled, b), 2.0 / 3.0);
+    assert_eq!(mass_at(&scaled, c), 1.0 / 3.0);
+    assert_eq!(walk(&boost, 1), [(b, 1.0)]);
+    assert_eq!(walk(&[(DEPENDS_ON, 2.5)], 1), [(b, 1.0)], "merge before capping");
+    // A finite factor can also overflow when multiplied by the edge weight.
+    for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+        let weights = [(MENTIONS, 2.0), (MENTIONS, invalid)];
+        assert_eq!(walk(&weights, 1), [(b, 1.0)]);
+    }
+}
+
+#[test]
+fn ppr_walk_edge_filter_preserves_reader_isolation_and_zero_last_use() {
+    use crate::{EntityBody, EntityId, Lineage, SealCause, entity_draft, lineage_draft};
+    use core_rows::store::TABLE_LAST_USE;
+
+    let (store, mut w) = Store::open_in_memory();
+    let (here, away) = (room("here"), room("away"));
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(id);
+    let mut rows = Batch::new();
+    for (node, place) in [(a, here), (b, here), (c, here), (d, away)] {
+        rows = rows.put(entity_draft(EntityId(node), place, &EntityBody::new(NOTE, "node")));
+    }
+    apply(&mut w, rows).unwrap();
+    let visible = index_edge(&store, &mut w, here, (a, b), DEPENDS_ON, 1.0, 0);
+    index_edge(&store, &mut w, here, (a, c), DEPENDS_ON, 3.0, 0);
+    let scope = reader(vec![sight(world(), None, 1)]);
+    let seeds = [(a, 1.0), (d, 100.0)];
+    let options = WalkOptions { max_neighbours: 2, ..Default::default() };
+    let allowed = [DEPENDS_ON];
+    let filter = WalkEdgeFilter { relations: Some(&allowed), ..Default::default() };
+    let shown = |view: &dyn View| {
+        graph_walk_shown_filtered(view, &scope, &[here], &seeds, 8, options, filter)
+    };
+    let expected = shown(&store.snapshot());
+    assert_eq!(expected.len(), 3);
+    assert!(mass_at(&expected, c) > mass_at(&expected, b));
+
+    index_edge(&store, &mut w, here, (a, b), MENTIONS, 100.0, 0);
+    let hidden = index_edge(&store, &mut w, here, (b, c), DEPENDS_ON, 100.0, 2);
+    let outside = index_edge(&store, &mut w, away, (c, a), DEPENDS_ON, 100.0, 0);
+    let far_end = index_edge(&store, &mut w, here, (a, d), DEPENDS_ON, 100.0, 0);
+    let sealed = index_edge(&store, &mut w, here, (b, a), DEPENDS_ON, 100.0, 0);
+    let lineage = Lineage { sealed: Some(SealCause::SourceErased), ..Default::default() };
+    apply(&mut w, Batch::new().put(lineage_draft(&sealed, here, &lineage))).unwrap();
+    let with = store.snapshot();
+    let before = with.scan(&TABLE_LAST_USE, &[]);
+    let watched = WalkReads::new(&with);
+    assert_eq!(shown(&watched), expected);
+    assert!(!watched.weighing.get());
+
+    let narrowed = Narrowed { inner: &with, scope: scope.clone() };
+    let view = WalkReads::new(&narrowed);
+    let reached = graph_walk_narrowed_filtered(&view, &[here], &seeds, 8, options, filter);
+    assert_eq!(reached, expected);
+    assert_eq!(view.reads(&hidden), 0);
+    assert_eq!(view.reads(&outside), 0);
+    assert_eq!(view.reads(&sealed), 1, "admission only");
+    assert_eq!(view.reads(&far_end), 1, "no relation read for a withheld endpoint");
+    assert_eq!(view.reads(&visible), 2, "one admission and one relation for both ends");
+    assert!(!view.weighing.get());
+
+    // Even if a scan offers the outside row, the walk must judge it before its relation.
+    let candidates = |node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)| {
+        graph::scan_edges(&view, Narrowing::View, node, each);
+    };
+    let by =
+        graph_walk_narrowed_by_filtered(&view, &[here], &seeds, 8, options, filter, &candidates);
+    assert_eq!(by, expected);
+    assert_eq!(view.reads(&outside), 1);
+    assert!(!view.weighing.get());
+    assert_eq!(store.snapshot().scan(&TABLE_LAST_USE, &[]), before);
+}
+
+#[test]
+fn ppr_walk_edge_filter_deadline_and_default_filter_parity() {
+    let (store, mut w) = Store::open_in_memory();
+    let mut starts = [id("first"), id("second")];
+    starts.sort();
+    let [a, b] = starts;
+    let [x, y, z] = ["x", "y", "z"].map(id);
+    let ax = index_edge(&store, &mut w, world(), (a, x), DEPENDS_ON, 1.0, 0);
+    let by = index_edge(&store, &mut w, world(), (b, y), DEPENDS_ON, 1.0, 0);
+    let bz = index_edge(&store, &mut w, world(), (b, z), DEPENDS_ON, 1.0, 0);
+    index_edge(&store, &mut w, world(), (y, id("next")), DEPENDS_ON, 1.0, 0);
+    let snap = store.snapshot();
+    let seeds = [(a, 3.0), (b, 1.0)];
+    let options = WalkOptions { restart: 0.0, ..Default::default() };
+    let scope = sees_all();
+    let usual = |steps| graph_walk_with(&snap, &scope, &seeds, steps, options);
+    let run = |view: &dyn View, filter| {
+        graph_walk_filtered(view, &scope, &seeds, 2, options, filter)
+    };
+    let whole = usual(2);
+    let view = WalkReads::new(&snap);
+    assert_eq!(run(&view, WalkEdgeFilter::default()), whole);
+    // Scope checks row.readers once per index entry. No additional fetch for the relation.
+    for edge in [&ax, &by, &bz] {
+        assert_eq!(view.reads(edge), 2);
+    }
+
+    let allowed = [DEPENDS_ON];
+    let filter = WalkEdgeFilter { relations: Some(&allowed), ..Default::default() };
+    let initial = usual(0);
+    let first_only = vec![(x, 0.75), (b, 0.25)];
+    let round_one = usual(1);
+    let mid_scan = std::cell::Cell::new(false);
+    let cuts = walk_cut_at_every_look(&snap, &whole, |clock| {
+        let view = WalkReads::new(clock);
+        let reached = run(&view, filter);
+        // Only one of b's two relations was fetched: keep a's discovery, not half of b's.
+        if view.reads(&by) + view.reads(&bz) == 3 {
+            mid_scan.set(true);
+            assert_eq!(reached, first_only);
+        }
+        reached
+    });
+    assert!(mid_scan.get());
+    assert!(cuts.contains(&round_one));
+    for cut in cuts {
+        assert!(cut == initial || cut == first_only || cut == round_one);
+    }
+}
+
 #[test]
 fn st_3_a_vector_made_for_an_older_version_is_not_written() {
     let (store, mut w) = Store::open_in_memory();

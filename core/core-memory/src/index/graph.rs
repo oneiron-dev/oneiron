@@ -1,20 +1,23 @@
 //! The graph: edge entries per indexed row, and a walk with restart from seeds.
 //!
 //! An edge `(from, to, weight)` of a row is kept twice, once under each node, so a walk reads a
-//! node's edges with one prefix scan. Both directions contribute to one distribution over the
-//! distinct neighbours the reader may see.
+//! node's edges with one prefix scan. By default both directions contribute to one distribution
+//! over the distinct neighbours the reader may see.
 
 use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_EDGE};
-use crate::EntityId;
+use crate::{EdgeBody, EntityId};
 use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 pub use super::{
-    graph_walk, graph_walk_narrowed, graph_walk_narrowed_by, graph_walk_narrowed_by_with,
-    graph_walk_narrowed_with, graph_walk_shown, graph_walk_shown_with, graph_walk_with,
+    graph_walk, graph_walk_filtered, graph_walk_narrowed, graph_walk_narrowed_by,
+    graph_walk_narrowed_by_filtered, graph_walk_narrowed_by_with, graph_walk_narrowed_filtered,
+    graph_walk_narrowed_with, graph_walk_shown, graph_walk_shown_filtered, graph_walk_shown_with,
+    graph_walk_with,
 };
 
 /// Default share of each round's mass sent back to the seeds.
@@ -46,6 +49,61 @@ impl Default for WalkOptions {
             max_neighbours: WALK_DEGREE_CAP,
             prune_eps: WALK_PRUNE_EPS,
         }
+    }
+}
+
+/// Which edge directions a graph walk follows from each frontier node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WalkDirection {
+    /// Follow both outward (`node -> other`) and inward (`other -> node`) edges (existing default).
+    #[default]
+    Both,
+    /// Follow only outward edges (`node -> other`, i.e., `outward == true`).
+    Outward,
+    /// Follow only inward edges (`other -> node`, i.e., `outward == false`).
+    Inward,
+}
+
+/// Optional direction, relation-kind, and per-relation weight filters for a PPR walk.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WalkEdgeFilter<'a> {
+    pub direction: WalkDirection,
+    /// When `Some(allowed)`, traverse ONLY edges whose `EdgeBody::relation` is in `allowed`.
+    /// `Some(&[])` traverses no edges (every node is dangling and returns mass to seeds).
+    /// `None` allows all relations (including non-`EdgeBody` synthetic index edges).
+    pub relations: Option<&'a [Name]>,
+    /// Optional per-relation positive finite weight multipliers (`(relation, factor)`).
+    /// If a relation appears in `relation_weights`, its effective edge weight is
+    /// `f64::from(weight) * factor` (if repeated in the slice, the last matching entry wins;
+    /// a `<= 0.0` or non-finite factor excludes the edge). Unlisted relations keep factor `1.0`.
+    pub relation_weights: &'a [(Name, f64)],
+}
+
+impl WalkDirection {
+    fn follows(self, outward: bool) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Outward => outward,
+            Self::Inward => !outward,
+        }
+    }
+}
+
+impl WalkEdgeFilter<'_> {
+    fn effective_weight(self, weight: f64, relation: Option<Name>) -> Option<f64> {
+        let Some(relation) = relation else {
+            return self.relations.is_none().then_some(weight);
+        };
+        if self.relations.is_some_and(|allowed| !allowed.contains(&relation)) {
+            return None;
+        }
+        let factor = self
+            .relation_weights
+            .iter()
+            .rfind(|(name, _)| name == &relation)
+            .map_or(1.0, |(_, factor)| *factor);
+        let effective = weight * factor;
+        (effective.is_finite() && effective > 0.0).then_some(effective)
     }
 }
 
@@ -84,18 +142,26 @@ pub(super) fn edges_of(edges: &[(Id, Id, f32)]) -> BTreeMap<(Id, Id), f32> {
     out
 }
 
-/// The rows a body's walk stands on and crosses, asked of its reader's own read (`given`): each is
-/// read once, however many edges lead to it. With no such read (`super::graph_walk`, whose caller
-/// reads what hangs on each node itself) an edge's entry alone says whether it is crossed.
+/// Cache the reader's admission of each row separately from its optional relation. With no
+/// `given` (`super::graph_walk`), the index scan alone decides admission.
 struct Ground<'a> {
     given: Option<&'a dyn Fn(&RowKey) -> bool>,
     asked: BTreeMap<RowKey, bool>,
+    relations: BTreeMap<RowKey, Option<Name>>,
 }
 
 impl Ground<'_> {
     fn holds(&mut self, key: impl FnOnce() -> RowKey) -> bool {
         let Some(given) = self.given else { return true };
         *self.asked.entry(key()).or_insert_with_key(given)
+    }
+
+    /// Cache misses too: a synthetic link has no relation in either direction.
+    fn relation_of(&mut self, view: &dyn View, key: &RowKey) -> Option<Name> {
+        self.relations
+            .entry(key.clone())
+            .or_insert_with(|| Some(view.get(key)?.body::<EdgeBody>()?.relation))
+            .clone()
     }
 }
 
@@ -115,23 +181,40 @@ pub(super) fn scan_edges(view: &dyn View, narrowing: Narrowing<'_>, node: &Id, e
 /// One transition distribution per node. Filter before combining directions and cutting;
 /// sum in id order even when the cut had to rank the neighbours by weight.
 fn neighbours(
+    view: &dyn View,
     scan: &ScanEdges<'_>,
     ground: &mut Ground<'_>,
     node: &Id,
     max_neighbours: usize,
+    filter: WalkEdgeFilter<'_>,
 ) -> Vec<(Id, f64)> {
-    if max_neighbours == 0 {
+    if max_neighbours == 0 || matches!(filter.relations, Some([])) {
         return Vec::new();
     }
+    let by_relation = filter.relations.is_some() || !filter.relation_weights.is_empty();
     let mut merged = BTreeMap::<Id, f64>::new();
-    scan(node, &mut |key, other, _, weight| {
-        if weight.is_finite()
-            && weight > 0.0
-            && ground.holds(|| key.clone())
-            && ground.holds(|| crate::entity_key(EntityId(other)))
+    scan(node, &mut |key, other, outward, weight| {
+        if !filter.direction.follows(outward)
+            || !weight.is_finite()
+            || weight <= 0.0
+            || !ground.holds(|| key.clone())
+            || !ground.holds(|| crate::entity_key(EntityId(other)))
         {
-            *merged.entry(other).or_default() += f64::from(weight);
+            return;
         }
+        let mut weight = f64::from(weight);
+        if by_relation {
+            // A cut is sticky: walk_filtered discards this whole adjacency after the scan.
+            if view.past_deadline() {
+                return;
+            }
+            let Some(effective) = filter.effective_weight(weight, ground.relation_of(view, key))
+            else {
+                return;
+            };
+            weight = effective;
+        }
+        *merged.entry(other).or_default() += weight;
     });
     let mut around: Vec<_> = merged.into_iter().collect();
     if around.len() > max_neighbours {
@@ -192,7 +275,23 @@ pub(super) fn walk(
     steps: u32,
     options: WalkOptions,
 ) -> Vec<(Id, f32)> {
-    let mut ground = Ground { given, asked: BTreeMap::new() };
+    walk_filtered(view, scan, given, seeds, steps, options, WalkEdgeFilter::default())
+}
+
+pub(super) fn walk_filtered(
+    view: &dyn View,
+    scan: &ScanEdges<'_>,
+    given: Option<&dyn Fn(&RowKey) -> bool>,
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+    filter: WalkEdgeFilter<'_>,
+) -> Vec<(Id, f32)> {
+    let mut ground = Ground {
+        given,
+        asked: BTreeMap::new(),
+        relations: BTreeMap::new(),
+    };
     let seed_weights = seed_weights(view, &mut ground, seeds);
     if seed_weights.is_empty() {
         return Vec::new();
@@ -231,7 +330,8 @@ pub(super) fn walk(
             let around = match adjacency.entry(node) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    let computed = neighbours(scan, &mut ground, &node, options.max_neighbours);
+                    let computed =
+                        neighbours(view, scan, &mut ground, &node, options.max_neighbours, filter);
                     if options.max_neighbours > 0 && view.past_deadline() {
                         completed_all = false;
                         if round > 0 {
