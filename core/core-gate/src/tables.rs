@@ -1572,9 +1572,7 @@ fn gate_part() -> NotionPart {
     p
 }
 
-/// The lists of words the Gate's modules keep, each with its module (G6-open's join of what
-/// NOTES-G3, NOTES-G4, NOTES-G5 and the two verb builders' notes ask `tables.rs` to join).
-/// `call.rs`, `tick.rs`, `effect.rs` and `receive.rs` (written beside this) join theirs at the merge.
+/// The ordered module lists used for the Gate's refusal vocabulary.
 pub fn gate_word_lists() -> Vec<(&'static str, Vec<Name>)> {
     vec![
         ("gate (lead)", crate::words::words()),
@@ -1592,42 +1590,12 @@ pub fn gate_word_lists() -> Vec<(&'static str, Vec<Name>)> {
         ("core verbs, part A", crate::core_body::part_a::words()),
         ("core verbs, part B", crate::core_body::part_b::words()),
         ("open (G6)", crate::open::words()),
-        ("call (G6)", call_words()),
-        ("tick (G7)", tick_words()),
-        ("effect (G7)", effect_words()),
-        ("receive (G7)", receive_words()),
+        ("call (G6)", crate::call::words::words()),
+        ("tick (G7)", crate::tick::words::words()),
+        ("effect (G7)", crate::effect::words::words()),
+        ("receive (G7)", crate::receive::words()),
         ("switch", crate::switch::words::words()),
     ]
-}
-
-// The words and purposes of the four entries' modules, one small function each, so that the merge
-// switches each to the module's own list where this copy has none (NOTES-J3, "For the owners").
-fn call_words() -> Vec<Name> {
-    crate::call::words::words()
-}
-fn tick_words() -> Vec<Name> {
-    crate::tick::words::words()
-}
-fn effect_words() -> Vec<Name> {
-    crate::effect::words::words()
-}
-fn receive_words() -> Vec<Name> {
-    crate::receive::words()
-}
-/// The purposes `call.rs` makes ids under of its own (an act's random bytes).
-fn call_purposes() -> Vec<Purpose> {
-    crate::call::purposes()
-}
-/// `tick.rs` has no `purposes()` in this copy: its one constant, switched to
-/// `crate::tick::purposes()` at the merge.
-fn tick_purposes() -> Vec<Purpose> {
-    crate::tick::purposes()
-}
-fn effect_purposes() -> Vec<Purpose> {
-    crate::effect::purposes()
-}
-fn receive_purposes() -> Vec<Purpose> {
-    crate::receive::purposes()
 }
 
 /// Every word a refusal of the Gate can end in, from [`gate_word_lists`]. A word that two modules
@@ -1903,11 +1871,11 @@ fn gate_purposes() -> Vec<Purpose> {
     ];
     all.extend(crate::commit::purposes());
     all.extend(crate::open::purposes());
-    all.extend(call_purposes());
-    all.extend(tick_purposes());
-    all.extend(effect_purposes());
+    all.extend(crate::call::purposes());
+    all.extend(crate::tick::purposes());
+    all.extend(crate::effect::purposes());
     all.extend(crate::meter::purposes());
-    all.extend(receive_purposes());
+    all.extend(crate::receive::purposes());
     let mut seen = BTreeSet::new();
     all.retain(|p| seen.insert(p.as_str()));
     all
@@ -2532,12 +2500,22 @@ pub(crate) mod tests {
         let core = core_decl().unwrap_or_else(|r| panic!("the core's own declaration checks: {r}"));
         let (store, _w) = Store::open_in_memory();
         let tables = build_tables(&core, &[], &store.snapshot()).unwrap_or_else(|r| panic!("the core alone is a build: {r}"));
-        for (module, words) in [("call", call_words()), ("tick", tick_words()), ("effect", effect_words()), ("receive", receive_words())] {
+        for (module, words) in [
+            ("call", crate::call::words::words()),
+            ("tick", crate::tick::words::words()),
+            ("effect", crate::effect::words::words()),
+            ("receive", crate::receive::words()),
+        ] {
             for w in words {
                 assert!(tables.words.contains(&w), "the word {w} of {module}");
             }
         }
-        for (module, list) in [("call", call_purposes()), ("tick", tick_purposes()), ("effect", effect_purposes()), ("receive", receive_purposes())] {
+        for (module, list) in [
+            ("call", crate::call::purposes()),
+            ("tick", crate::tick::purposes()),
+            ("effect", crate::effect::purposes()),
+            ("receive", crate::receive::purposes()),
+        ] {
             for p in list {
                 assert!(tables.purposes.contains(&Name::parse(p.as_str()).expect("a name")), "the purpose {} of {module}", p.as_str());
             }

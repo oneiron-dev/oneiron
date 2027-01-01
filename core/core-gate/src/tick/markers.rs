@@ -25,142 +25,35 @@ use core_memory::index::Embedder;
 use core_rows::store::{Batch, Expected, Marker, RowKey};
 use std::sync::atomic::Ordering;
 
-/// One family of markers and the function that drains it.
-// The work names and the lines are read by the tests (every marker of the workspace is named once) and the notes.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct MarkerDrain {
-    pub work: Name,
-    /// Who writes it, and what draining it means.
-    pub what: &'static str,
-    pub drain: fn(&mut Gate, &mut Pass<'_>),
-}
-
-/// The marker families of step 2, in the order the tick drains them. The order is this module's:
-/// the tables first (every later step judges under them), then the fold (an act held aside whose
-/// parent arrived may be the Grant a resumed act or a firing needs), then the held acts, then the
-/// copy's own index work, then what leaves for people and the far side.
-pub(crate) const MARKERS: &[MarkerDrain] = &[
-    MarkerDrain {
-        work: core_pack::catalogue::WORK_TEST_RUN,
-        what: "Pack: a candidate's test run is owed; the body's test entry is run where the body is and its verdict recorded (pack.record_verdict), before the tables are built again",
-        drain: super::test_runs::test_runs_owed,
-    },
-    MarkerDrain {
-        work: core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
-        what: "Pack: the catalogue changed; the tables and the table of verbs are built again (open::rebuild_tables), once",
-        drain: rebuild_verb_table,
-    },
-    MarkerDrain {
-        work: core_vault::log::WORK_RETRY_HELD,
-        what: "Vault: an act held aside may now fold; fold::retry_held, the steps' batches joined into one commit",
-        drain: retry_held,
-    },
-    MarkerDrain {
-        work: core_checkin::WORK_SETTLED,
-        what: "Check-in: an ask settled or ended; call::resume_held on a go, call::drop_held otherwise",
-        drain: settled_asks,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_INNER_DECIDED,
-        what: "Gate: a held inner act is decided and an outer act waits on it; call::run_again runs the outer act's body again, cleared in that act's commit",
-        drain: inner_acts_decided,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_REDACTION_SWEEP,
-        what: "Gate: a redaction landed on a row a held, waiting or measured act names; call::drop_acts_of_rows_gone ends those acts, call::drop_kept_of_rows_read takes the kept answers and notes of the acts that read it, the log is compacted, cleared",
-        drain: super::erase::sweep_after_redactions,
-    },
-    MarkerDrain {
-        work: core_memory::index::WORK_VECTOR,
-        what: "Memory: vectors owed; index::vector_fill_batch through the embedder port",
-        drain: vectors,
-    },
-    MarkerDrain {
-        work: core_memory::index::WORK_INDEX_OWED,
-        what: "Memory: index entries owed for a stored row (a restore); index_arrived",
-        drain: index_entries,
-    },
-    MarkerDrain {
-        work: core_replica::WORK_INDEX_ARRIVAL,
-        what: "Replica: a row arrived; index_arrived",
-        drain: index_entries_of_arrival,
-    },
-    MarkerDrain {
-        work: core_replica::copies::WORK_INDEX_OWED,
-        what: "Replica: a row came back from an archive; index_arrived",
-        drain: index_entries_of_archive,
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_PURGE,
-        what: "Memory: an erase whose purge has not landed; core_memory::purge (ME-12)",
-        drain: erase_purges,
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_CARRY,
-        what: "Memory: a purged erase to carry on; Replica's carry_erase, the marks sent to every machine that must confirm, then Memory's case folded one confirmation per commit; cleared when complete in the vault",
-        drain: super::erase::carry_erases,
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_SWEEP,
-        what: "Memory: the old carriers to sweep; a due row of memory.erase_sweep armed, run as a Run by the due step, which clears the marker",
-        drain: |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP),
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_SWEEP_ARRIVED,
-        what: "Memory: an arriving erase took bytes here; scrub before this machine confirms",
-        drain: |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP_ARRIVED),
-    },
-    MarkerDrain {
-        work: core_secret::custody::WORK_RETIRE_KEYS,
-        what: "Secret: the keys a committed erase, take-back or rotation no longer needs; resume_retires retires them and the marker is cleared",
-        drain: super::owed::keys_to_retire,
-    },
-    MarkerDrain {
-        work: core_secret::custody::WORK_LEND_CLEANUP,
-        what: "Secret: an ended lend's clean-up; cleared when the lend needs none (no row, not ended, seen done); a clean-up owed stays: no port sees it done",
-        drain: super::owed::lend_cleanups,
-    },
-    MarkerDrain {
-        work: core_run::WORK_ASK_STOP,
-        what: "Run: a stop asked of a running try's holder; the tick stands for every holder of this process (nothing runs between two entries): stop_confirmed for a stopping try, cleared",
-        drain: super::owed::stops_asked,
-    },
-    MarkerDrain {
-        work: core_schedule::WORK_NOTICE_FIRING_REFUSED,
-        what: "Schedule: the armer and the lead to be told that a firing was refused; one line in the tick's report, cleared",
-        drain: super::owed::refused_firings,
-    },
-    MarkerDrain {
-        work: core_checkin::WORK_NOTICE,
-        what: "Check-in: people to be told of an ask; notice() to the notifier port",
-        drain: notices,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_OUTCOME_OWED,
-        what: "Gate: the outcome of an effect outside is owed to the pack that sent it; told once at the entry its verb declared",
-        drain: outcomes_owed,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_INTENT_OPEN,
-        what: "Gate: an intent whose outcome is not recorded; effect::work, called once",
-        drain: open_intents,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_STANDING_ACCESS,
-        what: "Gate: the access records of the Owner's reads that stood when this Gate opened, and the receipt lines that name one, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
-        drain: |g, p| Cleanup::OwnerAccess.take_page(g, p),
-    },
-    // Right behind the access records: a tick takes a page out for one of the two (`peer_receipt_lines`).
-    MarkerDrain {
-        work: crate::kinds::WORK_PEER_RECEIPT_LINES,
-        what: "Gate: the receipt lines that stayed here, name a row of the Gate's own receipts and stood when this Gate opened, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
-        drain: |g, p| Cleanup::PeerLines.take_page(g, p),
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_MODEL_IDS,
-        what: "Gate: a stored row names something with no short number; model_ids::give gives it in the tick's upkeep, one commit each, after what is due; on a machine that handed the numbers on, cleared here",
-        drain: super::model_ids::drop_owed,
-    },
+// Pack verdicts precede the rebuild. The held-act fold may restore the grant a
+// resumed act or firing needs, so it must run before either.
+pub(crate) const MARKERS: &[fn(&mut Gate, &mut Pass<'_>)] = &[
+    super::test_runs::test_runs_owed,
+    rebuild_verb_table,
+    retry_held,
+    settled_asks,
+    inner_acts_decided,
+    super::erase::sweep_after_redactions,
+    vectors,
+    index_entries,
+    index_entries_of_arrival,
+    index_entries_of_archive,
+    erase_purges,
+    super::erase::carry_erases,
+    // Arrivals must be scrubbed before this machine confirms the erase.
+    |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP),
+    |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP_ARRIVED),
+    super::owed::keys_to_retire,
+    super::owed::lend_cleanups,
+    super::owed::stops_asked,
+    super::owed::refused_firings,
+    notices,
+    outcomes_owed,
+    open_intents,
+    // Owner and peer cleanup share a single page budget, in that order.
+    |g, p| Cleanup::OwnerAccess.take_page(g, p),
+    |g, p| Cleanup::PeerLines.take_page(g, p),
+    super::model_ids::drop_owed,
 ];
 
 /// Step 2: every family of [`MARKERS`], in order.
@@ -175,8 +68,8 @@ pub(super) fn drain_all(gate: &mut Gate, pass: &mut Pass<'_>) {
             Err(r) => pass.refuse(r),
         }
     }
-    for family in MARKERS {
-        (family.drain)(gate, pass);
+    for drain in MARKERS {
+        drain(gate, pass);
     }
     drain_budget(gate, pass);
 }
