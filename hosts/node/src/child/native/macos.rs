@@ -9,30 +9,32 @@
 //!   proceeds with clean environment/fd hygiene and records [`super::super::FENCE_UNPROVEN_BADGE`]
 //!   on the run record.
 
+pub(super) use super::super::macos::current_euid;
 use super::super::macos::{
-    ProcessHandle, SealedCopy, current_euid, ended_unreaped, enter_child,
-    find_guest as mac_find_guest, parent_fd_limit, read_sealed, sealed_copy, signal_group,
-    wait_ended as mac_wait_ended,
+    ProcessHandle, SealedCopy, ended_unreaped, enter_child, find_guest as mac_find_guest,
+    parent_fd_limit, read_sealed, sealed_copy, signal_group, wait_ended as mac_wait_ended,
 };
 use super::super::seatbelt::{DEFAULT_SANDBOX_EXEC, FenceProof, SeatbeltPolicy, render_profile};
 use super::super::{ChildBudget, Fence, PinnedBuild};
+use super::channel::Received;
+pub(super) use super::channel::{
+    IoError, create_private_run_dir, read_stdout, readable_within, recv_exact_io, send_frame_io,
+};
 use core_base::register::Refusal;
 use std::ffi::OsStr;
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Maximum Darwin `sockaddr_un.sun_path` byte length (excluding trailing NUL).
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
-/// Slice duration for polling loops so grant revocation is observed promptly.
-const POLL_SLICE: Duration = Duration::from_millis(25);
 
 pub(super) type SealedExecutable = SealedCopy;
 pub(super) type NativeProcessHandle = ProcessHandle;
@@ -142,50 +144,6 @@ pub(super) fn seal_executable(bytes: &[u8]) -> io::Result<SealedExecutable> {
 
 pub(super) fn read_sealed_executable(copy: &mut SealedExecutable) -> io::Result<Vec<u8>> {
     read_sealed(copy)
-}
-
-pub(super) fn create_private_run_dir(root: Option<&Path>) -> io::Result<PathBuf> {
-    let base = match root {
-        Some(path) => {
-            std::fs::create_dir_all(path)?;
-            std::fs::canonicalize(path)?
-        }
-        None => std::fs::canonicalize("/tmp")?,
-    };
-    let euid = current_euid();
-    for _ in 0..64 {
-        let mut rand = [0u8; 6];
-        getrandom::getrandom(&mut rand)
-            .map_err(|why| io::Error::other(format!("random run dir name failed: {why}")))?;
-        let mut name = String::with_capacity(15);
-        name.push_str("nf-");
-        for byte in rand {
-            use std::fmt::Write as _;
-            let _ = write!(&mut name, "{byte:02x}");
-        }
-        let candidate = base.join(name);
-        match DirBuilder::new().mode(0o700).create(&candidate) {
-            Ok(()) => {
-                std::fs::set_permissions(&candidate, Permissions::from_mode(0o700))?;
-                let canon = std::fs::canonicalize(&candidate)?;
-                let meta = std::fs::symlink_metadata(&canon)?;
-                if !meta.is_dir() || (meta.mode() & 0o777) != 0o700 || meta.uid() != euid {
-                    let _ = std::fs::remove_dir(&canon);
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "private run directory failed mode/owner verification",
-                    ));
-                }
-                return Ok(canon);
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate unique private run directory",
-    ))
 }
 
 pub(super) fn socket_path_for(run_dir: &Path) -> io::Result<PathBuf> {
@@ -428,28 +386,7 @@ pub(super) fn verify_socket_and_connect(
     guest_alive: impl Fn() -> bool,
 ) -> Result<UnixStream, String> {
     let euid = current_euid();
-    let dir_meta = std::fs::symlink_metadata(run_dir)
-        .map_err(|why| format!("run directory metadata failed: {why}"))?;
-    if !dir_meta.is_dir() || (dir_meta.mode() & 0o777) != 0o700 || dir_meta.uid() != euid {
-        return Err("private run directory mode or owner changed".into());
-    }
-    let sock_meta_before = std::fs::symlink_metadata(socket_path)
-        .map_err(|why| format!("socket missing or inaccessible: {why}"))?;
-    if !sock_meta_before.file_type().is_socket()
-        || (sock_meta_before.mode() & 0o777) != 0o600
-        || sock_meta_before.uid() != euid
-        || sock_meta_before.nlink() != 1
-    {
-        return Err("socket has wrong file type, mode, owner, or link count".into());
-    }
-    let before_id = (sock_meta_before.dev(), sock_meta_before.ino());
-    let stream = UnixStream::connect(socket_path)
-        .map_err(|why| format!("could not connect to child socket: {why}"))?;
-    let sock_meta_after = std::fs::symlink_metadata(socket_path)
-        .map_err(|why| format!("socket disappeared during connect: {why}"))?;
-    if (sock_meta_after.dev(), sock_meta_after.ino()) != before_id {
-        return Err("socket inode changed during connect".into());
-    }
+    let stream = super::channel::connect(run_dir, socket_path, euid)?;
     disable_sigpipe(stream.as_raw_fd())
         .map_err(|why| format!("SO_NOSIGPIPE failed on child socket: {why}"))?;
     let (peer_uid, peer_pid) =
@@ -465,28 +402,11 @@ pub(super) fn verify_socket_and_connect(
     Ok(stream)
 }
 
-#[derive(Debug)]
-pub(super) enum IoError {
-    Timeout,
-    TooLarge,
-    Eof,
-    Revoked,
-    ControlTruncated,
-    Os(io::Error),
-}
-
-pub(super) fn check_revoked_result<T>(
-    result: Result<T, IoError>,
-    is_revoked: &impl Fn() -> bool,
-) -> Result<T, IoError> {
-    if is_revoked() {
-        Err(IoError::Revoked)
-    } else {
-        result
-    }
-}
-
-fn poll_once(fd: RawFd, events: libc::c_short, timeout: Duration) -> io::Result<libc::c_short> {
+pub(super) fn poll_once(
+    fd: RawFd,
+    events: libc::c_short,
+    timeout: Duration,
+) -> io::Result<libc::c_short> {
     let mut pfd = libc::pollfd {
         fd,
         events,
@@ -511,65 +431,14 @@ fn poll_once(fd: RawFd, events: libc::c_short, timeout: Duration) -> io::Result<
     }
 }
 
-/// Whether bytes, or the end of the peer, wait on `fd` within `timeout`; nothing is read.
-pub(super) fn readable_within(fd: RawFd, timeout: Duration) -> io::Result<bool> {
-    poll_once(fd, libc::POLLIN, timeout).map(|revents| revents != 0)
-}
-
-pub(super) fn read_stdout(
-    fd: RawFd,
-    stop_at_newline: bool,
-    max_bytes: u64,
-    deadline: Instant,
-    is_revoked: impl Fn() -> bool,
-) -> Result<Vec<u8>, IoError> {
-    let hard_cap = max_bytes.saturating_add(2);
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-        };
-        let revents = match poll_once(fd, libc::POLLIN, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-            }
-            continue;
-        }
-        if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 {
-            continue;
-        }
-        let to_read = if stop_at_newline { 1 } else { chunk.len() };
-        #[allow(unsafe_code)]
-        // SAFETY: `chunk` holds at least `to_read` writable bytes.
-        let rc = unsafe { libc::read(fd, chunk.as_mut_ptr().cast::<libc::c_void>(), to_read) };
-        if rc == 0 {
-            return check_revoked_result(Ok(out), &is_revoked);
-        } else if rc > 0 {
-            out.extend_from_slice(&chunk[..rc as usize]);
-            if out.len() as u64 > hard_cap {
-                return check_revoked_result(Err(IoError::TooLarge), &is_revoked);
-            }
-            if stop_at_newline && out.ends_with(b"\n") {
-                return check_revoked_result(Ok(out), &is_revoked);
-            }
-        } else {
-            let err = io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
-                continue;
-            }
-            return check_revoked_result(Err(IoError::Os(err)), &is_revoked);
-        }
+pub(super) fn read_chunk(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+    #[allow(unsafe_code)]
+    // SAFETY: The slice is writable for its entire length.
+    let rc = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(rc as usize)
     }
 }
 
@@ -605,229 +474,86 @@ fn close_unexpected_fds(msg: &libc::msghdr) {
     }
 }
 
-fn send_one_byte_with_fd(
-    fd: RawFd,
-    byte: u8,
-    attach_fd: RawFd,
-    deadline: Instant,
-    is_revoked: &impl Fn() -> bool,
-) -> Result<(), IoError> {
-    let mut b = [byte];
+pub(super) fn send_chunk(fd: RawFd, bytes: &[u8], attach_fd: Option<RawFd>) -> io::Result<usize> {
     let mut iov = [libc::iovec {
-        iov_base: b.as_mut_ptr().cast::<libc::c_void>(),
-        iov_len: 1,
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
     }];
     let mut cbuf = [0u64; 8];
-    #[allow(unsafe_code)]
-    // SAFETY: `CMSG_SPACE` / `CMSG_LEN` compute Darwin control buffer sizes for one `RawFd`.
-    let (space, cmsg_len) = unsafe {
-        (
-            libc::CMSG_SPACE(size_of::<RawFd>() as libc::c_uint) as usize,
-            libc::CMSG_LEN(size_of::<RawFd>() as libc::c_uint) as libc::socklen_t,
-        )
-    };
-    debug_assert!(space <= size_of_val(&cbuf));
-
-    let msg = libc::msghdr {
+    let mut msg = libc::msghdr {
         msg_name: std::ptr::null_mut(),
         msg_namelen: 0,
         msg_iov: iov.as_mut_ptr(),
         msg_iovlen: 1,
-        msg_control: cbuf.as_mut_ptr().cast::<libc::c_void>(),
-        msg_controllen: space as libc::socklen_t,
+        msg_control: std::ptr::null_mut(),
+        msg_controllen: 0,
         msg_flags: 0,
     };
+    if let Some(attach_fd) = attach_fd {
+        #[allow(unsafe_code)]
+        // SAFETY: `CMSG_SPACE` / `CMSG_LEN` compute Darwin control buffer sizes for one `RawFd`.
+        let (space, cmsg_len) = unsafe {
+            (
+                libc::CMSG_SPACE(size_of::<RawFd>() as libc::c_uint) as usize,
+                libc::CMSG_LEN(size_of::<RawFd>() as libc::c_uint) as libc::socklen_t,
+            )
+        };
+        debug_assert!(space <= size_of_val(&cbuf));
 
+        msg.msg_control = cbuf.as_mut_ptr().cast();
+        msg.msg_controllen = space as libc::socklen_t;
+        #[allow(unsafe_code)]
+        // SAFETY: `cbuf` is zeroed, aligned, and at least `CMSG_SPACE(sizeof(RawFd))` bytes long.
+        unsafe {
+            let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = cmsg_len;
+            std::ptr::copy_nonoverlapping(
+                (&raw const attach_fd).cast::<u8>(),
+                libc::CMSG_DATA(cmsg),
+                size_of::<RawFd>(),
+            );
+        }
+    }
     #[allow(unsafe_code)]
-    // SAFETY: `cbuf` is zeroed, aligned, and at least `CMSG_SPACE(sizeof(RawFd))` bytes long.
-    unsafe {
-        let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
-        (*cmsg).cmsg_level = libc::SOL_SOCKET;
-        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-        (*cmsg).cmsg_len = cmsg_len;
-        std::ptr::copy_nonoverlapping(
-            (&raw const attach_fd).cast::<u8>(),
-            libc::CMSG_DATA(cmsg),
-            size_of::<RawFd>(),
-        );
-    }
-
-    loop {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), is_revoked);
-        };
-        let revents = match poll_once(fd, libc::POLLOUT, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), is_revoked);
-            }
-            continue;
-        }
-        #[allow(unsafe_code)]
-        // SAFETY: `msg` points to live `iov` and `cbuf` for the duration of `sendmsg`.
-        let rc = unsafe { libc::sendmsg(fd, &raw const msg, libc::MSG_DONTWAIT) };
-        if rc == 0 {
-            return check_revoked_result(Err(IoError::Eof), is_revoked);
-        } else if rc > 0 {
-            return check_revoked_result(Ok(()), is_revoked);
-        } else {
-            let err = io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
-                continue;
-            }
-            return check_revoked_result(Err(IoError::Os(err)), is_revoked);
-        }
-    }
-}
-
-fn send_slice_all(
-    fd: RawFd,
-    mut slice: &[u8],
-    deadline: Instant,
-    is_revoked: &impl Fn() -> bool,
-) -> Result<(), IoError> {
-    while !slice.is_empty() {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), is_revoked);
-        };
-        let revents = match poll_once(fd, libc::POLLOUT, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), is_revoked);
-            }
-            continue;
-        }
-        let mut iov = [libc::iovec {
-            iov_base: slice.as_ptr().cast_mut().cast::<libc::c_void>(),
-            iov_len: slice.len(),
-        }];
-        let msg = libc::msghdr {
-            msg_name: std::ptr::null_mut(),
-            msg_namelen: 0,
-            msg_iov: iov.as_mut_ptr(),
-            msg_iovlen: 1,
-            msg_control: std::ptr::null_mut(),
-            msg_controllen: 0,
-            msg_flags: 0,
-        };
-        #[allow(unsafe_code)]
-        // SAFETY: `msg` points to live `iov` covering `slice`.
-        let rc = unsafe { libc::sendmsg(fd, &raw const msg, libc::MSG_DONTWAIT) };
-        if rc == 0 {
-            return check_revoked_result(Err(IoError::Eof), is_revoked);
-        } else if rc > 0 {
-            slice = &slice[rc as usize..];
-        } else {
-            let err = io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
-                continue;
-            }
-            return check_revoked_result(Err(IoError::Os(err)), is_revoked);
-        }
-    }
-    check_revoked_result(Ok(()), is_revoked)
-}
-
-pub(super) fn send_frame_io(
-    fd: RawFd,
-    header: &[u8; 8],
-    payload: &[u8],
-    region_fd: Option<&SealedReadOnlyFd>,
-    deadline: Instant,
-    is_revoked: impl Fn() -> bool,
-) -> Result<(), IoError> {
-    if let Some(region) = region_fd {
-        send_one_byte_with_fd(fd, header[0], region.as_raw_fd(), deadline, &is_revoked)?;
-        send_slice_all(fd, &header[1..], deadline, &is_revoked)?;
-        send_slice_all(fd, payload, deadline, &is_revoked)?;
+    // SAFETY: `msg` points to the live input slice and optional aligned control buffer.
+    let rc = unsafe { libc::sendmsg(fd, &raw const msg, libc::MSG_DONTWAIT) };
+    if rc < 0 {
+        Err(io::Error::last_os_error())
     } else {
-        send_slice_all(fd, header, deadline, &is_revoked)?;
-        send_slice_all(fd, payload, deadline, &is_revoked)?;
+        Ok(rc as usize)
     }
-    check_revoked_result(Ok(()), &is_revoked)
 }
 
-pub(super) fn recv_exact_io(
+pub(super) fn recv_chunk(
     fd: RawFd,
     buf: &mut [u8],
-    deadline: Instant,
-    is_revoked: impl Fn() -> bool,
-) -> Result<(), IoError> {
-    let mut offset = 0usize;
-    let mut control_words = [0u64; 64];
-    while offset < buf.len() {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-        };
-        let revents = match poll_once(fd, libc::POLLIN, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-            }
-            continue;
-        }
-        let mut iov = [libc::iovec {
-            iov_base: buf[offset..].as_mut_ptr().cast::<libc::c_void>(),
-            iov_len: buf.len() - offset,
-        }];
-        let mut msg = libc::msghdr {
-            msg_name: std::ptr::null_mut(),
-            msg_namelen: 0,
-            msg_iov: iov.as_mut_ptr(),
-            msg_iovlen: 1,
-            msg_control: control_words.as_mut_ptr().cast::<libc::c_void>(),
-            msg_controllen: size_of_val(&control_words) as libc::socklen_t,
-            msg_flags: 0,
-        };
-        #[allow(unsafe_code)]
-        // SAFETY: `msg` points to live writable `iov` and `control_words`.
-        let rc = unsafe { libc::recvmsg(fd, &raw mut msg, libc::MSG_DONTWAIT) };
-        if rc >= 0 {
-            close_unexpected_fds(&msg);
-            if is_revoked() {
-                return Err(IoError::Revoked);
-            }
-            if (msg.msg_flags & libc::MSG_CTRUNC) != 0 {
-                return check_revoked_result(Err(IoError::ControlTruncated), &is_revoked);
-            }
-            if rc == 0 {
-                return check_revoked_result(Err(IoError::Eof), &is_revoked);
-            }
-            offset += rc as usize;
-        } else {
-            let err = io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
-                continue;
-            }
-            return check_revoked_result(Err(IoError::Os(err)), &is_revoked);
-        }
+    control_words: &mut [u64; 64],
+) -> io::Result<Received> {
+    let mut iov = [libc::iovec {
+        iov_base: buf.as_mut_ptr().cast::<libc::c_void>(),
+        iov_len: buf.len(),
+    }];
+    let mut msg = libc::msghdr {
+        msg_name: std::ptr::null_mut(),
+        msg_namelen: 0,
+        msg_iov: iov.as_mut_ptr(),
+        msg_iovlen: 1,
+        msg_control: control_words.as_mut_ptr().cast::<libc::c_void>(),
+        msg_controllen: size_of_val(control_words) as libc::socklen_t,
+        msg_flags: 0,
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: `msg` points to live writable `iov` and `control_words`.
+    let rc = unsafe { libc::recvmsg(fd, &raw mut msg, libc::MSG_DONTWAIT) };
+
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
     }
-    check_revoked_result(Ok(()), &is_revoked)
+    close_unexpected_fds(&msg);
+    Ok(Received {
+        bytes: rc as usize,
+        control_truncated: msg.msg_flags & libc::MSG_CTRUNC != 0,
+    })
 }

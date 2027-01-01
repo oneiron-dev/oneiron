@@ -54,6 +54,7 @@ type Permit<'a> = dyn FnMut(Stage) -> Option<Instant> + 'a;
 type Stop<'a> = dyn Fn() -> bool + Send + Sync + 'a;
 
 /// Called once by the runner. Only its first exec gets the dedicated gate (fd 3).
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn request_exec() -> io::Result<bool> {
     linux::ask()
 }
@@ -837,7 +838,7 @@ mod linux {
             || !push_i32(&mut path, &mut pos, pid)
             || !push_bytes(&mut path, &mut pos, b"/task/")
             || !push_bytes(&mut path, &mut pos, tid)
-            || !push_bytes(&mut path, &mut pos, b"/children ")
+            || !push_bytes(&mut path, &mut pos, b"/children\0")
         {
             return;
         }
@@ -903,7 +904,7 @@ mod linux {
         let mut pos = 0usize;
         if !push_bytes(&mut path, &mut pos, b"/proc/")
             || !push_i32(&mut path, &mut pos, pid)
-            || !push_bytes(&mut path, &mut pos, b"/task ")
+            || !push_bytes(&mut path, &mut pos, b"/task\0")
         {
             return;
         }
@@ -1053,6 +1054,7 @@ mod linux {
         io::Error::new(io::ErrorKind::Unsupported, "clock guard requires Linux")
     }
 
+    #[cfg(test)]
     pub(super) fn ask() -> io::Result<bool> {
         Err(unsupported())
     }

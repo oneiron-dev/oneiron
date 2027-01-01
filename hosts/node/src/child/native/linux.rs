@@ -10,13 +10,18 @@ use super::super::linux::{
     signal_group, wait_ended,
 };
 use super::super::{ChildBudget, FENCE_NOT_PROVED, Fence, PinnedBuild};
+use super::channel::Received;
+#[cfg(test)]
+pub(super) use super::channel::check_revoked_result;
+pub(super) use super::channel::{
+    IoError, create_private_run_dir, read_stdout, readable_within, recv_exact_io, send_frame_io,
+};
 use core_base::register::Refusal;
 use std::ffi::{CString, OsStr};
-use std::fs::{DirBuilder, File, Permissions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -74,18 +79,14 @@ const MSG_NOSIGNAL: usize = 0x4000;
 const MSG_CMSG_CLOEXEC: usize = 0x4000_0000;
 
 const POLLIN: i16 = 0x1;
-const POLLOUT: i16 = 0x4;
 const POLLERR: i16 = 0x8;
 const POLLHUP: i16 = 0x10;
 const POLLRDHUP: i16 = 0x2000;
 
 const EINTR: i32 = 4;
-const EAGAIN: i32 = 11;
 
 /// Maximum Linux `sockaddr_un.sun_path` byte length (excluding trailing NUL).
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 107;
-/// Slice duration for polling loops so grant revocation is observed promptly.
-const POLL_SLICE: Duration = Duration::from_millis(25);
 
 #[repr(C)]
 struct IoVec {
@@ -250,50 +251,6 @@ pub(super) fn seal_executable(bytes: &[u8]) -> io::Result<SealedExecutable> {
 
 pub(super) fn read_sealed_executable(copy: &mut SealedExecutable) -> io::Result<Vec<u8>> {
     read_sealed(copy)
-}
-
-pub(super) fn create_private_run_dir(root: Option<&Path>) -> io::Result<PathBuf> {
-    let base = match root {
-        Some(path) => {
-            std::fs::create_dir_all(path)?;
-            std::fs::canonicalize(path)?
-        }
-        None => std::fs::canonicalize("/tmp")?,
-    };
-    let euid = current_euid();
-    for _ in 0..64 {
-        let mut rand = [0u8; 6];
-        getrandom::getrandom(&mut rand)
-            .map_err(|why| io::Error::other(format!("random run dir name failed: {why}")))?;
-        let mut name = String::with_capacity(15);
-        name.push_str("nf-");
-        for byte in rand {
-            use std::fmt::Write as _;
-            let _ = write!(&mut name, "{byte:02x}");
-        }
-        let candidate = base.join(name);
-        match DirBuilder::new().mode(0o700).create(&candidate) {
-            Ok(()) => {
-                std::fs::set_permissions(&candidate, Permissions::from_mode(0o700))?;
-                let canon = std::fs::canonicalize(&candidate)?;
-                let meta = std::fs::symlink_metadata(&canon)?;
-                if !meta.is_dir() || (meta.mode() & 0o777) != 0o700 || meta.uid() != euid {
-                    let _ = std::fs::remove_dir(&canon);
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "private run directory failed mode/owner verification",
-                    ));
-                }
-                return Ok(canon);
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate unique private run directory",
-    ))
 }
 
 pub(super) fn socket_path_for(run_dir: &Path) -> io::Result<PathBuf> {
@@ -488,28 +445,7 @@ pub(super) fn verify_socket_and_connect(
     guest_alive: impl Fn() -> bool,
 ) -> Result<UnixStream, String> {
     let euid = current_euid();
-    let dir_meta = std::fs::symlink_metadata(run_dir)
-        .map_err(|why| format!("run directory metadata failed: {why}"))?;
-    if !dir_meta.is_dir() || (dir_meta.mode() & 0o777) != 0o700 || dir_meta.uid() != euid {
-        return Err("private run directory mode or owner changed".into());
-    }
-    let sock_meta_before = std::fs::symlink_metadata(socket_path)
-        .map_err(|why| format!("socket missing or inaccessible: {why}"))?;
-    if !sock_meta_before.file_type().is_socket()
-        || (sock_meta_before.mode() & 0o777) != 0o600
-        || sock_meta_before.uid() != euid
-        || sock_meta_before.nlink() != 1
-    {
-        return Err("socket has wrong file type, mode, owner, or link count".into());
-    }
-    let before_id = (sock_meta_before.dev(), sock_meta_before.ino());
-    let stream = UnixStream::connect(socket_path)
-        .map_err(|why| format!("could not connect to child socket: {why}"))?;
-    let sock_meta_after = std::fs::symlink_metadata(socket_path)
-        .map_err(|why| format!("socket disappeared during connect: {why}"))?;
-    if (sock_meta_after.dev(), sock_meta_after.ino()) != before_id {
-        return Err("socket inode changed during connect".into());
-    }
+    let stream = super::channel::connect(run_dir, socket_path, euid)?;
     let cred = peer_cred(&stream).map_err(|why| format!("SO_PEERCRED failed: {why}"))?;
     if cred.uid != euid {
         return Err(format!(
@@ -526,7 +462,7 @@ pub(super) fn verify_socket_and_connect(
     Ok(stream)
 }
 
-fn poll_once(fd: RawFd, events: i16, timeout: Duration) -> io::Result<i16> {
+pub(super) fn poll_once(fd: RawFd, events: i16, timeout: Duration) -> io::Result<i16> {
     let mut pfd = PollFd {
         fd,
         events,
@@ -547,86 +483,11 @@ fn poll_once(fd: RawFd, events: i16, timeout: Duration) -> io::Result<i16> {
     }
 }
 
-#[derive(Debug)]
-pub(super) enum IoError {
-    Timeout,
-    TooLarge,
-    Eof,
-    Revoked,
-    ControlTruncated,
-    Os(io::Error),
-}
-
-pub(super) fn check_revoked_result<T>(
-    result: Result<T, IoError>,
-    is_revoked: &impl Fn() -> bool,
-) -> Result<T, IoError> {
-    if is_revoked() {
-        Err(IoError::Revoked)
-    } else {
-        result
-    }
-}
-
-/// Whether bytes, or the end of the peer, wait on `fd` within `timeout`; nothing is read.
-pub(super) fn readable_within(fd: RawFd, timeout: Duration) -> io::Result<bool> {
-    poll_once(fd, POLLIN, timeout).map(|revents| revents != 0)
-}
-
-pub(super) fn read_stdout(
-    fd: RawFd,
-    stop_at_newline: bool,
-    max_bytes: u64,
-    deadline: Instant,
-    is_revoked: impl Fn() -> bool,
-) -> Result<Vec<u8>, IoError> {
-    // Allow trailing CRLF before enforcing `max_bytes` on the stripped line.
-    let hard_cap = max_bytes.saturating_add(2);
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-        };
-        let revents = match poll_once(fd, POLLIN, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-            }
-            continue;
-        }
-        if revents & (POLLIN | POLLHUP | POLLERR) == 0 {
-            continue;
-        }
-        let to_read = if stop_at_newline { 1 } else { chunk.len() };
-        match call(
-            READ,
-            [fd as usize, chunk.as_mut_ptr() as usize, to_read, 0, 0],
-        ) {
-            Ok(0) => return check_revoked_result(Ok(out), &is_revoked),
-            Ok(n) => {
-                out.extend_from_slice(&chunk[..n]);
-                if out.len() as u64 > hard_cap {
-                    return check_revoked_result(Err(IoError::TooLarge), &is_revoked);
-                }
-                if stop_at_newline && out.ends_with(b"\n") {
-                    return check_revoked_result(Ok(out), &is_revoked);
-                }
-            }
-            Err(err) if err.raw_os_error() == Some(EINTR) => continue,
-            Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
-        }
-    }
+pub(super) fn read_chunk(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+    call(
+        READ,
+        [fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0],
+    )
 }
 
 fn cmsg_align(len: usize) -> usize {
@@ -640,7 +501,7 @@ pub(super) fn parse_scm_rights_fds(control: &[u8]) -> Vec<RawFd> {
     let mut pos = 0usize;
     let hdr_size = size_of::<CmsgHdr>();
     while pos.saturating_add(hdr_size) <= control.len() {
-        // The native-endian layout is the one written by send_one_byte_with_fd below.
+        // The native-endian layout is the one written by send_chunk.
         // The 16-byte header fits, but the incoming slice need not be aligned.
         let bytes = &control[pos..pos + hdr_size];
         let hdr = CmsgHdr {
@@ -678,229 +539,83 @@ fn close_unexpected_fds(control: &[u8]) {
 #[repr(C, align(8))]
 struct CmsgOneFd([u8; 24]);
 
-fn send_one_byte_with_fd(
-    fd: RawFd,
-    byte: u8,
-    attach_fd: RawFd,
-    deadline: Instant,
-    is_revoked: &impl Fn() -> bool,
-) -> Result<(), IoError> {
-    let mut b = [byte];
+pub(super) fn send_chunk(fd: RawFd, bytes: &[u8], attach_fd: Option<RawFd>) -> io::Result<usize> {
     let mut iov = [IoVec {
-        iov_base: b.as_mut_ptr(),
-        iov_len: 1,
+        iov_base: bytes.as_ptr().cast_mut(),
+        iov_len: bytes.len(),
     }];
     let mut cbuf = CmsgOneFd([0u8; 24]);
-    let cmsg_len: usize = size_of::<CmsgHdr>() + size_of::<i32>();
-    cbuf.0[0..8].copy_from_slice(&cmsg_len.to_ne_bytes());
-    cbuf.0[8..12].copy_from_slice(&SOL_SOCKET.to_ne_bytes());
-    cbuf.0[12..16].copy_from_slice(&SCM_RIGHTS.to_ne_bytes());
-    cbuf.0[16..20].copy_from_slice(&attach_fd.to_ne_bytes());
-
-    let msg = MsgHdr {
+    let mut msg = MsgHdr {
         msg_name: std::ptr::null_mut(),
         msg_namelen: 0,
         msg_iov: iov.as_mut_ptr(),
         msg_iovlen: 1,
-        msg_control: cbuf.0.as_mut_ptr(),
-        msg_controllen: cbuf.0.len(),
+        msg_control: std::ptr::null_mut(),
+        msg_controllen: 0,
+        msg_flags: 0,
+    };
+    if let Some(attach_fd) = attach_fd {
+        let cmsg_len = size_of::<CmsgHdr>() + size_of::<RawFd>();
+        cbuf.0[..8].copy_from_slice(&cmsg_len.to_ne_bytes());
+        cbuf.0[8..12].copy_from_slice(&SOL_SOCKET.to_ne_bytes());
+        cbuf.0[12..16].copy_from_slice(&SCM_RIGHTS.to_ne_bytes());
+        cbuf.0[16..20].copy_from_slice(&attach_fd.to_ne_bytes());
+        msg.msg_control = cbuf.0.as_mut_ptr();
+        msg.msg_controllen = cbuf.0.len();
+    }
+    call(
+        SENDMSG,
+        [
+            fd as usize,
+            (&raw const msg) as usize,
+            MSG_NOSIGNAL | MSG_DONTWAIT,
+            0,
+            0,
+        ],
+    )
+}
+
+pub(super) fn recv_chunk(
+    fd: RawFd,
+    buf: &mut [u8],
+    control_words: &mut [u64; 64],
+) -> io::Result<Received> {
+    let mut iov = [IoVec {
+        iov_base: buf.as_mut_ptr(),
+        iov_len: buf.len(),
+    }];
+    let control_len = size_of_val(control_words);
+    let mut msg = MsgHdr {
+        msg_name: std::ptr::null_mut(),
+        msg_namelen: 0,
+        msg_iov: iov.as_mut_ptr(),
+        msg_iovlen: 1,
+        msg_control: control_words.as_mut_ptr().cast(),
+        msg_controllen: control_len,
         msg_flags: 0,
     };
 
-    loop {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), is_revoked);
-        };
-        let revents = match poll_once(fd, POLLOUT, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), is_revoked);
-            }
-            continue;
-        }
-        match call(
-            SENDMSG,
-            [
-                fd as usize,
-                (&raw const msg) as usize,
-                MSG_NOSIGNAL | MSG_DONTWAIT,
-                0,
-                0,
-            ],
-        ) {
-            Ok(0) => return check_revoked_result(Err(IoError::Eof), is_revoked),
-            Ok(_) => return check_revoked_result(Ok(()), is_revoked),
-            Err(err) if err.raw_os_error() == Some(EINTR) => continue,
-            Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
-        }
-    }
-}
+    let bytes = call(
+        RECVMSG,
+        [
+            fd as usize,
+            (&raw mut msg) as usize,
+            MSG_CMSG_CLOEXEC | MSG_DONTWAIT,
+            0,
+            0,
+        ],
+    )?;
+    let used = msg.msg_controllen.min(control_len);
+    #[allow(unsafe_code)]
+    // SAFETY: `control_words` is initialized `[u64; 64]`; viewing `used` bytes is valid.
+    let control_bytes =
+        unsafe { std::slice::from_raw_parts(control_words.as_ptr().cast::<u8>(), used) };
+    close_unexpected_fds(control_bytes);
 
-fn send_slice_all(
-    fd: RawFd,
-    mut slice: &[u8],
-    deadline: Instant,
-    is_revoked: &impl Fn() -> bool,
-) -> Result<(), IoError> {
-    while !slice.is_empty() {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), is_revoked);
-        };
-        let revents = match poll_once(fd, POLLOUT, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), is_revoked);
-            }
-            continue;
-        }
-        let mut iov = [IoVec {
-            iov_base: slice.as_ptr().cast_mut(),
-            iov_len: slice.len(),
-        }];
-        let msg = MsgHdr {
-            msg_name: std::ptr::null_mut(),
-            msg_namelen: 0,
-            msg_iov: iov.as_mut_ptr(),
-            msg_iovlen: 1,
-            msg_control: std::ptr::null_mut(),
-            msg_controllen: 0,
-            msg_flags: 0,
-        };
-        match call(
-            SENDMSG,
-            [
-                fd as usize,
-                (&raw const msg) as usize,
-                MSG_NOSIGNAL | MSG_DONTWAIT,
-                0,
-                0,
-            ],
-        ) {
-            Ok(0) => return check_revoked_result(Err(IoError::Eof), is_revoked),
-            Ok(n) => slice = &slice[n..],
-            Err(err) if err.raw_os_error() == Some(EINTR) => continue,
-            Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
-        }
-    }
-    check_revoked_result(Ok(()), is_revoked)
-}
-
-pub(super) fn send_frame_io(
-    fd: RawFd,
-    header: &[u8; 8],
-    payload: &[u8],
-    region_fd: Option<&SealedReadOnlyFd>,
-    deadline: Instant,
-    is_revoked: impl Fn() -> bool,
-) -> Result<(), IoError> {
-    if let Some(region) = region_fd {
-        send_one_byte_with_fd(fd, header[0], region.as_raw_fd(), deadline, &is_revoked)?;
-        send_slice_all(fd, &header[1..], deadline, &is_revoked)?;
-        send_slice_all(fd, payload, deadline, &is_revoked)?;
-    } else {
-        send_slice_all(fd, header, deadline, &is_revoked)?;
-        send_slice_all(fd, payload, deadline, &is_revoked)?;
-    }
-    check_revoked_result(Ok(()), &is_revoked)
-}
-
-pub(super) fn recv_exact_io(
-    fd: RawFd,
-    buf: &mut [u8],
-    deadline: Instant,
-    is_revoked: impl Fn() -> bool,
-) -> Result<(), IoError> {
-    let mut offset = 0usize;
-    let mut control_words = [0u64; 64];
-    while offset < buf.len() {
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-        };
-        let revents = match poll_once(fd, POLLIN, remaining.min(POLL_SLICE)) {
-            Ok(revents) => revents,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
-        };
-        if is_revoked() {
-            return Err(IoError::Revoked);
-        }
-        if revents == 0 {
-            if Instant::now() >= deadline {
-                return check_revoked_result(Err(IoError::Timeout), &is_revoked);
-            }
-            continue;
-        }
-        let mut iov = [IoVec {
-            iov_base: buf[offset..].as_mut_ptr(),
-            iov_len: buf.len() - offset,
-        }];
-        let control_len = size_of_val(&control_words);
-        let mut msg = MsgHdr {
-            msg_name: std::ptr::null_mut(),
-            msg_namelen: 0,
-            msg_iov: iov.as_mut_ptr(),
-            msg_iovlen: 1,
-            msg_control: control_words.as_mut_ptr().cast(),
-            msg_controllen: control_len,
-            msg_flags: 0,
-        };
-        match call(
-            RECVMSG,
-            [
-                fd as usize,
-                (&raw mut msg) as usize,
-                MSG_CMSG_CLOEXEC | MSG_DONTWAIT,
-                0,
-                0,
-            ],
-        ) {
-            Ok(n) => {
-                let used = msg.msg_controllen.min(control_len);
-                #[allow(unsafe_code)]
-                // SAFETY: `control_words` is initialized `[u64; 64]`; viewing `used` bytes is valid.
-                let control_bytes = unsafe {
-                    std::slice::from_raw_parts(control_words.as_ptr().cast::<u8>(), used)
-                };
-                close_unexpected_fds(control_bytes);
-                if is_revoked() {
-                    return Err(IoError::Revoked);
-                }
-                if (msg.msg_flags & MSG_CTRUNC) != 0 {
-                    return check_revoked_result(Err(IoError::ControlTruncated), &is_revoked);
-                }
-                if n == 0 {
-                    return check_revoked_result(Err(IoError::Eof), &is_revoked);
-                }
-                offset += n;
-            }
-            Err(err) if err.raw_os_error() == Some(EINTR) => continue,
-            Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
-        }
-    }
-    check_revoked_result(Ok(()), &is_revoked)
+    Ok(Received {
+        bytes,
+        control_truncated: msg.msg_flags & MSG_CTRUNC != 0,
+    })
 }
 
 #[cfg(test)]

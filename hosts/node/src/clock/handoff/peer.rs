@@ -1,11 +1,11 @@
 //! A protected pathname is provisioned for one person. The peer's JSON does not
-//! authenticate it: check both ends of the connect, including Linux peer credentials.
+//! authenticate it: check both ends of the connect, including peer credentials.
+use super::credentials::peer_uid;
 use super::{Acceptance, Binding, Fault, Profile, Receiver, Reply, Request};
 use crate::clock::{ClockError, ClockResult, canon_profile, current_euid, valid};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -55,28 +55,6 @@ pub(super) fn validate(p: &Profile) -> ClockResult<()> {
     Ok(())
 }
 
-fn operator_peer(s: &UnixStream) -> bool {
-    unsafe extern "C" {
-        fn getsockopt(fd: i32, level: i32, opt: i32, value: *mut i32, len: *mut u32) -> i32;
-    }
-    const SOL_SOCKET: i32 = 1;
-    const SO_PEERCRED: i32 = 17;
-    let mut cred = [0u32; 3];
-    let size = std::mem::size_of_val(&cred) as u32;
-    let mut len = size;
-    // SAFETY: live fd; Linux ucred is pid, uid, gid, each one 32-bit word.
-    let rc = unsafe {
-        getsockopt(
-            s.as_raw_fd(),
-            SOL_SOCKET,
-            SO_PEERCRED,
-            cred.as_mut_ptr().cast(),
-            &mut len,
-        )
-    };
-    rc == 0 && len == size && cred[1] == current_euid()
-}
-
 pub(super) fn connect(p: &Profile, r: &Receiver) -> Result<UnixStream, Fault> {
     if !p.receivers.contains(r) {
         return Err(Fault::NoReceiver);
@@ -84,7 +62,7 @@ pub(super) fn connect(p: &Profile, r: &Receiver) -> Result<UnixStream, Fault> {
     let new = p.new.canonicalize().map_err(|_| Fault::Unavailable)?;
     let before = endpoint(&r.socket, &new).ok_or(Fault::NoReceiver)?;
     let stream = UnixStream::connect(&r.socket).map_err(|_| Fault::NoReceiver)?;
-    if !operator_peer(&stream) || endpoint(&r.socket, &new) != Some(before) {
+    if peer_uid(&stream).ok() != Some(current_euid()) || endpoint(&r.socket, &new) != Some(before) {
         return Err(Fault::Denied);
     }
     Ok(stream)
@@ -168,7 +146,7 @@ mod tests {
         assert!(directory_ok(false, 65534, 0o755));
         assert!(directory_ok(false, current_euid(), 0o1777));
         // Use a short, canonical base for the socket; vary the ancestors we own.
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = tempfile::tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let parent = root.path().join("private");
         let new = root.path().join("new");
         fs::create_dir(&parent).unwrap();

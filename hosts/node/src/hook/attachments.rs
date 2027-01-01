@@ -1,12 +1,6 @@
-//! THE FILES DROPPED INTO A TURN REACH ITS READER (row hook-start-fetches-turn-files): a turn a start shows whole (the
-//! Owner's words, an answer to the person's asks, a recalled turn) may hold file parts (the read's `turn_files`). Each
-//! part the reader is shown, of a kind an agent opens ([`fetched_kind`]) and of at most [`ATTACHMENT_BYTES_MAX`], is
-//! read (`talk.read.turn_file`, in stretches of at most [`ATTACHMENT_PIECE_BYTES`], several in one request), checked
-//! against its length and its hash, and written to the turn's own folder in the attachment directory ([`base_dir`]).
-//! One line under the turn names each part: its name, its kind, its length and the file's absolute path, or why it was
-//! not fetched. A start fetches at most [`ATTACHMENT_FILES_MAX`] files and [`ATTACHMENT_START_BYTES_MAX`] bytes; past
-//! that a part is named, not fetched. A file already there with the right length and hash is not fetched again. No
-//! failure here fails the start: it is the part's line.
+//! A start fetches only files it shows (row hook-start-fetches-turn-files). Missing,
+//! hidden and failed parts get a line of their own and never fail the start.
+//! Reuse a file only after checking its owner, mode, length and hash.
 use super::*;
 use std::fs;
 use std::io::{self, Write};
@@ -53,7 +47,7 @@ const READ_FILE: &str = "talk.read.turn_file";
 
 /// What the read gives of a part's file now (pack-talk `FileState`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum FileSeen {
+enum FileSeen {
     Shown(FileFacts),
     Withheld,
     Erased,
@@ -63,22 +57,22 @@ pub(super) enum FileSeen {
 
 /// The facts of a part's file (pack-talk `FileFacts`), without its bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FileFacts {
-    pub(super) name: String,
-    pub(super) media_type: String,
-    pub(super) bytes: u64,
+struct FileFacts {
+    name: String,
+    media_type: String,
+    bytes: u64,
     /// The plain BLAKE3 hash of the bytes (`BlobHash`); none when the read gives it in a form not read here.
-    pub(super) hash: Option<[u8; 32]>,
+    hash: Option<[u8; 32]>,
 }
 
 /// One file part of a turn, as its read names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FilePart {
+struct FilePart {
     /// Its id, as `talk.read.turn_file` takes it.
-    pub(super) part: Value,
+    part: Value,
     /// The turn's message it stands before.
-    pub(super) order: u64,
-    pub(super) file: FileSeen,
+    order: u64,
+    file: FileSeen,
 }
 
 /// The file parts of the turns a start read, and the lines of those it looked at.
@@ -96,9 +90,40 @@ pub(super) struct Attachments {
 impl Attachments {
     /// Notes the parts that a read's `turn_files` names (absent: none).
     pub(super) fn record(&mut self, turn_files: Option<&Value>) {
-        for (turn, parts) in parts_of(turn_files) {
-            self.seen.insert(turn, parts);
+        self.seen.extend(parts_of(turn_files));
+    }
+
+    /// Cache hits and downloads consume the same per-start allowance. Check it before
+    /// opening a cache file or making the turn's folder (H-9).
+    fn reserve(
+        &mut self,
+        base: &Result<PathBuf, String>,
+        turn: &str,
+        name: &str,
+        facts: &FileFacts,
+    ) -> Result<PathBuf, String> {
+        if !fetched_kind(&facts.media_type) {
+            return Err("a kind not fetched".into());
         }
+        if facts.bytes > ATTACHMENT_BYTES_MAX {
+            return Err(format!("too large (over {ATTACHMENT_BYTES_MAX} bytes)"));
+        }
+        if facts.hash.is_none() {
+            return Err("the part names no hash".into());
+        }
+        if self.fetched >= ATTACHMENT_FILES_MAX
+            || self.fetched_bytes.saturating_add(facts.bytes) > ATTACHMENT_START_BYTES_MAX
+        {
+            return Err(format!(
+                "a start fetches at most {ATTACHMENT_FILES_MAX} files and {ATTACHMENT_START_BYTES_MAX} bytes"
+            ));
+        }
+        let base = base.as_ref().map_err(String::clone)?;
+        let dir = own_dir(base, &turn_folder(turn))
+            .map_err(|e| format!("the turn's folder is not made: {e}"))?;
+        self.fetched += 1;
+        self.fetched_bytes += facts.bytes;
+        Ok(dir.join(name))
     }
 
     /// Whether a turn read whole holds at least one shown file part (withheld/erased-only turns do not wake, L-1).
@@ -128,7 +153,7 @@ pub(super) fn files_of<'a>(lines: &'a BTreeMap<String, Vec<String>>, turn: &Valu
 }
 
 /// The parts of each turn that a read's `turn_files` names, by the turn's id.
-pub(super) fn parts_of(turn_files: Option<&Value>) -> BTreeMap<String, Vec<FilePart>> {
+fn parts_of(turn_files: Option<&Value>) -> BTreeMap<String, Vec<FilePart>> {
     let mut found = BTreeMap::new();
     for files in turn_files.and_then(Value::as_array).into_iter().flatten() {
         let Some(turn) = files["turn"].as_str() else {
@@ -148,46 +173,46 @@ pub(super) fn parts_of(turn_files: Option<&Value>) -> BTreeMap<String, Vec<FileP
 }
 
 fn file_seen(file: &Value) -> FileSeen {
-    match file {
-        Value::String(word) if word == "Withheld" => FileSeen::Withheld,
-        Value::String(word) if word == "Erased" => FileSeen::Erased,
-        Value::Object(o) if o.contains_key("Withheld") => FileSeen::Withheld,
-        Value::Object(o) if o.contains_key("Erased") => FileSeen::Erased,
-        Value::Object(o) => match o.get("Shown") {
-            Some(facts) => match (
-                facts["name"].as_str(),
-                facts["media_type"].as_str(),
-                facts["bytes"].as_u64(),
-            ) {
-                (Some(name), Some(media_type), Some(bytes)) => FileSeen::Shown(FileFacts {
-                    name: name.to_owned(),
-                    media_type: media_type.to_owned(),
-                    bytes,
-                    hash: hash_of(&facts["hash"]),
-                }),
-                _ => FileSeen::Unknown,
-            },
-            None => FileSeen::Unknown,
-        },
+    if file == "Withheld" || file.get("Withheld").is_some() {
+        return FileSeen::Withheld;
+    }
+    if file == "Erased" || file.get("Erased").is_some() {
+        return FileSeen::Erased;
+    }
+    let facts = &file["Shown"];
+    match (
+        facts["name"].as_str(),
+        facts["media_type"].as_str(),
+        facts["bytes"].as_u64(),
+    ) {
+        (Some(name), Some(media_type), Some(bytes)) => FileSeen::Shown(FileFacts {
+            name: name.to_owned(),
+            media_type: media_type.to_owned(),
+            bytes,
+            hash: hash_of(&facts["hash"]),
+        }),
         _ => FileSeen::Unknown,
     }
 }
 
-/// A hash of 32 bytes as the door writes it: a list of 32 numbers, or 64 hex digits.
+fn byte_list(values: &[Value]) -> Option<Vec<u8>> {
+    values
+        .iter()
+        .map(|byte| u8::try_from(byte.as_u64()?).ok())
+        .collect()
+}
+
+/// The door sends either 32 numbers or their canonical lowercase hex.
 fn hash_of(hash: &Value) -> Option<[u8; 32]> {
-    let bytes = match hash {
-        Value::Array(items) => items
-            .iter()
-            .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
-            .collect::<Option<Vec<u8>>>()?,
-        Value::String(hex) => core_base::hex::decode_vec(hex)?,
-        _ => return None,
-    };
-    bytes.try_into().ok()
+    match hash {
+        Value::Array(items) if items.len() == 32 => byte_list(items)?.try_into().ok(),
+        Value::String(hex) => core_base::hex::decode(hex),
+        _ => None,
+    }
 }
 
 /// Whether a start fetches a file of this media type: explicit safe allowlist only (L-2).
-pub(super) fn fetched_kind(media_type: &str) -> bool {
+fn fetched_kind(media_type: &str) -> bool {
     let kind = media_type
         .split(';')
         .next()
@@ -199,7 +224,7 @@ pub(super) fn fetched_kind(media_type: &str) -> bool {
 
 /// The name a file of the vault is written under: `[A-Za-z0-9._-]` kept and every other character made `-`, no
 /// leading dot, at most [`NAME_BYTES_MAX`] bytes (its extension kept when it is cut), never empty, `.` or `..`.
-pub(super) fn sanitized_name(name: &str) -> String {
+fn sanitized_name(name: &str) -> String {
     let mapped: String = name
         .chars()
         .map(|c| {
@@ -210,22 +235,19 @@ pub(super) fn sanitized_name(name: &str) -> String {
             }
         })
         .collect();
-    let mut kept = mapped.trim_start_matches('.').to_owned();
-    if kept.len() > NAME_BYTES_MAX {
-        let extension = kept
-            .rfind('.')
-            .map(|at| kept[at..].to_owned())
-            .filter(|ext| ext.len() > 1 && ext.len() <= 16);
-        kept = match extension {
-            Some(ext) => format!("{}{ext}", &kept[..NAME_BYTES_MAX - ext.len()]),
-            None => kept[..NAME_BYTES_MAX].to_owned(),
-        };
+    let kept = mapped.trim_start_matches('.');
+    if kept.is_empty() {
+        return "file".to_owned();
     }
-    if kept.is_empty() || kept == "." || kept == ".." {
-        "file".to_owned()
-    } else {
-        kept
+    if kept.len() <= NAME_BYTES_MAX {
+        return kept.to_owned();
     }
+    let extension = kept
+        .rfind('.')
+        .map(|at| &kept[at..])
+        .filter(|ext| (2..=16).contains(&ext.len()))
+        .unwrap_or_default();
+    format!("{}{extension}", &kept[..NAME_BYTES_MAX - extension.len()])
 }
 
 /// The user this process runs as.
@@ -320,46 +342,44 @@ fn write_gitignore(dir: &Path) {
     }
 }
 
-/// Where a start keeps the files it fetches: an existing directory (`root`) and the folders under it that are this
-/// start's own (`levels`, made private where they are not, never reached through a link).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Base {
-    root: PathBuf,
-    levels: Vec<&'static str>,
-    strict_root: bool,
+enum Base {
+    Explicit(PathBuf),
+    Workspace(PathBuf),
+    Key(PathBuf),
 }
 
 impl Base {
-    /// The directory itself.
-    pub(super) fn path(&self) -> PathBuf {
-        self.levels
-            .iter()
-            .fold(self.root.clone(), |at, level| at.join(level))
+    fn path(&self) -> PathBuf {
+        match self {
+            Self::Explicit(path) => path.clone(),
+            Self::Workspace(path) => path.join(WORKSPACE_FOLDER).join(ATTACHMENTS),
+            Self::Key(path) => path.join(ATTACHMENTS),
+        }
     }
 
-    /// The directory, made where it is not: enforces symlink, ownership, and `0700` checks on `ONEIRON_ATTACHMENTS_DIR`
-    /// and every managed subdirectory (H-8), and places a `.gitignore` guard inside the attachments folder (H-7).
+    /// Managed attachment folders must be private even when their parents
+    /// are shared, including an explicit override (H-8).
     fn made(&self) -> io::Result<PathBuf> {
-        let mut at = if self.strict_root {
-            ensure_strict_root(&self.root)?
-        } else {
-            check_own_dir(&self.root, false)?;
-            self.root.clone()
+        let dir = match self {
+            Self::Explicit(root) => ensure_strict_root(root)?,
+            Self::Workspace(root) => {
+                check_own_dir(root, false)?;
+                let owned = own_dir_checked(root, WORKSPACE_FOLDER, false)?;
+                own_dir(&owned, ATTACHMENTS)?
+            }
+            Self::Key(root) => {
+                check_own_dir(root, false)?;
+                own_dir(root, ATTACHMENTS)?
+            }
         };
-        for level in &self.levels {
-            let require_private = *level != WORKSPACE_FOLDER;
-            at = own_dir_checked(&at, level, require_private)?;
-        }
-        write_gitignore(&at);
-        Ok(at)
+        write_gitignore(&dir);
+        Ok(dir)
     }
 }
 
-/// THE ATTACHMENT DIRECTORY: `ONEIRON_ATTACHMENTS_DIR` (`set`) when it is set; else `<cwd>/.oneiron/attachments` when
-/// the hook's working directory (`cwd`: the hook input's `cwd`, else the process's) is an absolute non-symlink
-/// directory owned by this user with no `..` segments and not `/`; else `<key folder>/attachments`; none without a key
-/// folder.
-pub(super) fn base_dir(
+/// Invalid explicit settings never fall through to an implicit destination.
+fn base_dir(
     set: Option<&std::ffi::OsStr>,
     cwd: Option<&Path>,
     folder: Option<&Path>,
@@ -369,39 +389,18 @@ pub(super) fn base_dir(
             return None;
         }
         let root = std::path::absolute(set).ok()?;
-        if has_parent_dir(&root) {
-            return None;
-        }
-        return Some(Base {
-            root,
-            levels: Vec::new(),
-            strict_root: true,
-        });
+        return (!has_parent_dir(&root)).then_some(Base::Explicit(root));
     }
-    let workspace = cwd.filter(|cwd| {
+    if let Some(cwd) = cwd.filter(|cwd| {
         cwd.is_absolute()
             && cwd.parent().is_some()
             && !has_parent_dir(cwd)
-            && fs::symlink_metadata(cwd)
-                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir() && m.uid() == own_uid())
-    });
-    if let Some(cwd) = workspace {
-        let levels = vec![WORKSPACE_FOLDER, ATTACHMENTS];
-        return Some(Base {
-            root: cwd.to_path_buf(),
-            levels,
-            strict_root: false,
-        });
+            && check_own_dir(cwd, false).is_ok()
+    }) {
+        return Some(Base::Workspace(cwd.to_path_buf()));
     }
     let root = std::path::absolute(folder?).ok()?;
-    if has_parent_dir(&root) {
-        return None;
-    }
-    Some(Base {
-        root,
-        levels: vec![ATTACHMENTS],
-        strict_root: false,
-    })
+    (!has_parent_dir(&root)).then_some(Base::Key(root))
 }
 
 /// The folder `parent/name`, made here (0700) when it is not there: a link there, what is not a directory of this
@@ -498,7 +497,7 @@ fn file_names(parts: &[FilePart]) -> Vec<String> {
 }
 
 /// The line that names a part's file.
-pub(super) fn file_line(facts: &FileFacts, said: &str) -> String {
+fn file_line(facts: &FileFacts, said: &str) -> String {
     format!(
         "  [file] {} ({}, {} bytes): {said}",
         one_line(&facts.name, 200),
@@ -563,43 +562,60 @@ struct Wanted {
     path: PathBuf,
     facts: FileFacts,
     got: Vec<u8>,
-    failed: Option<String>,
     line: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct Piece {
+    file: usize,
+    from: u64,
+    len: u64,
+}
+
 impl Wanted {
-    /// Verifies and flushes the completed file to disk immediately, releasing `got` so peak RAM stays bounded to one
-    /// file at a time rather than buffering all `ATTACHMENT_START_BYTES_MAX` bytes simultaneously (H-9).
-    fn finish(&mut self) {
-        if self.line.is_some() {
-            return;
+    fn append(&mut self, piece: Piece, read: &Value) -> Result<(), String> {
+        if let Some(total) = read.pointer("/output/total").and_then(Value::as_u64)
+            && total != self.facts.bytes
+        {
+            return Err(format!(
+                "the door names {total} bytes of the file, the part {}",
+                self.facts.bytes
+            ));
         }
-        let kept = match &self.failed {
-            Some(why) => Err(why.clone()),
-            None => match not_the_file(&self.got, &self.facts) {
-                Some(why) => Err(why),
-                None => frame::replace(&self.path, &self.got).map_err(|e| {
-                    format!("it could not be written to {}: {e}", self.path.display())
-                }),
-            },
-        };
-        self.got = Vec::new();
-        self.line = Some(match kept {
-            Ok(()) => file_line(&self.facts, &self.path.display().to_string()),
-            Err(why) => file_line(&self.facts, &format!("not fetched, {why}")),
-        });
+        let bytes = read_bytes(read)?;
+        let Piece { from, len, .. } = piece;
+        if bytes.len() as u64 != len || self.got.len() as u64 != from {
+            return Err(format!(
+                "the door gave {} bytes from byte {from}, {len} were asked",
+                bytes.len()
+            ));
+        }
+        self.got.extend_from_slice(&bytes);
+        Ok(())
     }
 
-    /// Its line: already materialized by [`Self::finish`] during streaming fetch.
-    fn kept_line(&self) -> String {
-        if let Some(line) = &self.line {
-            return line.clone();
-        }
-        let why = self
-            .failed
-            .clone()
-            .unwrap_or_else(|| "the file was not finished".to_owned());
-        file_line(&self.facts, &format!("not fetched, {why}"))
+    /// Release bytes as each file finishes. Holding all completed files
+    /// until the last reply would cost the entire start budget (H-9).
+    fn finish(&mut self, status: Result<(), String>) {
+        let got = std::mem::take(&mut self.got);
+        let stored = status.and_then(|()| {
+            if let Some(why) = not_the_file(&got, &self.facts) {
+                return Err(why);
+            }
+            frame::replace(&self.path, &got)
+                .map_err(|e| format!("it could not be written to {}: {e}", self.path.display()))
+        });
+        let said = match stored {
+            Ok(()) => self.path.display().to_string(),
+            Err(why) => format!("not fetched, {why}"),
+        };
+        self.line = Some(file_line(&self.facts, &said));
+    }
+
+    fn kept_line(&mut self) -> String {
+        self.line
+            .take()
+            .unwrap_or_else(|| file_line(&self.facts, "not fetched, the file was not finished"))
     }
 }
 
@@ -619,11 +635,7 @@ fn read_bytes(read: &Value) -> Result<Vec<u8>, String> {
     }
     let bytes = read.pointer("/output/bytes").and_then(Value::as_array);
     let bytes = bytes.ok_or_else(|| format!("{READ_FILE} gave no bytes"))?;
-    bytes
-        .iter()
-        .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
-        .collect::<Option<Vec<u8>>>()
-        .ok_or_else(|| format!("{READ_FILE} gave bytes this host does not read"))
+    byte_list(bytes).ok_or_else(|| format!("{READ_FILE} gave bytes this host does not read"))
 }
 
 impl Hook {
@@ -635,25 +647,24 @@ impl Hook {
         self.attachments.borrow_mut().record(files);
     }
 
-    /// FETCHES THE FILES OF THE TURNS SHOWN (row hook-start-fetches-turn-files): for each of `turns` (the turns of
-    /// `room` a start shows) that holds file parts by its read and was not looked at yet, its `[file]` lines; the files
-    /// to fetch are read in as few requests as their bytes allow. Nothing is said when none of them holds a file.
+    /// Keep first appearance order even when some parts are already cached or hidden.
+    /// A turn shown twice consumes its allowance only once.
     pub(super) fn attach_files(&self, room: &str, turns: &[&Value]) {
-        let mut todo: Vec<(String, Vec<FilePart>)> = Vec::new();
-        {
+        let todo: Vec<_> = {
             let at = self.attachments.borrow();
-            for turn in turns {
-                let Some(id) = turn["turn"].as_str() else {
-                    continue;
-                };
-                if at.lines.contains_key(id) || todo.iter().any(|(t, _)| t == id) {
-                    continue;
-                }
-                if let Some(parts) = at.seen.get(id).filter(|p| !p.is_empty()) {
-                    todo.push((id.to_owned(), parts.clone()));
-                }
-            }
-        }
+            let mut seen = BTreeSet::new();
+            turns
+                .iter()
+                .filter_map(|turn| {
+                    let id = turn["turn"].as_str()?;
+                    if at.lines.contains_key(id) || !seen.insert(id) {
+                        return None;
+                    }
+                    let parts = at.seen.get(id).filter(|parts| !parts.is_empty())?;
+                    Some((id, parts.clone()))
+                })
+                .collect()
+        };
         if todo.is_empty() {
             return;
         }
@@ -673,8 +684,8 @@ impl Hook {
         let mut wanted: Vec<Wanted> = Vec::new();
         let mut planned: Vec<(String, Vec<Planned>)> = Vec::new();
         let mut at = self.attachments.borrow_mut();
-        for (turn, parts) in &todo {
-            let names = file_names(parts);
+        for (turn, parts) in todo {
+            let names = file_names(&parts);
             let keep_names: BTreeSet<String> = parts
                 .iter()
                 .zip(&names)
@@ -683,21 +694,19 @@ impl Hook {
                 })
                 .collect();
             let mut lines = Vec::new();
-            for (place, (part, name)) in parts.iter().zip(names).enumerate() {
-                let facts = match &part.file {
+            for (place, (part, name)) in parts.into_iter().zip(names).enumerate() {
+                let facts = match part.file {
                     FileSeen::Shown(facts) => facts,
-                    FileSeen::Withheld => {
+                    hidden @ (FileSeen::Withheld | FileSeen::Erased) => {
                         if let Ok(base_dir) = base.as_ref() {
                             purge_cached_part(base_dir, turn, part.order, place, &keep_names);
                         }
-                        lines.push(Planned::Line(unnamed_line(&part.part, "withheld")));
-                        continue;
-                    }
-                    FileSeen::Erased => {
-                        if let Ok(base_dir) = base.as_ref() {
-                            purge_cached_part(base_dir, turn, part.order, place, &keep_names);
-                        }
-                        lines.push(Planned::Line(unnamed_line(&part.part, "erased")));
+                        let why = if hidden == FileSeen::Withheld {
+                            "withheld"
+                        } else {
+                            "erased"
+                        };
+                        lines.push(Planned::Line(unnamed_line(&part.part, why)));
                         continue;
                     }
                     FileSeen::Unknown => {
@@ -706,72 +715,34 @@ impl Hook {
                         continue;
                     }
                 };
-                let not =
-                    |why: &str| Planned::Line(file_line(facts, &format!("not fetched, {why}")));
-                if !fetched_kind(&facts.media_type) {
-                    lines.push(not("a kind not fetched"));
-                    continue;
-                }
-                if facts.bytes > ATTACHMENT_BYTES_MAX {
-                    lines.push(not(&format!(
-                        "too large (over {ATTACHMENT_BYTES_MAX} bytes)"
-                    )));
-                    continue;
-                }
-                if facts.hash.is_none() {
-                    lines.push(not("the part names no hash"));
-                    continue;
-                }
-                // Enforce the per-start budget BEFORE touching disk or creating turn folders (H-9).
-                if at.fetched >= ATTACHMENT_FILES_MAX
-                    || at.fetched_bytes.saturating_add(facts.bytes) > ATTACHMENT_START_BYTES_MAX
-                {
-                    lines.push(not(&format!(
-                        "a start fetches at most {ATTACHMENT_FILES_MAX} files and {ATTACHMENT_START_BYTES_MAX} bytes"
-                    )));
-                    continue;
-                }
-                // Check an existing private turn folder for a cached hit before creating directories.
-                if let Ok(base_dir) = base.as_ref() {
-                    let existing_dir = base_dir.join(turn_folder(turn));
-                    let cached = existing_dir.join(&name);
-                    if check_own_dir(&existing_dir, true).is_ok()
-                        && already_there(&cached, facts.bytes, facts.hash.as_ref())
-                    {
-                        at.fetched += 1;
-                        at.fetched_bytes += facts.bytes;
+                let path = match at.reserve(&base, turn, &name, &facts) {
+                    Ok(path) => path,
+                    Err(why) => {
                         lines.push(Planned::Line(file_line(
-                            facts,
-                            &cached.display().to_string(),
+                            &facts,
+                            &format!("not fetched, {why}"),
                         )));
                         continue;
                     }
-                }
-                let dir = base.as_ref().map_err(String::clone).and_then(|base| {
-                    own_dir(base, &turn_folder(turn))
-                        .map_err(|e| format!("the turn's folder is not made: {e}"))
-                });
-                let path = match dir {
-                    Ok(dir) => dir.join(&name),
-                    Err(why) => {
-                        lines.push(not(&why));
-                        continue;
-                    }
                 };
-                at.fetched += 1;
-                at.fetched_bytes += facts.bytes;
+                if already_there(&path, facts.bytes, facts.hash.as_ref()) {
+                    lines.push(Planned::Line(file_line(
+                        &facts,
+                        &path.display().to_string(),
+                    )));
+                    continue;
+                }
                 lines.push(Planned::Fetch(wanted.len()));
                 wanted.push(Wanted {
-                    turn: turn.clone(),
-                    part: part.part.clone(),
+                    turn: turn.to_owned(),
+                    part: part.part,
                     path,
-                    facts: facts.clone(),
+                    facts,
                     got: Vec::new(),
-                    failed: None,
                     line: None,
                 });
             }
-            planned.push((turn.clone(), lines));
+            planned.push((turn.to_owned(), lines));
         }
         drop(at);
         self.fetch(room, &mut wanted);
@@ -788,120 +759,72 @@ impl Hook {
     /// Reads the bytes of every file `wanted`, each in stretches of at most [`ATTACHMENT_PIECE_BYTES`], the reads of
     /// at most [`REQUEST_BYTES`] in one request at the door. A failure is the file's.
     fn fetch(&self, room: &str, wanted: &mut [Wanted]) {
-        // (file, from, len) of every read, in order.
-        let mut pieces: Vec<(usize, u64, u64)> = Vec::new();
-        for (n, w) in wanted.iter().enumerate() {
-            let mut from = 0;
-            while from < w.facts.bytes {
+        let mut pieces = Vec::new();
+        for (file, w) in wanted.iter().enumerate() {
+            // Even an empty file needs an authorized read.
+            for from in (0..w.facts.bytes.max(1)).step_by(ATTACHMENT_PIECE_BYTES as usize) {
                 let len = ATTACHMENT_PIECE_BYTES.min(w.facts.bytes - from);
-                pieces.push((n, from, len));
-                from += len;
-            }
-            if w.facts.bytes == 0 {
-                pieces.push((n, 0, 0));
+                pieces.push(Piece { file, from, len });
             }
         }
         let mut rest = pieces.as_slice();
         while !rest.is_empty() {
-            let mut asked = 0;
+            let mut requested = 0;
             let take = rest
                 .iter()
-                .take_while(|(_, _, len)| {
-                    let fits = asked == 0 || asked + len <= REQUEST_BYTES;
-                    asked += len;
-                    fits
+                .take_while(|part| {
+                    requested += part.len;
+                    requested <= REQUEST_BYTES
                 })
                 .count()
                 .max(1);
-            let (now, later) = rest.split_at(take);
+            let (batch, later) = rest.split_at(take);
             rest = later;
-            let now: Vec<&(usize, u64, u64)> = now
+            let now: Vec<_> = batch
                 .iter()
-                .filter(|(n, _, _)| wanted[*n].failed.is_none())
+                .copied()
+                .filter(|p| wanted[p.file].line.is_none())
                 .collect();
             if now.is_empty() {
                 continue;
             }
-            if Deadline::remaining().is_some_and(|left| left < Duration::from_secs(1)) {
-                for (n, _, _) in &now {
-                    wanted[*n].failed = Some("the start had no time left for it".into());
-                }
-                continue;
-            }
-            let args: Vec<String> = now
-                .iter()
-                .map(|(n, from, len)| {
-                    json!({"room": room, "turn": wanted[*n].turn, "part": wanted[*n].part,
-                        "from": from, "len": len})
-                    .to_string()
-                })
-                .collect();
-            let told = match self.told(args.len()) {
-                Ok(told) => told,
-                Err(e) => {
-                    for (n, _, _) in &now {
-                        wanted[*n].failed = Some(e.clone());
-                    }
-                    continue;
-                }
-            };
-            let params: Vec<String> = args
-                .iter()
-                .zip(&told)
-                .map(|(args, told)| self.params(READ_FILE, args, Some(told)))
-                .collect();
-            let answers = match door::ask_calls(&self.door, &params) {
-                Ok(answers) => answers,
-                Err(e) => {
-                    for (n, _, _) in &now {
-                        wanted[*n].failed = Some(format!("{READ_FILE}: {e}"));
-                    }
-                    continue;
-                }
-            };
-            for ((((n, from, len), args), told), answer) in
-                now.iter().zip(&args).zip(&told).zip(answers)
+            let answers = if Deadline::remaining().is_some_and(|left| left < Duration::from_secs(1))
             {
-                let w = &mut wanted[*n];
-                if w.failed.is_some() {
-                    continue;
+                Err("the start had no time left for it".into())
+            } else {
+                let args = now
+                    .iter()
+                    .map(|p| {
+                        let w = &wanted[p.file];
+                        json!({
+                            "room": room, "turn": w.turn, "part": w.part,
+                            "from": p.from, "len": p.len,
+                        })
+                        .to_string()
+                    })
+                    .collect();
+                self.read_many(self.place.as_deref(), READ_FILE, args)
+            };
+            match answers {
+                Ok(replies) => {
+                    for (piece, reply) in now.into_iter().zip(replies) {
+                        let w = &mut wanted[piece.file];
+                        let result = reply.and_then(|read| w.append(piece, &read));
+                        if result.is_err() || w.got.len() as u64 == w.facts.bytes {
+                            w.finish(result);
+                        }
+                    }
                 }
-                let read = self
-                    .answered(READ_FILE, args, told, answer)
-                    .and_then(|read| {
-                        let total = read.pointer("/output/total").and_then(Value::as_u64);
-                        if total.is_some_and(|total| total != w.facts.bytes) {
-                            return Err(format!(
-                                "the door names {} bytes of the file, the part {}",
-                                total.unwrap_or_default(),
-                                w.facts.bytes
-                            ));
-                        }
-                        read_bytes(&read)
-                    });
-                match read {
-                    Ok(bytes) if bytes.len() as u64 == *len && w.got.len() as u64 == *from => {
-                        w.got.extend_from_slice(&bytes);
-                        if w.got.len() as u64 == w.facts.bytes {
-                            w.finish();
-                        }
-                    }
-                    Ok(bytes) => {
-                        w.failed = Some(format!(
-                            "the door gave {} bytes from byte {from}, {len} were asked",
-                            bytes.len()
-                        ));
-                        w.finish();
-                    }
-                    Err(e) => {
-                        w.failed = Some(e);
-                        w.finish();
+                Err(why) => {
+                    for piece in now {
+                        wanted[piece.file].finish(Err(why.clone()));
                     }
                 }
             }
         }
-        for w in wanted.iter_mut() {
-            w.finish();
+        // A short batch still has to pass length and hash checks.
+        for w in wanted.iter_mut().filter(|w| w.line.is_none()) {
+            w.finish(Ok(()));
         }
     }
 }

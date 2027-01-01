@@ -61,8 +61,8 @@ pub mod handoff;
 pub mod native;
 pub mod returns;
 
+use crate::vault_ids::whole_id;
 use ClockError::{Busy, InvalidProfile, Unavailable};
-use core_base::Id;
 use core_gate::types::CallId;
 use core_rows::scope::Place;
 use guard::{Cause, Stage};
@@ -259,9 +259,7 @@ fn open_key(key: &Path) -> ClockResult<OwnKey> {
 }
 
 fn id(s: &str) -> bool {
-    core_base::hex::decode_vec_any_case(s)
-        .and_then(|b| Id::from_stored(&b))
-        .is_some_and(|i| i.to_hex() == s)
+    whole_id(s).is_some()
 }
 
 struct NoDupJson(Value);
@@ -1781,56 +1779,37 @@ fn default_notice(requested: &str, resolved: Option<&str>) -> String {
     format!("Wake entry {req_text} is not on your list; running {res_text}.")
 }
 
-fn pick_from_list<'a>(
-    list: &'a [ModelEntry],
-    requested: Option<&str>,
-) -> (&'a ModelEntry, Option<&'static str>) {
-    match requested {
-        None => (&list[0], None),
-        Some("") => (&list[0], Some("invalid-entry")),
-        Some(name) => list
-            .iter()
-            .find(|item| item.name == name)
-            .map_or((&list[0], Some("entry-not-listed")), |found| (found, None)),
-    }
-}
-
-fn legacy_default_reason(requested: Option<&str>) -> Option<&'static str> {
-    match requested {
-        None => None,
-        Some("") => Some("invalid-entry"),
-        Some(_) => Some("entry-not-listed"),
-    }
-}
-
 fn resolve_entry(entries: Option<&[ModelEntry]>, requested: Option<String>) -> ResolvedEntry {
-    let mut opening_lines = Vec::new();
-    let (entry, model, default_reason) = match entries {
-        Some(list) => {
-            opening_lines.extend(
-                list.iter()
-                    .map(|item| format!("Wake entry {}: {}", item.name, item.when)),
-            );
-            let (chosen, reason) = pick_from_list(list, requested.as_deref());
-            (
-                Some(chosen.name.clone()),
-                Some(chosen.args[1].clone()),
-                reason,
-            )
-        }
-        None => (None, None, legacy_default_reason(requested.as_deref())),
-    };
-    if let (Some(_), Some(req)) = (default_reason, requested.as_deref()) {
-        opening_lines.push(default_notice(req, entry.as_deref()));
-    }
+    let list = entries.unwrap_or_default();
+    let mut opening_lines: Vec<_> = list
+        .iter()
+        .map(|item| format!("Wake entry {}: {}", item.name, item.when))
+        .collect();
+    let matched = requested
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .and_then(|name| list.iter().find(|item| item.name == name));
+    let chosen = matched.or_else(|| list.first());
+    let default_reason = requested
+        .as_deref()
+        .filter(|_| matched.is_none())
+        .map(|name| {
+            opening_lines.push(default_notice(name, chosen.map(|item| item.name.as_str())));
+            if name.is_empty() {
+                "invalid-entry"
+            } else {
+                "entry-not-listed"
+            }
+            .to_owned()
+        });
     ResolvedEntry {
         reply: None,
         prior_stop: None,
         start: StartEntry {
             requested,
-            entry,
-            model,
-            default_reason: default_reason.map(str::to_owned),
+            entry: chosen.map(|item| item.name.clone()),
+            model: chosen.map(|item| item.args[1].clone()),
+            default_reason,
             ..StartEntry::default()
         },
         opening_lines,
@@ -2393,6 +2372,8 @@ mod hold_defect_tests {
     use super::entry_tests::write_private;
     use super::*;
     use crate::test_door::TestDoor;
+    use core_base::Id;
+    #[cfg(target_os = "linux")]
     use proofs_host::program::wait_for;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -2419,7 +2400,7 @@ mod hold_defect_tests {
         pub(super) fn new(line: &str) -> Seat {
             let dir = tempfile::Builder::new()
                 .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                .tempdir()
+                .tempdir_in(fs::canonicalize("/tmp").unwrap())
                 .unwrap();
             let at = |name: &str| dir.path().join(name);
             for folder in ["new", "store"] {
@@ -2815,6 +2796,7 @@ mod hold_defect_tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     /// A runner that stands in the lead's folder of a [`Seat`]: it silences the door, asks the gate once whether its
     /// harness may run, and runs it where the gate lets it.
     const ASKS_TO_RUN: &str = r#"#!/bin/sh
@@ -2824,6 +2806,7 @@ read -r may <&3
 [ -z "$may" ] || : > ../ran
 "#;
 
+    #[cfg(target_os = "linux")]
     /// The end of a turn of `deadline_s` that ended in the wait before its harness may run: the door says nothing of
     /// the wake from the release on, and `meanwhile` is done once the harness asked. The harness never runs.
     fn ended_before_its_harness(deadline_s: u64, meanwhile: impl FnOnce() + Send) -> Value {
@@ -3385,24 +3368,30 @@ read -r may <&3
             .won(&request.session, 1, &test_id(9).to_hex(), "check")
             .unwrap();
         let entry = resolve_entry(None, None);
-        seat.profile
-            .run_within(
-                &seat.profile_path,
-                &mut store,
-                &request,
-                &control(true),
-                "check",
-                &entry,
-                Duration::ZERO,
-            )
-            .unwrap();
+
+        let outcome = seat.profile.run_within(
+            &seat.profile_path,
+            &mut store,
+            &request,
+            &control(true),
+            "check",
+            &entry,
+            Duration::ZERO,
+        );
         assert!(!seat.dir.path().join("ran").exists());
         let kinds: Vec<_> = store
             .events()
             .iter()
             .map(|event| event["kind"].clone())
             .collect();
-        assert_eq!(kinds, ["intent", "won", "start", "end"]);
+
+        if cfg!(target_os = "linux") {
+            outcome.unwrap();
+            assert_eq!(kinds, ["intent", "won", "start", "end"]);
+        } else {
+            assert_eq!(outcome, Err(Unavailable));
+            assert_eq!(kinds, ["intent", "won", "end"]);
+        }
         let end = store.events().last().unwrap();
         assert_eq!(
             (&end["session"], &end["outcome"]),
@@ -3441,6 +3430,7 @@ read -r may <&3
         );
     }
 
+    #[cfg(target_os = "linux")]
     /// The door falls silent once the turn is released, and its harness, which is ready, waits for a word that the wake
     /// still stands. None comes in a whole lease: the end is "silent", with the time since the last word, and never
     /// "stopped".
@@ -3454,6 +3444,7 @@ read -r may <&3
         assert!(since.is_some_and(|since| since >= LEASE), "{end}");
     }
 
+    #[cfg(target_os = "linux")]
     /// The host's own stop and the turn's deadline end that same wait too, each by its own word: neither is a stop that
     /// was heard.
     #[test]
@@ -3665,18 +3656,26 @@ read -r may <&3
         let mut next_read = wake("nothing due");
         next_read.takes = 2;
         next_read.clock.as_deref_mut().unwrap().per_hour = 10;
-        assert_eq!(
-            profile.tick_with(
-                &seat.profile_path,
-                &mut store,
-                next_read,
-                None,
-                &mut pending
-            ),
-            Ok(())
+
+        let outcome = profile.tick_with(
+            &seat.profile_path,
+            &mut store,
+            next_read,
+            None,
+            &mut pending,
         );
         assert!(pending.is_none());
         assert_eq!(door.told(TAKE).len(), 1);
+        if cfg!(target_os = "macos") {
+            assert_eq!(outcome, Err(Unavailable));
+            assert!(!ran_path.exists());
+            assert_eq!(
+                store.events().last().unwrap()["outcome"],
+                "stopped-before-run"
+            );
+            return;
+        }
+        outcome.unwrap();
         assert!(ran_path.exists());
 
         let intent = store

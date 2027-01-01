@@ -1,16 +1,24 @@
 use super::*;
 
 /// The arguments of `notes.list` for the notes written or revised from `at` on.
-fn edited_since(at: &Value) -> String {
+fn edited_since(at: Option<u64>) -> String {
     json!({
         "kind": null,
         "tag": null,
         "about": null,
         "count": null,
         "order": "edited",
-        "since": at.as_u64(),
+        "since": at,
     })
     .to_string()
+}
+
+fn wrote_line(wrote: Vec<(u64, String)>) -> String {
+    if wrote.is_empty() {
+        return String::new();
+    }
+    let notes = wrote.into_iter().map(|(_, note)| note).collect::<Vec<_>>();
+    format!("\n{WROTE}{}", notes.join(", "))
 }
 
 /// The note IDs named on a formatted `wrote:` line.
@@ -34,7 +42,7 @@ impl Hook {
         took: &[String],
         excluded: &BTreeSet<String>,
     ) -> String {
-        let Ok(listed) = self.call("notes.list", &edited_since(at)) else {
+        let Ok(listed) = self.call("notes.list", &edited_since(at.as_u64())) else {
             return String::new();
         };
         self.wrote_in(&listed, person, at, u64::MAX, session, took, excluded)
@@ -53,7 +61,7 @@ impl Hook {
         excluded: &BTreeSet<String>,
     ) -> Result<String, String> {
         let (person, at) = (&turn["row"]["author"], &turn["row"]["at"]);
-        match self.call_at(place, "notes.list", &edited_since(at)) {
+        match self.call_at(place, "notes.list", &edited_since(at.as_u64())) {
             Ok(listed) => {
                 Ok(self.wrote_in(&listed, person, at, until, Some(session), took, excluded))
             }
@@ -105,17 +113,7 @@ impl Hook {
             })
             .collect();
         wrote.sort();
-        match wrote.is_empty() {
-            true => String::new(),
-            false => format!(
-                "\n{WROTE}{}",
-                wrote
-                    .into_iter()
-                    .map(|(_, n)| n)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        }
+        wrote_line(wrote)
     }
 
     /// THE END WITHOUT A START BOOKS ITS WRITES (row hole-end-without-start-books-its-writes): the `wrote:` line of an
@@ -152,8 +150,7 @@ impl Hook {
             (Some(newest), Some(cut)) => Some(newest.min(cut)),
             (newest, _) => newest,
         };
-        let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": since});
-        let Ok(listed) = self.call("notes.list", &asked.to_string()) else {
+        let Ok(listed) = self.call("notes.list", &edited_since(since)) else {
             return String::new();
         };
         let mut wrote: Vec<(u64, String)> = listed["output"]
@@ -177,17 +174,7 @@ impl Hook {
             .collect();
         wrote.sort();
         wrote.dedup_by(|a, b| a.1 == b.1);
-        match wrote.is_empty() {
-            true => String::new(),
-            false => format!(
-                "\n{WROTE}{}",
-                wrote
-                    .into_iter()
-                    .map(|(_, n)| n)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        }
+        wrote_line(wrote)
     }
 
     #[cfg(test)]

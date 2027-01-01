@@ -497,21 +497,35 @@ proptest! {
         let folder = dir.path();
         let session = "prop-sess";
         let now = nanos(SystemTime::now());
-        let age_secs = if expired { WAITED_DAYS * 86_400 + 60 } else { 10 };
+        use crate::hook::{BEAT_BOUND_SECONDS, KEPT_BY};
+        let local = cfg!(target_os = "linux");
+        // A remote keeper cannot be alive on a seven-day-old beat.
+        let harness_kind = if !local && expired && harness_kind == 0 { 2 } else { harness_kind };
+        let age_secs = if expired {
+            WAITED_DAYS * 86_400 + 60
+        } else if !local && harness_kind == 1 {
+            BEAT_BOUND_SECONDS + 60
+        } else {
+            10
+        };
         let at = now.saturating_sub(age_secs * 1_000_000_000);
         let tried = if tried_recent {
             now.saturating_sub(10 * 1_000_000_000)
         } else {
             now.saturating_sub(20_000 * 1_000_000_000)
         };
-        let here = this_machine();
-        let live_proc = lineage().remove(0);
-        let dead_proc = "999999999/1";
-        let runs = match harness_kind {
-            0 => format!("{MACHINE}{here}\n{HARNESS}{live_proc}"),
-            1 => format!("{MACHINE}{here}\n{HARNESS}{dead_proc}"),
-            _ => format!("{MACHINE}{here}\n{HARNESS}far 10.0.0.7 5"),
+        let harness = |kind| {
+            if kind == 2 {
+                return format!("{MACHINE}remote boot\n{HARNESS}far 10.0.0.7 5");
+            }
+            if local {
+                let pid = if kind == 0 { lineage().remove(0) } else { "999999999/1".to_owned() };
+                format!("{MACHINE}{}\n{HARNESS}{pid}", this_machine())
+            } else {
+                format!("{MACHINE}remote boot\n{HARNESS}far sshd\n{KEPT_BY}123/1 remote boot")
+            }
         };
+        let runs = harness(harness_kind);
         let log_path = folder.join("log.jsonl");
         let mut sent = BTreeMap::new();
         let log = match location {
@@ -557,18 +571,20 @@ proptest! {
             }),
             ..Mark::default()
         };
+        prop_assert_eq!(mark.lives(), harness_kind == 0);
+        prop_assert_eq!(mark.gone(), harness_kind == 1);
         if has_open_turn {
-            let open_path = open_file(folder, &mark.name());
-            fs::create_dir_all(open_path.parent().unwrap()).unwrap();
-            let open_harness = if open_gone { dead_proc } else { &live_proc };
+            let path = open_file(folder, &mark.name());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let open = harness(u8::from(open_gone));
             fs::write(
-                &open_path,
-                format!(
-                    "{}\n{at}\n1/1\n{MACHINE}{here}\n{HARNESS}{open_harness}\nroom r1\nturn t-open\n",
-                    mark.name()
-                ),
-            )
-            .unwrap();
+                &path, format!("{}\n{at}\n1/1\n{open}\nroom r1\nturn t-open\n", mark.name()),
+            ).unwrap();
+            if !local && open_gone {
+                let stale = SystemTime::now() - Duration::from_secs(BEAT_BOUND_SECONDS + 60);
+                fs::File::open(&path).unwrap().set_modified(stale).unwrap();
+            }
+            prop_assert_eq!(standing(folder, &mark.name()).unwrap().1, open_gone);
         }
         mark.write(folder);
         let mark_file = Mark::file(folder, session);

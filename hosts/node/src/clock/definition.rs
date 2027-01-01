@@ -454,7 +454,8 @@ mod tests {
 
             // What the seat has on disk names its own door, and is led to this one.
             let led_here = |file: &Path| -> Value {
-                let [was, is] = [&p.seats, &door.door].map(|door| door.to_str().unwrap());
+                let at = door.door.canonicalize().unwrap();
+                let [was, is] = [&p.seats, &at].map(|door| door.to_str().unwrap());
                 let text = fs::read_to_string(file).unwrap().replace(was, is);
                 serde_json::from_str(&text).unwrap()
             };
@@ -951,19 +952,34 @@ mod tests {
         let refused = store.events().len();
         let mut tick = || {
             let due = p.read(false).unwrap().unwrap();
-            p.tick(Path::new("profile"), &mut store, due).unwrap();
-            store.events()[refused..].to_vec()
+
+            let result = p.tick(Path::new("profile"), &mut store, due);
+            let rows = store.events()[refused..].to_vec();
+            (result, rows)
         };
         bound.begin(FIRST.after(Act::Save).after(Act::Off), Vec::new(), 0);
-        assert!(tick().is_empty());
+        assert_eq!(tick(), (Ok(()), vec![]));
         bound.begin(FIRST.after(Act::Save), Vec::new(), 0);
-        // A tick that is slower than its own second starts nothing, and the next one does.
-        let ran = (0..10).map(|_| tick()).find_map(|rows| {
-            let start = rows.iter().position(|e| e["kind"] == "start")?;
-            Some(rows[start - 1..].to_vec())
-        });
-        let ran = ran.expect("the input runs again");
+        // A slow tick can miss its second. Retry until admission.
+        let (result, ran) = (0..10)
+            .map(|_| tick())
+            .find_map(|(result, rows)| {
+                if let Some(start) = rows.iter().position(|e| e["kind"] == "retry") {
+                    return Some((result, rows[start..].to_vec()));
+                }
+                result.unwrap();
+                None
+            })
+            .expect("the input retries");
         let kinds: Vec<_> = ran.iter().map(|e| &e["kind"]).collect();
+        assert_eq!(bound.vault.lock().unwrap().takes, 0);
+        if cfg!(target_os = "macos") {
+            assert_eq!(result, Err(Unavailable));
+            assert_eq!(kinds, ["retry", "end"]);
+            assert_eq!(ran[1]["outcome"], "stopped-before-run");
+            return;
+        }
+        result.unwrap();
         assert_eq!(kinds, ["retry", "start", "end"]);
         let want = json!({
             "requested": "plan", "entry": "plan", "model": "fixture-2", "default_reason": null,
@@ -972,7 +988,6 @@ mod tests {
         for (key, value) in want.as_object().unwrap() {
             assert_eq!(&ran[1][key], value, "{key}");
         }
-        assert_eq!(bound.vault.lock().unwrap().takes, 0);
     }
 
     /// At least `least` rows, each name with a model of the list `of` alone.

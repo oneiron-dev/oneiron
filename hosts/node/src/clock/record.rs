@@ -981,6 +981,7 @@ impl Store {
         self.append(win, Phase::Won)
     }
 
+    #[cfg(test)]
     pub(crate) fn start(&mut self, session: &str, now: Time) -> Result<()> {
         self.start_with(session, now, &StartEntry::default())
     }

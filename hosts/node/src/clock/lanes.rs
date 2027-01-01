@@ -24,7 +24,6 @@
 
 use super::{ClockError, ClockResult, Profile, fresh_name, stopping};
 use crate::vault_ids::whole_id;
-use core_base::Id;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1045,6 +1044,7 @@ mod tests {
     use super::super::hold_defect_tests::Seat;
     use super::*;
     use crate::test_door::TestDoor;
+    use core_base::Id;
     use core_rows::scope::Axis;
     use proofs_host::seats::id;
     use std::sync::Arc;

@@ -146,15 +146,26 @@ fn setting(hook: &Hook) -> Option<Value> {
     read.get_mut("output").map(Value::take)
 }
 
-/// Writes the mark whole or not at all.
-fn keep(folder: &Path, line: &str) -> bool {
-    let file = folder.join(END_NOT_KEPT);
+// Renaming the mark changes its inode. Lock the stable directory so a start
+// cannot compare one end and unlink a newer one, even across processes.
+fn change_mark(folder: &Path, change: impl FnOnce(&Path) -> bool) -> bool {
+    let Ok(guard) = fs::File::open(folder) else {
+        return false;
+    };
+    guard.lock().is_ok() && change(&folder.join(END_NOT_KEPT))
+}
+
+fn write_mark(file: &Path, line: &str) -> bool {
     let staged = file.with_extension(format!("{}.part", std::process::id()));
-    let kept = fs::write(&staged, format!("{line}\n")).and_then(|()| fs::rename(&staged, &file));
+    let kept = fs::write(&staged, format!("{line}\n")).and_then(|()| fs::rename(&staged, file));
     if kept.is_err() {
         let _ = fs::remove_file(&staged);
     }
     kept.is_ok()
+}
+
+fn keep(folder: &Path, line: &str) -> bool {
+    change_mark(folder, |file| write_mark(file, line))
 }
 
 /// The line a late end left for the seat's next start, while its mark stands.
@@ -166,7 +177,9 @@ pub(super) fn marked(folder: &Path) -> Option<String> {
 /// Takes the mark of `line` away: of two starts at once one does, and the mark of an end since then
 /// stays.
 pub(super) fn clear(folder: &Path, line: &str) -> bool {
-    marked(folder).as_deref() == Some(line) && fs::remove_file(folder.join(END_NOT_KEPT)).is_ok()
+    change_mark(folder, |file| {
+        marked(folder).as_deref() == Some(line) && fs::remove_file(file).is_ok()
+    })
 }
 
 impl Hook {
@@ -178,7 +191,9 @@ impl Hook {
             && clear(folder, &line)
             && writeln!(std::io::stdout(), "{line}").is_err()
         {
-            keep(folder, &line);
+            change_mark(folder, |file| {
+                matches!(file.try_exists(), Ok(false)) && write_mark(file, &line)
+            });
         }
     }
 
