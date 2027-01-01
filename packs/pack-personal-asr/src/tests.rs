@@ -302,6 +302,80 @@ fn verified_replies_get_only_glossary_and_spacing_edits() {
 }
 
 #[test]
+fn glossary_matches_inside_and_across_compounds_on_both_routes() {
+    let options = PostEditOptions::default();
+    let check = |raw: &str, reply: &str, term: &str, expected: &str| {
+        let names = [term.to_owned()];
+        let edit = post_edit_deterministic(raw, &names, &options);
+        let local = post_edit_with_local_lm(
+            raw,
+            &names,
+            &options,
+            PostEditRoute::LocalOnThisMachine,
+            LocalLmPolicy::default(),
+            |_| Some(reply.to_owned()),
+        );
+        assert!(local.used_local_lm);
+        for result in [edit, local] {
+            assert_eq!(result.edited_text, expected, "{raw}");
+            assert_eq!(result.glossary_hits, [term], "{raw}");
+        }
+    };
+    check(
+        "the blink-based build",
+        "The blink-based build",
+        "Blink",
+        "The Blink-based build",
+    );
+    for joiner in ['-', '\u{2010}', '\u{2011}', '\u{2013}', '\u{ad}'] {
+        let raw = format!("non{joiner}oneiron");
+        check(&raw, &raw, "Oneiron", &format!("non{joiner}Oneiron"));
+    }
+    for (raw, term, expected) in [
+        ("blink team-wide", "Blink Team", "Blink Team-wide"),
+        ("cross-entropy loss", "Cross-Entropy", "Cross-Entropy loss"),
+    ] {
+        check(raw, raw, term, expected);
+    }
+
+    for (raw, expected, removed) in [
+        ("uh-huh, um, okay", "Uh-huh, okay", 1),
+        ("foo-bar and uh-huh", "foo-bar and uh-huh", 0),
+    ] {
+        let edit = post_edit_deterministic(raw, &[], &options);
+        assert_eq!(edit.edited_text, expected);
+        assert_eq!(edit.fillers_removed, removed);
+    }
+}
+
+#[test]
+fn adjacent_literals_and_words_need_a_space_only_when_a_filler_separated_them() {
+    let options = PostEditOptions::default();
+    for (raw, expected) in [
+        ("The `Token`s are ready.", "The `Token`s are ready."),
+        ("pre`x` value", "Pre`x` value"),
+        ("`x`um foo", "`x` foo"),
+        ("foo um`x`", "Foo `x`"),
+        ("`cargo test` um?", "`cargo test`?"),
+        ("50% um.", "50%."),
+    ] {
+        let edit = post_edit_deterministic(raw, &[], &options);
+        assert_eq!(edit.edited_text, expected, "{raw}");
+
+        let local = post_edit_with_local_lm(
+            raw,
+            &[],
+            &options,
+            PostEditRoute::LocalOnThisMachine,
+            LocalLmPolicy::default(),
+            |_| Some(raw.to_owned()),
+        );
+        assert!(local.used_local_lm);
+        assert_eq!(local.edited_text, raw);
+    }
+}
+
+#[test]
 fn literals_are_opaque_to_filler_glossary_spacing_and_case_edits() {
     let raw = "`um  blink , uh` and http://um/blink https://uh/blink?a=ah /blink/um `uh_var`";
     let edit = post_edit_deterministic(raw, &["Blink".into()], &PostEditOptions::default());

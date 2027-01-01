@@ -108,11 +108,13 @@ enum Token<'a> {
 
 use Token::{Literal, Newline, Punct, Space, Word};
 
+fn joiner(c: char) -> bool {
+    matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' | '\u{2013}')
+}
+
 // Only internal hyphens join a compound. A dash on its own is punctuation.
 fn speech_char(c: char, tail: &str) -> bool {
-    word_char(c)
-        || matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' | '\u{2013}')
-            && tail.starts_with(word_char)
+    word_char(c) || joiner(c) && tail.starts_with(word_char)
 }
 
 fn speech_word(text: &str) -> &str {
@@ -270,6 +272,12 @@ fn without_fillers<'s>(mut tokens: &[Token<'s>], removed: &mut usize) -> Vec<Tok
         if after_filler || restart {
             *removed += 1;
             tokens = after_hesitation(tokens, &mut out);
+            if matches!(
+                (out.last(), tokens.first()),
+                (Some(Literal(_)), Some(Word(_))) | (Some(Word(_)), Some(Literal(_)))
+            ) {
+                out.push(Space(" "));
+            }
         } else {
             out.push(token);
         }
@@ -277,26 +285,37 @@ fn without_fillers<'s>(mut tokens: &[Token<'s>], removed: &mut usize) -> Vec<Tok
     out
 }
 
-fn tidy_spaces<'s>(tokens: &[Token<'s>]) -> Vec<Token<'s>> {
+// Keep compounds whole for filler removal, but expose each word to the glossary.
+fn split_compound<'s>(word: &'s str, out: &mut Vec<Token<'s>>) {
+    let mut start = 0;
+    for (i, c) in word.char_indices() {
+        if joiner(c) {
+            out.push(Word(&word[start..i]));
+            out.push(Punct(c));
+            start = i + c.len_utf8();
+        }
+    }
+    out.push(Word(&word[start..]));
+}
+
+fn prepare_for_render<'s>(tokens: &[Token<'s>], tidy: bool) -> Vec<Token<'s>> {
     let mut out = Vec::with_capacity(tokens.len());
     let mut space = false;
     for (i, &token) in tokens.iter().enumerate() {
-        if matches!(token, Space(_)) {
+        if tidy && matches!(token, Space(_)) {
             space = !matches!(out.last(), None | Some(Newline(_)));
             continue;
         }
-        let adjacent = matches!(
-            (out.last(), token),
-            (Some(Literal(_)), Word(_)) | (Some(Word(_)), Literal(_))
-        );
-        if adjacent
-            || space
-                && !matches!(token, Newline(_) | Punct(',' | ';' | ':'))
-                && !sentence_stop(&tokens[i..])
+        if space
+            && !matches!(token, Newline(_) | Punct(',' | ';' | ':'))
+            && !sentence_stop(&tokens[i..])
         {
             out.push(Space(" "));
         }
-        out.push(token);
+        match token {
+            Word(word) => split_compound(word, &mut out),
+            _ => out.push(token),
+        }
         space = false;
     }
     out
@@ -336,12 +355,17 @@ fn match_term(tokens: &[Token<'_>], term: &str) -> Option<usize> {
     None
 }
 
-fn ordinary_word(word: &str, tail: &[Token<'_>]) -> bool {
-    let first = word
-        .split_once(|c| !word_char(c))
-        .map_or(word, |(head, _)| head);
-    first.chars().all(char::is_lowercase)
-        && (first == word || filler(first))
+fn ordinary_word(word: &str, mut tail: &[Token<'_>]) -> bool {
+    // At sentence start, treat "uh-huh" as speech but "foo-bar" as an identifier.
+    while let [Punct(c), Word(_), rest @ ..] = tail
+        && joiner(*c)
+    {
+        if !filler(word) {
+            return false;
+        }
+        tail = rest;
+    }
+    word.chars().all(char::is_lowercase)
         && !matches!(
             tail,
             [Punct('(' | '[' | '=' | '@' | '-'), ..]
@@ -436,8 +460,8 @@ fn cleanup(
     if !edit.verified_reply && options.remove_fillers {
         tokens = without_fillers(&tokens, &mut edit.removed);
     }
-    if options.clean_punctuation {
-        tokens = tidy_spaces(&tokens);
+    if options.clean_punctuation || !terms.is_empty() {
+        tokens = prepare_for_render(&tokens, options.clean_punctuation);
     }
     edit.render(
         &tokens,
