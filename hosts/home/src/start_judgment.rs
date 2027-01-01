@@ -301,24 +301,3 @@ pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
         target,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_starts_judgment_asks_a_person_at_the_threshold_that_was_set() {
-        let threshold = |ask_up: Option<Profile>| {
-            let (mode, fit, minimum) = ("shadow", fields!({}), 1);
-            policy(&Settings {
-                mode,
-                fit,
-                minimum,
-                ask_up,
-            })
-            .ask_up_permille
-        };
-        assert_eq!(threshold(Some(fields!({"Int": 700}))), 700);
-        assert_eq!(threshold(None), 900);
-    }
-}

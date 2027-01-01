@@ -1,18 +1,14 @@
-//! One bill for one effect, whichever process is lost around its last port: the proof of
-//! `seat-meter-keeps-one-bill-at-the-wire`. Nothing of the Engine changes with it.
-//!
-//! One issuer, two proved seats, two effects on credit. The Owner's seat asks a model on a plan
-//! (routing's attempt, the chat wire's send, the broker). The worker's seat buys bounded harness
-//! time: an outer act pays, a nested one sends. The process that holds the vault is really lost:
-//! this binary starts itself again, that process opens the SAME folders, goes on and aborts at its
-//! cut. The far side keeps a book of its own in another folder, written through line by line, so
-//! what was sent, debited and answered is told by the recipient, never by the issuer's receipts.
-//!
-//! It does NOT prove what happens to a process lost after the outcome's own commit, nor that a
-//! joined build ends no bill early: the final proof (`seat-money-survives-a-bad-day`) does.
+//! `seat-meter-keeps-one-bill-at-the-wire`. A child dies at each point before
+//! commit. The recipient syncs a separate book before every cut. Its arrivals,
+//! debits and replies must agree with the vault after recovery.
+//! For loss after commit see `seat-money-survives-a-bad-day`.
 
 #[path = "../src/inference.rs"]
 mod inference;
+
+#[path = "chat_fixture/mod.rs"]
+mod chat_fixture;
+use chat_fixture::{CHAT as WIRE, install, now, provider, register, role_call, text_part};
 
 use core_gate::core_body::part_b::line::{LineArgs, LineSeen, READ as LINE_READ};
 use core_gate::effect::{
@@ -32,42 +28,33 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::View;
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    FarAnswer, HookOutcome, HookPoint, InnerCall, MoneyOut, PayerLine, Pin, PortCall, PortDecl,
-    PortOperation, Quote as Price, Reach as PortReach, Undo, VerbDecl, Version,
+    HookOutcome, HookPoint, InnerCall, MoneyOut, PayerLine, Pin, PortCall, PortDecl, PortOperation,
+    Quote as Price, Reach as PortReach, Undo, VerbDecl, Version,
 };
-use host_home::linked;
-use pack_model_routing::forms::{
-    Bind, CacheWindows, CallAnswered, CallAsked, CallKind, Locality, Message, Model, ModelAbility,
-    OfferRow, PaidBy, Part, Prices, Provider, Role, RowsChanged,
-};
-use pack_model_routing::{keys as model_keys, verbs as model_verbs, words as model_words};
-use pack_model_wire::{Wire, keys as wire_keys};
+
+use pack_model_routing::forms::{CallAnswered, PaidBy, Prices};
+use pack_model_routing::{verbs as model_verbs, words as model_words};
+use pack_model_wire::keys as wire_keys;
 use proofs_host::{
-    Build, KeyHandle, LetIn, Reach, Vault, decode, done, log_place, output_of, refused,
+    Build, KeyHandle, LetIn, Reach, Vault, decode, done, frame, log_place, output_of, refused,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const CUTS: &str = "cuts_at_the_last_port";
 const UNKNOWN: &str = "unknown_keeps_the_bill";
-/// Set for a process that is to be lost: the [`Life`] it leads.
 const LIFE: &str = "SEAT_METER_LIFE";
-/// SIGABRT.
-const ABORTED: i32 = 6;
+const SIGABRT: i32 = 6;
 
-const WIRE: Wire = Wire::Chat;
-/// The one server behind both offers, on the Owner's plan.
 const SERVER: &str = "own-plan.invalid";
-/// What the plan counts for one request; the quote books the same.
 const PLAN: u64 = 7;
-/// How long the far side runs one job: three begun seconds.
+// Harness credit pays for each begun second.
 const RAN_MS: u64 = 2_500;
 const RAN_SECONDS: u64 = RAN_MS.div_ceil(1_000);
 const PLAN_UNIT: Name = Name::new("wiremeter.plan_requests");
@@ -75,7 +62,6 @@ const SECONDS: Name = Name::new("wiremeter.harness_seconds");
 const CASH: Name = Name::new("wiremeter.micro_usd");
 
 const PACK: Name = Name::new("wiremeter");
-/// Pays for a job and has [`RUN`] send it.
 const BUY: Name = Name::new("wiremeter.buy");
 const RUN: Name = Name::new("wiremeter.run");
 const PORT: Name = Name::new("wiremeter.port");
@@ -91,57 +77,29 @@ fn home() -> Place {
     Place::whole_world(id("home"))
 }
 
-fn now(v: &Vault) -> Times {
-    let now = Moment(v.now());
-    Times {
-        recording: now,
-        authority: now,
-    }
-}
-
-/// The act an effect's bytes leave under.
 fn act_of(reading: &Reading) -> Id {
     reading.intents[0].0.sent_under()
 }
 
-/// The far side's own number for what it did for `act`.
 fn evidence(act: Id) -> Id {
     id(&format!("the far side's record of {}", act.to_hex()))
 }
 
-/// The far side's answer names the act it answers.
 fn answer_of(act: Id) -> Vec<u8> {
-    let body = json!({
-        "id": "cmpl-1",
-        "object": "chat.completion",
-        "model": "box-model",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": act.to_hex()},
-            "finish_reason": "stop"
-        }],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 4}
-    });
-    FarAnswer {
-        status: 200,
-        headers: vec![("content-type".into(), "application/json".into())],
-        body: body.to_string().into_bytes(),
-    }
-    .encode()
+    chat_fixture::completion("box-model", &act.to_hex()).encode()
 }
 
-/// How many receipts of the bill moved its hold after the reservation.
 fn ends(reading: &Reading) -> usize {
     let hold = core_line::hold_key(&reading.hold.hold);
-    let later = reading.receipts.iter().skip(1);
-    later.filter(|r| r.changed.contains(&hold)).count()
+    // The first receipt reserves the hold. Only a later receipt can close it.
+    reading
+        .receipts
+        .iter()
+        .skip(1)
+        .filter(|r| r.changed.contains(&hold))
+        .count()
 }
 
-// ---------------------------------------------------------------------------
-// The far side, its book, and the places where a process is lost
-// ---------------------------------------------------------------------------
-
-/// Where a process is lost, all of them before the outcome's commit.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum Cut {
     BeforeIntent,
@@ -151,7 +109,6 @@ enum Cut {
 }
 
 impl Cut {
-    /// What the far side did for a request whose sender was lost here.
     fn trace(self) -> &'static [Step] {
         match self {
             Cut::BeforeIntent => &[],
@@ -162,40 +119,35 @@ impl Cut {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 enum Step {
-    /// The host asked the price of a request that has not left.
     Quoted,
     Arrived,
     Debited,
     Answered,
     HandedBack,
-    /// A look-up, counted apart: it is no send.
     Asked,
 }
 
-/// One line of the far side's book.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+type AtSend = (u32, HoldRow, u64); // tries, live hold, total held on the line
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Entry {
     act: Id,
     step: Step,
-    /// By the vault's clock. A job runs [`RAN_MS`] from its debit.
     at: u64,
     units: u64,
-    /// `Arrived` with a hold: the tries begun, the hold and all its line holds, as the vault showed
-    /// them right before the bytes left.
-    shown: Option<(u32, HoldRow, u64)>,
+    shown: Option<AtSend>,
 }
 
-/// What the far side says when it is asked what became of a request.
-#[derive(Clone, Copy)]
-enum Word {
+#[derive(Clone, Copy, Default)]
+enum Lookup {
+    #[default]
     NotThere,
     CannotTell,
     Truth,
 }
 
-/// A job a seat reserved: its call, its quote and the issuer's permit for one start.
 #[derive(Clone)]
 struct Job {
     req: CallReq,
@@ -203,42 +155,27 @@ struct Job {
     admission: Admission,
 }
 
-/// The host's part of a metered call: a permit is handed in at the end of a tick, by a port.
 #[derive(Default)]
 struct Desk {
-    /// The calls at the start of this tick still to come: one for each name the port stands under.
     starts: u32,
     now: Option<Times>,
     order: Option<Job>,
     told: Option<CallAnswer>,
 }
 
+#[derive(Default)]
 struct Far {
     book: PathBuf,
-    /// `None` in the process of the test itself.
     cut: Option<Cut>,
-    plan: Mutex<Option<LineId>>,
-    word: Mutex<Word>,
+    plan: OnceLock<LineId>,
+    lookup: Mutex<Lookup>,
     vault: Mutex<Option<(Box<dyn View + Send>, u64)>>,
-    /// The acts answered and not yet handed back.
     ready: Mutex<BTreeSet<Id>>,
     desk: Mutex<Desk>,
 }
 
 impl Far {
-    fn new(book: PathBuf, cut: Option<Cut>, plan: Option<LineId>) -> Arc<Far> {
-        Arc::new(Far {
-            book,
-            cut,
-            plan: Mutex::new(plan),
-            word: Mutex::new(Word::NotThere),
-            vault: Mutex::default(),
-            ready: Mutex::default(),
-            desk: Mutex::default(),
-        })
-    }
-
-    fn note(&self, act: Id, step: Step, units: u64, shown: Option<(u32, HoldRow, u64)>) {
+    fn note(&self, act: Id, step: Step, units: u64, shown: Option<AtSend>) {
         let at = self.vault.lock().unwrap().as_ref().map_or(0, |v| v.1);
         let entry = Entry {
             act,
@@ -249,28 +186,32 @@ impl Far {
         };
         let mut line = serde_json::to_vec(&entry).unwrap();
         line.push(b'\n');
-        let mut book = OpenOptions::new();
-        let mut book = book.create(true).append(true).open(&self.book).unwrap();
+        let mut open = OpenOptions::new();
+        let mut book = open.create(true).append(true).open(&self.book).unwrap();
         book.write_all(&line).unwrap();
         book.sync_all().unwrap();
     }
 
     fn entries(&self) -> Vec<Entry> {
         let book = std::fs::read_to_string(&self.book).unwrap();
-        let read = |line| serde_json::from_str(line).unwrap();
-        book.lines().map(read).collect()
+        book.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
-    fn of(&self, act: Id, step: Step) -> Vec<Entry> {
-        let mut entries = self.entries();
-        entries.retain(|entry| entry.act == act && entry.step == step);
-        entries
+    fn for_act(&self, act: Id) -> impl Iterator<Item = Entry> {
+        self.entries().into_iter().filter(move |e| e.act == act)
+    }
+
+    fn of(&self, act: Id, step: Step) -> impl Iterator<Item = Entry> {
+        self.for_act(act).filter(move |e| e.step == step)
     }
 
     fn trace(&self, act: Id) -> Vec<Step> {
-        let entries = self.entries().into_iter().filter(|e| e.act == act);
-        let apart = |step: &Step| !matches!(step, Step::Quoted | Step::Asked);
-        entries.map(|e| e.step).filter(apart).collect()
+        let steps = self.for_act(act).map(|e| e.step);
+        steps
+            .filter(|s| !matches!(s, Step::Quoted | Step::Asked))
+            .collect()
     }
 
     fn last_quoted(&self) -> Id {
@@ -279,41 +220,41 @@ impl Far {
     }
 
     fn debited(&self, act: Id) -> u64 {
-        self.of(act, Step::Debited).iter().map(|e| e.units).sum()
+        self.of(act, Step::Debited).map(|e| e.units).sum()
     }
 
-    /// The run of a job, by the far side's own clock.
     fn measured(&self, act: Id) -> End {
-        let runs = self.of(act, Step::Debited);
-        assert_eq!(runs.len(), 1);
+        let mut charges = self.of(act, Step::Debited);
+        let start = charges.next().unwrap().at;
+        assert!(charges.next().is_none());
         End::Measured {
             evidence: evidence(act),
-            start: Moment(runs[0].at),
-            empty: Moment(runs[0].at + RAN_MS),
+            start: Moment(start),
+            empty: Moment(start + RAN_MS),
         }
     }
 
-    /// The far side goes on with every paid request that came in, though its sender is gone.
-    fn goes_on(&self) {
-        let came = self.entries().into_iter();
-        for paid in came.filter(|e| e.step == Step::Arrived && e.shown.is_some()) {
-            if self.of(paid.act, Step::Debited).is_empty() {
-                self.note(paid.act, Step::Debited, paid.units, None);
-            }
-            if self.of(paid.act, Step::Answered).is_empty() {
-                self.note(paid.act, Step::Answered, 0, None);
+    // The recipient keeps working after the sender dies.
+    fn finish_pending(&self) {
+        let book = self.entries();
+        let mut seen: BTreeSet<_> = book.iter().map(|e| (e.act, e.step)).collect();
+        let paid = |e: &Entry| e.step == Step::Arrived && e.shown.is_some();
+        for entry in book.into_iter().filter(paid) {
+            for (step, units) in [(Step::Debited, entry.units), (Step::Answered, 0)] {
+                if seen.insert((entry.act, step)) {
+                    self.note(entry.act, step, units, None);
+                }
             }
         }
     }
 
-    /// Ends this process, with nothing of it left to tidy up.
     fn lost_at(&self, cut: Cut) {
         if self.cut == Some(cut) {
             std::process::abort();
         }
     }
 
-    fn shown(&self, act: Id) -> Option<(u32, HoldRow, u64)> {
+    fn shown(&self, act: Id) -> Option<AtSend> {
         let vault = self.vault.lock().unwrap();
         let view = &*vault.as_ref().unwrap().0;
         let key = IntentKey {
@@ -334,27 +275,29 @@ impl OutsidePort for Far {
     }
 
     fn send_beside(&self, act: Id, request: &[u8]) -> Option<SendOutcome> {
-        let answer = answer_of(act);
+        let sent = || SendOutcome::Sent {
+            answer: answer_of(act),
+        };
         if self.ready.lock().unwrap().remove(&act) {
             self.lost_at(Cut::HandingBack);
             self.note(act, Step::HandedBack, 0, None);
-            return Some(SendOutcome::Sent { answer });
+            return Some(sent());
         }
-        let wire = WireRequest::read(request).unwrap();
-        let units = if wire.destination == SERVER {
+        let destination = WireRequest::read(request).unwrap().destination;
+        let units = if destination == SERVER {
             PLAN
         } else {
             RAN_SECONDS
         };
         let shown = self.shown(act);
         let paid = shown.is_some();
-        let came_before = !self.of(act, Step::Arrived).is_empty();
+        let repeated = !paid && self.of(act, Step::Arrived).next().is_some();
         self.note(act, Step::Arrived, units, shown);
         self.lost_at(Cut::AfterSend);
         if !paid {
-            // The old way: the first answer is lost on its way back, the next one is not.
-            return Some(if came_before {
-                SendOutcome::Sent { answer }
+            // Unmetered control drops only the first reply.
+            return Some(if repeated {
+                sent()
             } else {
                 SendOutcome::Unknown
             });
@@ -376,13 +319,12 @@ impl OutsidePort for Far {
 
     fn look_up(&self, act: Id, _: &[u8]) -> LookUp {
         self.note(act, Step::Asked, 0, None);
-        let word = *self.word.lock().unwrap();
-        match word {
-            Word::NotThere => LookUp::NotThere,
-            Word::Truth if !self.of(act, Step::Answered).is_empty() => LookUp::Sent {
+        match *self.lookup.lock().unwrap() {
+            Lookup::NotThere => LookUp::NotThere,
+            Lookup::Truth if self.of(act, Step::Answered).next().is_some() => LookUp::Sent {
                 answer: answer_of(act),
             },
-            Word::CannotTell | Word::Truth => LookUp::CannotTell,
+            Lookup::CannotTell | Lookup::Truth => LookUp::CannotTell,
         }
     }
 
@@ -395,6 +337,7 @@ impl OutsidePort for Far {
         *self.vault.lock().unwrap() = Some((view, read.times.authority.0));
     }
 
+    // Each registered port starts the tick. Submit one permit only on reconciliation.
     fn on_tick(&self, read: &ReadState) {
         let mut desk = self.desk.lock().unwrap();
         desk.starts += 1;
@@ -432,37 +375,23 @@ impl OutsidePort for Far {
         let effect = IntentKey { call, number: 0 }.sent_under();
         self.note(effect, Step::Quoted, PLAN, None);
         self.lost_at(Cut::BeforeIntent);
-        let line = self.plan.lock().unwrap().unwrap();
+        let line = *self.plan.get().unwrap();
         let row = core_line::read_line(&read.snapshot, &line).unwrap();
-        Ok(Quote {
-            request: IssuerRequest {
-                issuer: row.issuer,
-                generation: row.generation,
-                hold: HoldRequest {
-                    line,
-                    amount: PLAN,
-                    unit: row.unit,
-                    held_for: HeldFor::Act(call.0),
-                },
-            },
+        assert_eq!(row.line, line);
+        let provider = RequestFrame::read(request).unwrap().host;
+        Ok(chat_fixture::measured(
+            row,
+            call,
             effect,
-            client: row.issuer,
             person,
-            provider: RequestFrame::read(request).unwrap().host,
-            account: "the plan".into(),
-            parents: vec![],
-            mode: Mode::Measured,
-            quantum_ms: 1,
-            units: 1,
-            restrictions: vec![],
-        })
+            PLAN,
+            provider,
+            "the plan".into(),
+        ))
     }
 }
 
-// ---------------------------------------------------------------------------
-// The fixture pack: a paid act that has a nested act send
-// ---------------------------------------------------------------------------
-
+// BUY pays, its nested RUN sends. Both sit outside the inference route.
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
@@ -514,11 +443,7 @@ impl CompiledBody for Body {
             core.call_port(&send, &args, None).journalled()?;
             return Ok(answer);
         }
-        let inner = ActInput {
-            args,
-            ..ActInput::default()
-        };
-        match core.call_verb(&RUN, &inner.encode()) {
+        match core.call_verb(&RUN, &frame(args)) {
             InnerCall::Held(held) => answer.waits_on = Some(held),
             InnerCall::Refused(refusal) => return Err(refusal),
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
@@ -537,121 +462,33 @@ impl CompiledBody for Body {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The vault, and the process that is lost with it
-// ---------------------------------------------------------------------------
-
 fn build(far: &Arc<Far>) -> Build {
-    let home = linked::linked();
-    let mut build = Build {
-        compiled: home.compiled,
-        bodies: home.bodies,
-        named_issuer: Some(Arc::new(inference::InferenceIssuer)),
-        ..Build::default()
-    };
-    for port in [WIRE.provider_port(), PORT] {
-        build.outside.insert(port, far.clone());
-    }
-    build.with_pack(declaration(), Body)
+    chat_fixture::linked(far.clone())
+        .with_outside(PORT, far.clone())
+        .with_pack(declaration(), Body)
 }
 
-/// One model behind one server under two names. A call on the plan may go on to the other name when
-/// the first fails; `alias` is the other name alone.
 fn put_offers(v: &mut Vault) {
     v.put_setting(wire_keys::CHAT_OWN_SERVER, Value::Text(SERVER.into()));
-    let model = Model {
-        id: "test/box-model".into(),
-        kinds: vec![CallKind::Generate],
-        takes_images: false,
-        takes_audio: false,
-        context_tokens: 32_768,
-        max_output_tokens: 4_096,
-        prices: Prices::default(),
-        descriptions: [
-            "Test model".into(),
-            String::new(),
-            String::new(),
-            String::new(),
+    let first = provider("box", SERVER, None);
+    let other = provider("other-box", SERVER, None);
+    register(
+        v,
+        home(),
+        "box-model",
+        Prices::default(),
+        &[
+            (&first, PaidBy::Plan, &["plan"]),
+            (&other, PaidBy::Plan, &["plan", "alias"]),
         ],
-        scores: vec![],
-        retires_at: None,
-        abilities: vec![ModelAbility::Streaming],
-    };
-    let _: RowsChanged = v.owner(model_verbs::MODEL_PUT, &model, home());
-    for name in ["box", "other-box"] {
-        let codec = pack_model_wire::codecs(WIRE)[0].to_string();
-        let provider = Provider {
-            name: name.into(),
-            filler: WIRE.pack(),
-            locality: Locality::OwnServer,
-            host: Some(SERVER.into()),
-            base_path: "/v1".into(),
-            login: None,
-            codecs: [(CallKind::Generate, codec)].into(),
-            requests_a_minute: 0,
-            cache: CacheWindows::default(),
-            prepaid: false,
-            sends_output_cap: true,
-            max_output_tokens: 0,
-        };
-        let _: RowsChanged = v.owner(model_verbs::PROVIDER_PUT, &provider, home());
-        let offer = OfferRow {
-            name: format!("offer-{name}"),
-            model: model.id.clone(),
-            provider: provider.name,
-            wire_model: "box-model".into(),
-            kinds: vec![CallKind::Generate],
-            paid: PaidBy::Plan,
-            outside_agent: false,
-            question_prefix: String::new(),
-            document_prefix: String::new(),
-            question_fields: BTreeMap::new(),
-            document_fields: BTreeMap::new(),
-        };
-        let _: RowsChanged = v.owner(model_verbs::OFFER_PUT, &offer, home());
-    }
-    let offer = |name: &str| Value::Text(format!("offer-{name}"));
-    let roles = BTreeMap::from([
-        (
-            "plan".into(),
-            Value::List(vec![offer("box"), offer("other-box")]),
-        ),
-        ("alias".into(), Value::List(vec![offer("other-box")])),
-    ]);
-    v.put_setting(model_keys::ROLES, Value::Map(roles));
-    let _: RowsChanged = v.owner(model_verbs::HERE_REPORT, &(), home());
+    );
 }
 
-/// One telling of a seat's model call. The same name, seat and role are the same act.
 fn ask_model(v: &mut Vault, seat: Option<KeyHandle>, name: &str, role: &str) -> CallAnswer {
-    let asked = CallAsked {
-        bind: Bind::Role(role.into()),
-        messages: vec![Message {
-            role: Role::User,
-            parts: vec![text(name)],
-        }],
-        tools: vec![],
-        params: [("max_output_tokens".into(), "64".into())].into(),
-        schema: None,
-        deadline: None,
-        nobody_waits: false,
-        voice: None,
-    };
-    let frame = ActInput {
-        args: postcard::to_allocvec(&asked).unwrap(),
-        ..ActInput::default()
-    };
+    let frame = role_call(role, name);
     v.call_with_id(seat, CallId(id(name)), model_verbs::GENERATE, frame, home())
 }
 
-fn text(text: &str) -> Part {
-    Part::Text {
-        text: text.into(),
-        signature: None,
-    }
-}
-
-/// The lab's clock of a process that goes on in a vault of another's, from `1` on.
 struct Later(Arc<dyn Clock + Send + Sync>, u64);
 
 impl Clock for Later {
@@ -664,7 +501,6 @@ impl Clock for Later {
     }
 }
 
-/// What a process that is to be lost opens, from when on, and where it ends.
 #[derive(Serialize, Deserialize)]
 struct Life {
     data: PathBuf,
@@ -675,13 +511,17 @@ struct Life {
     cut: Cut,
 }
 
-/// If started for a [`Life`], lead it and never return.
 fn is_lost_here() {
     let Some(life) = std::env::var_os(LIFE) else {
         return;
     };
     let life: Life = serde_json::from_str(life.to_str().unwrap()).unwrap();
-    let far = Far::new(life.book, Some(life.cut), Some(life.plan));
+    let far = Arc::new(Far {
+        book: life.book,
+        cut: Some(life.cut),
+        plan: life.plan.into(),
+        ..Far::default()
+    });
     let (data, keys, now) = (life.data, life.keys, life.now);
     let mut v = Vault::open(build(&far).opening_with(move |opening| {
         opening.data = data.clone();
@@ -695,7 +535,6 @@ fn is_lost_here() {
     panic!("this process is lost at {:?}", life.cut);
 }
 
-/// The harness account both seats draw on.
 struct Account {
     owner: Id,
     issuer: MachineId,
@@ -703,8 +542,6 @@ struct Account {
 }
 
 impl Account {
-    /// `seconds` for the job `work`, asked by the worker's seat or the Owner's (`None`) in a call
-    /// of its own name.
     fn order(
         &self,
         v: &mut Vault,
@@ -769,24 +606,23 @@ struct World {
     worker: LetIn,
     plan: LineId,
     harness: Account,
-    /// Nothing here is paid in cash: this line must stay as it was opened.
     cash: LineId,
-    /// The far side's, apart from the vault's.
     folder: tempfile::TempDir,
 }
 
 impl World {
-    /// A rooted vault of its own for `test`, with no cap on any line.
     fn open(test: &'static str) -> World {
         let folder = tempfile::tempdir().unwrap();
-        let far = Far::new(folder.path().join("book"), None, None);
+        let far = Arc::new(Far {
+            book: folder.path().join("book"),
+            ..Far::default()
+        });
         let mut v = Vault::open(build(&far));
         let routing = pack_model_routing::PACK;
-        for pack in [routing, WIRE.pack(), pack_budget_presets::PACK, PACK] {
-            let mut compiled = v.build.compiled.iter();
-            let declared = compiled.find(|d| d.name == pack).unwrap().clone();
-            v.install(&declared);
-        }
+        install(
+            &mut v,
+            &[routing, WIRE.pack(), pack_budget_presets::PACK, PACK],
+        );
         v.never_ask_for_reversible_work();
         v.keep_what_was_sent();
         let owner = v.owner_person();
@@ -794,7 +630,7 @@ impl World {
         let plan = line(UnitClass::Credit, PLAN_UNIT);
         let seconds = line(UnitClass::Credit, SECONDS);
         let cash = line(UnitClass::Cash, CASH);
-        *far.plan.lock().unwrap() = Some(plan);
+        far.plan.set(plan).unwrap();
         put_offers(&mut v);
         let worker = v.let_in("Bea", None);
         v.give_with_line_maxima(
@@ -821,8 +657,6 @@ impl World {
         }
     }
 
-    /// The vault closes here; another process opens it, goes on and is lost at `cut`; then the
-    /// vault is opened here again, later.
     fn lose(&mut self, cut: Cut) {
         self.v.close_durably();
         let life = Life {
@@ -840,16 +674,24 @@ impl World {
         child.env("TMPDIR", folder).current_dir(folder);
         let ran = output_of(&mut child);
         let said = String::from_utf8_lossy(&ran.stderr);
-        assert_eq!(ran.status.signal(), Some(ABORTED), "{cut:?}: {said}");
+        assert_eq!(ran.status.signal(), Some(SIGABRT), "{cut:?}: {said}");
         self.v.machine.later(20_000);
         self.v.reopen();
+    }
+
+    fn lose_pair(&mut self, cut: Cut) -> [Reading; 2] {
+        let model = self.ask(None, "model", "plan");
+        self.lose(cut);
+        let job = self.reserve("job", 6);
+        let run = self.start(&job);
+        self.lose(cut);
+        [model, run]
     }
 
     fn read(&mut self, effect: Id) -> Reading {
         self.v.host().read_metered(effect).unwrap().unwrap()
     }
 
-    /// What is held and spent on the plan, on the harness account and in cash.
     fn lines(&mut self) -> [(u64, u64); 3] {
         [self.plan, self.harness.line, self.cash].map(|line| {
             let args = LineArgs { line };
@@ -863,7 +705,6 @@ impl World {
         self.v.put_setting_at(key, at, Value::Int(cap as i64));
     }
 
-    /// A model call that is admitted: its request is journalled with its take and has not left.
     fn ask(&mut self, seat: Option<KeyHandle>, name: &str, role: &str) -> Reading {
         let told = ask_model(&mut self.v, seat, name, role);
         assert!(matches!(told, CallAnswer::Held { .. }), "{told:?}");
@@ -872,7 +713,6 @@ impl World {
         reading
     }
 
-    /// The same call once it was served: the answer of that very act, the plan's units, no price.
     fn served(&mut self, seat: Option<KeyHandle>, name: &str, role: &str, before: &Reading) {
         self.v.tick_reports(8);
         self.sent_once(before);
@@ -880,7 +720,7 @@ impl World {
         let (output, _) = done(told, &model_verbs::GENERATE);
         let answer: CallAnswered = decode(&output);
         let act = act_of(before);
-        assert_eq!(answer.parts, [text(&act.to_hex())]);
+        assert_eq!(answer.parts, [text_part(&act.to_hex())]);
         assert_eq!(answer.served.cost, None, "no bill for inference");
         let after = self.read(act);
         assert_eq!(after.admission, before.admission);
@@ -888,7 +728,6 @@ impl World {
         assert_eq!(charged, (Stage::Settled, self.far.debited(act), 1));
     }
 
-    /// The worker's seat reserves `seconds` for a job.
     fn reserve(&mut self, work: &str, seconds: u64) -> Job {
         let seat = Some(self.worker);
         let (req, quote) = self.harness.order(&mut self.v, seat, work, work, seconds);
@@ -900,7 +739,6 @@ impl World {
         }
     }
 
-    /// The host hands the job's permit in: its request is journalled and has not left.
     fn start(&mut self, job: &Job) -> Reading {
         self.far.desk.lock().unwrap().order = Some(job.clone());
         self.v.tick_reports(1);
@@ -912,17 +750,16 @@ impl World {
         reading
     }
 
-    /// The far side saw the request once. Its intent stood then, at the first try, with the whole
-    /// take live on its line.
     fn sent_once(&self, before: &Reading) {
-        let came = self.far.of(act_of(before), Step::Arrived).into_iter();
-        let shown: Vec<_> = came.map(|entry| entry.shown).collect();
+        let shown: Vec<_> = self
+            .far
+            .of(act_of(before), Step::Arrived)
+            .map(|entry| entry.shown)
+            .collect();
         let live = (1_u32, before.hold.clone(), before.count.held);
         assert_eq!(shown, [Some(live)]);
     }
 
-    /// Nobody can tell how the effect ended: it is not sent again, and the first permit, the whole
-    /// hold, the slot and every receipt stand, with none that ends the bill.
     fn bill_stands(&mut self, before: &Reading) {
         self.sent_once(before);
         let now = self.read(before.admission.lease.effect);
@@ -933,9 +770,8 @@ impl World {
         assert!(now.receipts.starts_with(&before.receipts));
     }
 
-    /// The far side's answer to the job is in: it is that act's own, and the whole hold and the
-    /// slot stand until its time is measured.
-    fn accepted(&mut self, before: &Reading) {
+    fn settle_job(&mut self, before: &Reading) {
+        self.sent_once(before);
         let now = self.read(before.admission.lease.effect);
         assert_eq!((now.stage, ends(&now)), (Stage::Accepted, 0));
         assert_eq!((&now.hold, now.slots_used), (&before.hold, 1));
@@ -943,10 +779,16 @@ impl World {
         let intent = read_intent(&view, &before.intents[0].0).unwrap().unwrap();
         let answer = answer_of(act_of(before));
         assert_eq!(intent.outcome, Some(IntentOutcome::Sent { answer }));
+        self.v.machine.later(5_000);
+        self.close(before, &self.far.measured(act_of(before)));
     }
 
-    /// The far side's evidence closes the bill at what the far side debited. It closes it once:
-    /// told again it changes nothing, and no other end is taken.
+    fn run_job(&mut self, job: &Job) {
+        let intended = self.start(job);
+        self.v.tick_reports(4);
+        self.settle_job(&intended);
+    }
+
     fn close(&mut self, before: &Reading, end: &End) {
         let lease = before.admission.lease.clone();
         let receipt = self.v.host().finish_metered(&lease, end).unwrap();
@@ -970,19 +812,15 @@ impl World {
         assert_eq!(self.read(lease.effect), after);
     }
 
-    /// The far side tells what it did. The job's answer comes in by the look-up and its measured
-    /// run closes its bill; the model's answer is lost for good, and the plan's invoice closes that
-    /// one.
     fn reconcile(&mut self, model: &Reading, job: &Reading) {
-        self.far.goes_on();
-        *self.far.word.lock().unwrap() = Word::Truth;
+        self.far.finish_pending();
+        *self.far.lookup.lock().unwrap() = Lookup::Truth;
         self.v.tick_reports(3);
-        self.accepted(job);
-        self.v.machine.later(5_000);
-        self.close(job, &self.far.measured(act_of(job)));
+        self.settle_job(job);
 
         let invoice = |evidence, amount| End::Invoiced { evidence, amount };
         let (act, lease) = (act_of(model), &model.admission.lease);
+        // Evidence that closed the job cannot be reused for a different effect.
         let used = invoice(evidence(act_of(job)), PLAN);
         let used = self.v.host().finish_metered(lease, &used).unwrap_err();
         assert_eq!(used.word.as_str(), "gate.meter_invalid_end");
@@ -996,7 +834,6 @@ impl World {
         }
     }
 
-    /// The lines stand at `lines`, and one more life of the vault sends, asks and pays nothing.
     fn stays_paid(&mut self, lines: [(u64, u64); 3]) {
         assert_eq!(self.lines(), lines);
         let book = self.far.entries();
@@ -1006,9 +843,7 @@ impl World {
         assert_eq!(self.far.entries(), book);
     }
 
-    /// The worker's seat asks the model by the offer's other name and the plan is one unit short of
-    /// it: the call waits for a yes, nothing is booked and nothing leaves.
-    fn one_unit_short_by_the_other_name(&mut self, name: &str) {
+    fn alias_shortfall(&mut self, name: &str) {
         let told = ask_model(&mut self.v, Some(self.worker.key), name, "alias");
         assert!(matches!(told, CallAnswer::Held { .. }), "{told:?}");
         self.v.tick_reports(2);
@@ -1024,9 +859,7 @@ impl World {
         assert!(self.far.trace(act).is_empty());
     }
 
-    /// A second machine of the vault, paired while both bills are open: it can neither reserve, nor
-    /// read or end them, nor send.
-    fn the_standby_has_no_authority(&mut self, open: [&Reading; 2]) {
+    fn check_standby(&mut self, open: [&Reading; 2]) {
         let mut standby = self.v.pair_a_second_machine();
         let book = self.far.entries();
         standby.tick_reports(4);
@@ -1047,10 +880,6 @@ impl World {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The proofs
-// ---------------------------------------------------------------------------
-
 #[test]
 fn cuts_at_the_last_port() {
     is_lost_here();
@@ -1060,8 +889,6 @@ fn cuts_at_the_last_port() {
     }
 }
 
-/// The model's price was asked and the job was reserved when the process was lost: no request left,
-/// the call booked nothing, the job's permit is the one it had. Both then go on, once.
 fn lost_before_the_intent() {
     let mut w = World::open(CUTS);
     let job = w.reserve("job", 6);
@@ -1079,40 +906,30 @@ fn lost_before_the_intent() {
     let model = w.ask(None, "model", "plan");
     assert_eq!(act_of(&model), act, "told again, it is the same act");
     w.served(None, "model", "plan", &model);
-    let bought = w.start(&job);
-    w.v.tick_reports(4);
-    w.sent_once(&bought);
-    w.accepted(&bought);
-    w.v.machine.later(5_000);
-    w.close(&bought, &w.far.measured(act_of(&bought)));
+
+    w.run_job(&job);
     w.stays_paid([(0, PLAN), (0, RAN_SECONDS), (0, 0)]);
 }
 
-/// The request was out when the process was lost, and the vault can only tell that it left. Each
-/// effect loses a process of its own.
 fn lost_with_the_request_out(cut: Cut) {
     eprintln!("lost at {cut:?}");
     let mut w = World::open(CUTS);
-    let model = w.ask(None, "model", "plan");
-    w.lose(cut);
-    let job = w.reserve("job", 6);
-    let bought = w.start(&job);
-    w.lose(cut);
-    for effect in [&model, &bought] {
-        assert_eq!(w.far.trace(act_of(effect)), cut.trace());
-        w.bill_stands(effect);
-    }
+    let [model, job] = w.lose_pair(cut);
+    let check = |w: &mut World| {
+        for effect in [&model, &job] {
+            assert_eq!(w.far.trace(act_of(effect)), cut.trace(), "{cut:?}");
+            w.bill_stands(effect);
+        }
+    };
+    check(&mut w);
     w.v.tick_reports(3);
-    for effect in [&model, &bought] {
-        assert_eq!(w.far.trace(act_of(effect)), cut.trace());
-        w.bill_stands(effect);
-    }
-    // The wire declares no look-up; the job's port is asked, and its "not there" proves nothing.
-    assert!(w.far.of(act_of(&model), Step::Asked).is_empty());
-    assert!(!w.far.of(act_of(&bought), Step::Asked).is_empty());
+    check(&mut w);
+    // Only the job advertises lookup. Its "not there" is inconclusive.
+    assert!(w.far.of(act_of(&model), Step::Asked).next().is_none());
+    assert!(w.far.of(act_of(&job), Step::Asked).next().is_some());
     let told = ask_model(&mut w.v, None, "model", "plan");
     assert!(matches!(told, CallAnswer::Held { .. }), "{told:?}");
-    w.reconcile(&model, &bought);
+    w.reconcile(&model, &job);
     w.stays_paid([(0, PLAN), (0, RAN_SECONDS), (0, 0)]);
 }
 
@@ -1123,19 +940,15 @@ fn unknown_keeps_the_bill() {
     // One unit short of a second model call; three seconds left beside a job of six.
     w.cap(w.plan, 2 * PLAN - 1);
     w.cap(w.harness.line, 9);
-    let model = w.ask(None, "model", "plan");
-    w.lose(Cut::AfterSend);
-    let job = w.reserve("job", 6);
-    let bought = w.start(&job);
-    w.lose(Cut::AfterSend);
+    let [model, bought] = w.lose_pair(Cut::AfterSend);
     let open = [&model, &bought];
 
     for (word, name) in [
-        (Word::NotThere, "not there"),
-        (Word::CannotTell, "cannot tell"),
+        (Lookup::NotThere, "not there"),
+        (Lookup::CannotTell, "cannot tell"),
     ] {
-        *w.far.word.lock().unwrap() = word;
-        // Beside them the same operation with no take, which this very word sends a second time.
+        *w.far.lookup.lock().unwrap() = word;
+        // The same lookup result must permit a retry without metering.
         let old = CallId(id(name));
         let frame = ActInput {
             args: b"run".to_vec(),
@@ -1145,7 +958,7 @@ fn unknown_keeps_the_bill() {
             w.v.call_with_id(Some(w.worker.key), old, RUN, frame, home());
         done(told, &RUN);
         w.v.tick_reports(4);
-        assert_eq!(w.far.of(old.0, Step::Arrived).len(), 2);
+        assert_eq!(w.far.of(old.0, Step::Arrived).count(), 2);
         for bill in open {
             w.bill_stands(bill);
         }
@@ -1156,8 +969,7 @@ fn unknown_keeps_the_bill() {
         }
     }
 
-    // The Owner's seat asks for the same job in a call of its own, then for one that would fit the
-    // line but not the one slot; the worker's asks the model by its other name.
+    // The second job fits the line but cannot take the occupied slot.
     for (work, seconds, word) in [
         ("job", 6, "gate.meter_conflict"),
         ("another job", 3, "gate.meter_no_room"),
@@ -1167,16 +979,16 @@ fn unknown_keeps_the_bill() {
         let refused = w.v.host().reserve_metered(&req, &quote).unwrap_err();
         assert_eq!(refused.word.as_str(), word);
     }
-    w.one_unit_short_by_the_other_name("model by its other name");
-    w.the_standby_has_no_authority(open);
+    w.alias_shortfall("model by its other name");
+    w.check_standby(open);
     for bill in open {
         w.bill_stands(bill);
     }
     assert_eq!(w.lines(), [(PLAN, 0), (6, 0), (0, 0)]);
 
     w.reconcile(&model, &bought);
-    // What came free is what was not spent: a valid attempt fits, and not one unit more.
-    w.one_unit_short_by_the_other_name("what came free is not enough");
+    // Only the unspent amount is free again.
+    w.alias_shortfall("what came free is not enough");
     w.cap(w.plan, 2 * PLAN);
     let seat = Some(w.worker.key);
     let fresh = w.ask(seat, "it fits", "alias");
@@ -1186,11 +998,6 @@ fn unknown_keeps_the_bill() {
     let refused = w.v.host().reserve_metered(&req, &quote).unwrap_err();
     assert_eq!(refused.word.as_str(), "gate.meter_no_room");
     let job = w.reserve("a job that fits", 6);
-    let fresh = w.start(&job);
-    w.v.tick_reports(4);
-    w.sent_once(&fresh);
-    w.accepted(&fresh);
-    w.v.machine.later(5_000);
-    w.close(&fresh, &w.far.measured(act_of(&fresh)));
+    w.run_job(&job);
     w.stays_paid([(0, 2 * PLAN), (0, 2 * RAN_SECONDS), (0, 0)]);
 }

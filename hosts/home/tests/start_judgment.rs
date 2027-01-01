@@ -1,7 +1,5 @@
 //! A counted seat at the same callback used in the program; no model service.
-#[path = "../src/start_judgment.rs"]
-mod start_judgment;
-use host_home as _;
+use host_home::start_judgment::{self, *};
 use host_node::hook::stream::{self, Hit, RankedLine, Request, Settings};
 use pack_typed_judgments::{
     start::{self, Tier::*, *},
@@ -9,21 +7,40 @@ use pack_typed_judgments::{
     walk::*,
 };
 use serde_json::{Value, json};
-use start_judgment::*;
 use std::{
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, PartialEq)]
+enum Offer {
+    Missing,
+    WrongEndpoint,
+    PolicyDrift,
+    Expired,
+    NoLease,
+    Denied,
+    Red,
+    Sensitive,
+    Paused,
+    Blocking,
+    Failed,
+    InvalidChance,
+    Ready,
+    Ask(u16),
+}
+use Offer::*;
+
 struct StandIn {
-    mode: Mutex<&'static str>,
+    mode: Mutex<Offer>,
     reads: Mutex<Vec<Rung>>,
     fit: Accepted,
 }
+
 impl ScoreSeat for StandIn {
     fn inspect(&self, source: &Value, deadline: Instant) -> Option<Admission> {
         let mode = *self.mode.lock().unwrap();
-        if mode == "missing" {
+        if mode == Missing {
             return None;
         }
         let actual = Destination {
@@ -33,7 +50,7 @@ impl ScoreSeat for StandIn {
             endpoint: "local".into(),
         };
         let mut permitted = actual.clone();
-        if mode == "endpoint" {
+        if mode == WrongEndpoint {
             permitted.endpoint = "another".into();
         }
         Some(Admission {
@@ -42,19 +59,19 @@ impl ScoreSeat for StandIn {
             source: source.clone(),
             intent: start::NAME.into(),
             route: "score".into(),
-            policy_revision: if mode == "drift" { 2 } else { 1 },
-            expires: if mode == "expired" {
+            policy_revision: if mode == PolicyDrift { 2 } else { 1 },
+            expires: if mode == Expired {
                 Instant::now()
             } else {
                 deadline
             },
-            lease: (mode != "no lease").then(|| "one read".into()),
+            lease: (mode != NoLease).then(|| "one read".into()),
             trial_granted: false,
-            no_cash_score: mode != "denied",
-            m4_green: mode != "red",
-            sensitivity_allowed: mode != "sensitive",
-            paused: mode == "paused",
-            nonblocking: mode != "blocking",
+            no_cash_score: mode != Denied,
+            m4_green: mode != Red,
+            sensitivity_allowed: mode != Sensitive,
+            paused: mode == Paused,
+            nonblocking: mode != Blocking,
         })
     }
     fn try_read(
@@ -77,7 +94,7 @@ impl ScoreSeat for StandIn {
             version: "r1".into(),
         };
         let mode = *self.mode.lock().unwrap();
-        if mode == "unknown" && !rule {
+        if mode == Failed && !rule {
             return (Read::Errored { pin: Some(pin) }, 0);
         }
         (
@@ -88,8 +105,11 @@ impl ScoreSeat for StandIn {
                 } else {
                     DecisionAnswer::Noul(true)
                 },
-                chance_permille: (!rule).then_some(if mode == "bad" { 1001 } else { 900 }),
-                ask_up_permille: None,
+                chance_permille: (!rule).then_some(if mode == InvalidChance { 1001 } else { 900 }),
+                ask_up_permille: match mode {
+                    Ask(n) if !rule => Some(n),
+                    _ => None,
+                },
                 think_more_permille: None,
             }),
             0,
@@ -99,6 +119,7 @@ impl ScoreSeat for StandIn {
         Some(&self.fit)
     }
 }
+
 fn checked() -> Accepted {
     let rows: Vec<_> = (0..12)
         .map(|i| {
@@ -155,11 +176,12 @@ fn checked() -> Accepted {
 
 #[test]
 fn production_post_blend_gate_and_counted_walk() {
-    let seat = Box::leak(Box::new(StandIn {
-        mode: Mutex::new("missing"),
+    static SEAT: LazyLock<StandIn> = LazyLock::new(|| StandIn {
+        mode: Mutex::new(Missing),
         reads: Mutex::new(vec![]),
         fit: checked(),
-    }));
+    });
+    let seat = &*SEAT;
     assert!(SCORE_SEAT.set(seat).is_ok());
     stream::install_judge(start_judgment::judge);
     let scope = json!({"session":"morning","person":"writer","place":"project","room":"drafts"});
@@ -177,14 +199,17 @@ fn production_post_blend_gate_and_counted_walk() {
         read: "read 01".into(),
     };
     let fit = json!({"value":{"Map":{"revision":{"Text":pin(&scope,&seat.fit).unwrap()}}}});
-    let run = |mode: &str, offer: &'static str, visible: bool| {
+    let present = |mode: &str, offer, visible: bool, threshold: Option<u16>| {
         *seat.mode.lock().unwrap() = offer;
         seat.reads.lock().unwrap().clear();
-        let settings = Settings::read(
+        let mut settings = Settings::read(
             &json!({"value":{"Text":mode},"mark":"Risky"}),
             &fit,
             &json!({"value":{"Int":4}}),
         );
+        if let Some(settings) = &mut settings {
+            settings.ask_up = threshold.map(|n| json!({"Int": n}));
+        }
         let request = settings.as_ref().map(|settings| Request {
             settings,
             scope: &scope,
@@ -196,25 +221,35 @@ fn production_post_blend_gate_and_counted_walk() {
             visible.then(|| ("the body".into(), true))
         })
     };
-    let base = run("off", "ready", true);
+    let run = |mode: &str, offer, visible| present(mode, offer, visible, None);
+    let base = run("off", Ready, true);
     assert!(base.judgment.is_none());
     for denied in [
-        "missing",
-        "denied",
-        "expired",
-        "red",
-        "paused",
-        "blocking",
-        "no lease",
-        "endpoint",
-        "sensitive",
+        Missing,
+        Denied,
+        Expired,
+        Red,
+        Paused,
+        Blocking,
+        NoLease,
+        WrongEndpoint,
+        Sensitive,
     ] {
         let shown = run("trial", denied, true);
         assert_eq!(shown.line.as_bytes(), base.line.as_bytes());
         assert!(shown.judgment.is_none());
         assert!(seat.reads.lock().unwrap().is_empty());
     }
-    let shadow = run("shadow", "ready", true);
+    for (setting, cutoff) in [(Some(700), 700), (None, 900)] {
+        let below = present("trial", Ask(cutoff - 1), true, setting);
+        assert_eq!(below.tier, 2);
+        let at = present("trial", Ask(cutoff), true, setting);
+        assert_eq!(at.line, base.line);
+        let trace = at.judgment.unwrap().trace;
+        assert_eq!(trace["stop"], "Done: AskUp");
+        assert_eq!(trace["answer"], Value::Null);
+    }
+    let shadow = run("shadow", Ready, true);
     assert_eq!(shadow.line, base.line);
     let j = shadow.judgment.unwrap();
     assert_eq!(j.calls, 1);
@@ -237,13 +272,13 @@ fn production_post_blend_gate_and_counted_walk() {
     .unwrap();
     assert_eq!(replay.raw, Some(900));
     assert!(replay.label.is_none());
-    let mut trial = run("trial", "ready", true);
+    let mut trial = run("trial", Ready, true);
     assert_eq!(trial.tier, 2);
     assert!(trial.line.contains("the body"));
     assert!(trial.reduce() && trial.reduce());
     assert_eq!(trial.line, base.line);
-    assert_eq!(run("trial", "ready", false).line, base.line);
-    for offer in ["drift", "bad", "unknown"] {
+    assert_eq!(run("trial", Ready, false).line, base.line);
+    for offer in [PolicyDrift, InvalidChance, Failed] {
         let shown = run("trial", offer, true);
         assert_eq!(shown.line, base.line);
         assert_eq!(shown.judgment.unwrap().calls, 1);

@@ -35,7 +35,6 @@ fn declaration() -> Declaration {
     d
 }
 
-/// How long the run around it left each `sample.wait` of the five minutes it asks for.
 #[derive(Clone, Default)]
 struct Sample(Arc<Mutex<Vec<Duration>>>);
 
@@ -54,7 +53,7 @@ impl CompiledBody for Sample {
     ) -> Result<Answer, Refusal> {
         let left = runner::limit_wait(FIVE_MINUTES);
         self.0.lock().unwrap().push(left);
-        // Left all of them, it answers at once: the five minutes pass on no clock of the run's.
+        // Only the deadline case needs real elapsed time.
         if left < FIVE_MINUTES {
             std::thread::sleep(left);
         }
@@ -76,7 +75,6 @@ fn place() -> Place {
     Place::whole_world(Id::of(Purpose::new("sample.tests"), &[b"place"]))
 }
 
-/// A scratch vault with the three packs installed and no Setting set.
 fn vault(folder: &tempfile::TempDir, sample: Sample) -> Vault {
     let build = Build::default()
         .with_pack(declaration(), sample)
@@ -91,11 +89,6 @@ fn vault(folder: &tempfile::TempDir, sample: Sample) -> Vault {
     let code_mode = pack_holder(&pack_code_mode::PACK);
     v.give(code_mode, None, &[WAIT], Reach::At(place()));
     v
-}
-
-fn set(v: &mut Vault, key: Name, value: i64) {
-    let answer = v.set(None, key, Value::Int(value));
-    v.done_or_confirmed(answer, &Name::new("setting.set"));
 }
 
 fn run(v: &mut Vault) -> RunAnswer {
@@ -173,13 +166,14 @@ fn a_tighter_value_the_owner_sets_is_kept() {
     let folder = tempfile::tempdir().unwrap();
     let sample = Sample::default();
     let mut v = vault(&folder, sample.clone());
-    set(&mut v, pack_code_mode::keys::RUN_DEADLINE_MS, 1_000);
+    v.put_setting(pack_code_mode::keys::RUN_DEADLINE_MS, Value::Int(1_000));
     let answer = run(&mut v);
     assert_eq!(answer.state, RunState::Expired);
-    let waits = sample.0.lock().unwrap().clone();
+    let waits = sample.0.lock().unwrap();
+    assert!(!waits.is_empty(), "expired before entering sample.wait");
     assert!(waits.iter().all(|left| *left <= Duration::from_secs(1)));
 
-    set(&mut v, pack_gpu_jobs::keys::WORKLOAD_ARGS_MAX, 64);
+    v.put_setting(pack_gpu_jobs::keys::WORKLOAD_ARGS_MAX, Value::Int(64));
     let pin = pack_gpu_jobs::verbs::WORKLOAD_PIN;
     let refusal = refused(v.owner_answer(pin.clone(), &job(65), place()));
     assert_eq!(refusal.word, pack_gpu_jobs::words::WORKLOAD_SHAPE);

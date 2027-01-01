@@ -1,35 +1,29 @@
 //! The program of `docs/ops/fork-templates.md`, as it stands there: a resident starts different members from one Code
 //! Mode program and keeps what one of them was told. The packs, the Gate and the JavaScript fence are the real ones. The
 //! one stand-in fills `model.slot` and keeps each request it is handed, so no model and no network is reached.
-mod seat_window_support;
-
+use crate::code::{example, finished, program, written};
+use crate::seat_window_support::{
+    DoorSession, SCRIPTED_OFFER, SCRIPTED_SLOT_PACK, ScriptedSlot, scripted_slot_declaration,
+    text_joined,
+};
 use core_pack_api::decls::grant::pack_holder;
 use host_home::linked::linked;
-use host_node::forms::Forms;
-use host_node::program::fenced_runner_with_forms;
 use pack_model_routing::forms::Role;
-use proofs_host::program::{Home, Seat, read, text};
-use proofs_host::seats::{Served, key_of};
+use proofs_host::program::{Home, Seat, definition, read, with};
+use proofs_host::seats::{Served, key_of, runs_programs};
 use proofs_host::shows;
-use seat_window_support::{
-    DoorSession, SCRIPTED_OFFER, SCRIPTED_SLOT_PACK, ScriptedSlot, ScriptedSlotBody,
-    scripted_slot_declaration,
-};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 const GUIDE: &str = include_str!("../../../docs/ops/fork-templates.md");
 
-/// One list for every home here: the vault is made with it once.
 const PACKS: &str =
     "notes talk tasks model agentdef board recall loop dispatch fold codemode seatendpoint";
 
-/// What the lead's own definition says, what the critic's does, and what is made of the lead's by the guide's program.
 const OWN: &str = "Review the harbour wall.";
 const CRITIC: &str = "Say what would fail first.";
 const EDITED: &str = "Review the harbour wall.\nWeigh every design at low tide.";
 
-/// The bound of each definition here: what the lead calls, and what a member asks its model with.
 const BOUND: [&str; 10] = [
     "agentdef.get",
     "agentdef.save",
@@ -43,17 +37,8 @@ const BOUND: [&str; 10] = [
     "notes.find",
 ];
 
-/// The verbs whose forms the guide's program goes on to fill in.
 const FORMS: [&str; 3] = ["agentdef.list", "dispatch.spawn", "agentdef.save"];
 
-/// The guide's own program.
-fn program() -> &'static str {
-    let (_, rest) = GUIDE.split_once("\n```js\n").expect("the guide's program");
-    rest.split_once("\n```\n").expect("its end").0
-}
-
-/// Who starts the members, the key of the note they read, and the first versions of the lead's own definition and of the
-/// critic's.
 struct Crew {
     lead: Seat,
     brief: Value,
@@ -67,12 +52,13 @@ fn crew(home: &Home) -> Crew {
     let note = home.note("observation", "Harbour brief", "Two designs for it.", &[]);
     let brief = json!({"table": "memory.entity", "key": key_of(&note["note"])});
     let saved = |name: &str, words: &str| {
-        let fields = json!({
-            "name": name, "description": "for the harbour", "instructions": words,
-            "skills": [], "connectors": [], "models": [SCRIPTED_OFFER], "voice": null,
-            "persona_hole": null, "seat": "seatendpoint", "dials": [],
-            "bound": {"verbs": BOUND, "places": [], "propose_only": false},
-        });
+        let fields = with(
+            &definition(&BOUND, json!([])),
+            json!({
+                "name":name, "description":"for the harbour", "instructions":words,
+                "models":[SCRIPTED_OFFER], "seat":"seatendpoint",
+            }),
+        );
         let args = json!({"definition": null, "after": null, "fields": fields});
         home.owner("agentdef.save", args)["made"].take()
     };
@@ -95,7 +81,6 @@ fn crew(home: &Home) -> Crew {
     }
 }
 
-/// The crew in a vault served by this process, where a member's model keeps what it is asked.
 struct Yard {
     home: Served,
     crew: Crew,
@@ -104,15 +89,12 @@ struct Yard {
 
 impl Yard {
     fn open() -> Yard {
-        let model = ScriptedSlot::new();
+        let model = ScriptedSlot::default();
         let filler = model.clone();
         let home = Served::changed(linked, PACKS, move |opening| {
             opening.compiled.push(scripted_slot_declaration());
-            let filler = ScriptedSlotBody::new(filler.clone());
-            opening.bodies.push(Arc::new(filler));
-            let core = core_gate::tables::core_decl().expect("the core's declaration");
-            let forms = Forms::of(&core, &opening.compiled, &opening.forms);
-            opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
+            opening.bodies.push(Arc::new(filler.clone()));
+            runs_programs(opening);
         });
         let crew = crew(&home);
         let door = DoorSession {
@@ -121,7 +103,7 @@ impl Yard {
             machine: &home.machine,
             machine_id: read(&home.status["machine"]),
         };
-        door.install_pack(SCRIPTED_SLOT_PACK);
+        door.install([SCRIPTED_SLOT_PACK]);
         door.configure_scripted_model(read(&home.place));
         let endpoint = json!({"Map": {"seat_endpoint": {"List": [{"Text": SCRIPTED_OFFER}]}}});
         home.set("model.roles", endpoint);
@@ -130,19 +112,14 @@ impl Yard {
         Yard { home, crew, model }
     }
 
-    /// A program of the lead's: its run, and the text it gave.
     fn run(&self, code: &str) -> (Value, String) {
         let called = [&FORMS[..], &["agentdef.resolve", "notes.find"]].concat();
-        let args = json!({
-            "source": "Vault", "code": code, "input": [], "imports": called, "framed": [],
-            "language": "javascript",
-        });
+        let args = program(code, "javascript", &called);
         let run = self.home.by(&self.crew.lead, "codemode.execute", args);
-        let given = String::from_utf8(read(&run["output"])).expect("a text");
+        let given = written(&run);
         (run, given)
     }
 
-    /// What a program that ends well gave.
     fn given(&self, code: &str) -> Value {
         let (run, given) = self.run(code);
         assert_eq!(run["state"], "Finished", "{given}");
@@ -161,7 +138,7 @@ impl Yard {
         let requests = self.model.captured();
         let told = requests.iter().map(|request| {
             assert_eq!(request.ordered_roles(), [Role::System, Role::User]);
-            request.messages[0].text_joined()
+            text_joined(&request.messages[0])
         });
         let mut told: Vec<String> = told.collect();
         told.sort();
@@ -191,9 +168,8 @@ fn one_program_starts_different_members_and_keeps_one() {
     let (home, own, critic) = (&yard.home, &yard.crew.own, &yard.crew.critic);
     let reviewers = json!({"Map": {"reviewer": {"Text": "Low tide reviewer"}}});
     home.set("tasks.fork_template", reviewers);
-    let given = yard.given(&[READS_THE_FORMS, program(), GOES_ON].concat());
+    let given = yard.given(&[READS_THE_FORMS, example(GUIDE), GOES_ON].concat());
 
-    // The program read each form it filled in, the optional parts inside it too.
     let [list, spawn, save] = FORMS.map(|verb| &given["forms"][verb]);
     let change = [
         "base",
@@ -220,7 +196,6 @@ fn one_program_starts_different_members_and_keeps_one() {
         }
     }
 
-    // It was shown what can be started here, and nothing by the new name before it saved that.
     let names = |list: &Value| {
         let list = list.as_array().expect("a list").iter();
         let mut names: Vec<String> = list.map(|seen| read(&seen["name"])).collect();
@@ -230,7 +205,6 @@ fn one_program_starts_different_members_and_keeps_one() {
     assert_eq!(names(&given["usable"]), ["Harbour critic", "Harbour lead"]);
     assert_eq!(given["known"], Value::Null);
 
-    // Each member's model was sent the instructions the member was started with.
     let told = [OWN, EDITED, EDITED, EDITED, CRITIC];
     assert_eq!(yard.told(5), told);
     let (children, kept) = (&given["children"], &given["kept"]);
@@ -250,7 +224,7 @@ fn one_program_starts_different_members_and_keeps_one() {
     });
 
     // Run again, the guide's program finds its members and the definition it saved, and makes none.
-    let again = yard.given(program());
+    let again = yard.given(example(GUIDE));
     for member in ["named", "edited", "again"] {
         assert_eq!(again[member], children[member]["child"]);
     }
@@ -305,12 +279,10 @@ fn a_harness_runs_the_guides_program_and_help_shows_what_is_granted() {
     let home = Home::with(&packs);
     let crew = crew(&home);
     let given = |seat: &Seat, code: &str| -> Value {
-        let reply = home.mcp(seat, &[]).call("execute", json!({ "code": code }));
-        let run = &reply["structuredContent"]["output"];
-        assert_eq!(run["state"], "Finished", "{reply}");
-        serde_json::from_str(text(&run["output"])).expect("JSON")
+        let output = finished(&mut home.mcp(seat, &[]), code);
+        serde_json::from_str(&output).expect("JSON")
     };
-    let first = given(&crew.lead, program());
+    let first = given(&crew.lead, example(GUIDE));
     let (edited, again, kept) = (&first["edited"], &first["again"], &first["kept"]);
     shows!(kept, {"name": "Low tide reviewer", "from_child": edited});
     let reads_back = format!(

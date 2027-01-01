@@ -396,681 +396,394 @@ impl Talk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
+    use core_pack_api::rows::store::BlobHash;
+    use host_node::child::CHILD_NOT_STARTED;
+    use host_node::local_models::{GpuLease, GpuLeases, LocalModelsConfig};
+    use pack_gpu_jobs::words::DEVICE_BUSY;
+    use proofs_host::Machine;
+    use serde_json::Value;
+    use std::fs;
+    use std::sync::{Mutex, mpsc};
     use std::thread;
+
+    fn empty_request() -> Vec<u8> {
+        postcard::to_allocvec(&EvaluatorAsk {
+            models: vec![],
+            top_k: 1,
+            score_ids: vec![],
+            region: json!({"probes":[],"tasks":[]}).to_string(),
+        })
+        .unwrap()
+    }
+
+    fn missing_lease(error: Refusal) {
+        assert_eq!(error.word, CHILD_NOT_STARTED);
+        assert_eq!(error.why, "CUDA workers need a GPU lease provider");
+    }
 
     #[test]
     fn cuda_evaluation_cannot_bypass_admission_by_launching_outside_the_pool() {
         use proofs_host::models::decision_worker::{DecisionWorker, Refuses};
-
         let worker = DecisionWorker::new(Refuses::Nothing);
         let mut runtime = worker.runtime();
         runtime.pins.backend = "cuda".into();
+        let root = worker.settings().run_root.unwrap();
         let evaluator = DeviceEvaluator::new(worker.launcher(), runtime, worker.settings());
-        let ask = EvaluatorAsk {
-            models: Vec::new(),
-            top_k: 1,
-            score_ids: Vec::new(),
-            region: json!({"probes": [], "tasks": []}).to_string(),
-        };
-        let request = postcard::to_allocvec(&ask).unwrap();
-        let error = evaluator.call(&EVALUATOR_RUN, &request).unwrap_err();
-        assert_eq!(error.word, host_node::child::CHILD_NOT_STARTED);
+        missing_lease(
+            evaluator
+                .call(&EVALUATOR_RUN, &empty_request())
+                .unwrap_err(),
+        );
+        assert!(!root.try_exists().unwrap());
     }
 
-    struct StepFrame {
-        op: &'static str,
-        delay: Duration,
-        enforce_timeout: bool,
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Event {
+        Acquired,
+        Launched,
+        Busy,
+        Reaped,
+        Released,
+    }
+    use Event::*;
+
+    #[derive(Clone, Default)]
+    struct Device(Arc<Mutex<Vec<Event>>>);
+
+    impl Device {
+        fn record(&self, event: Event) {
+            self.0.lock().unwrap().push(event);
+        }
+        fn events(&self) -> Vec<Event> {
+            self.0.lock().unwrap().clone()
+        }
     }
 
-    struct ScriptedChannel {
-        steps: VecDeque<StepFrame>,
-        timeouts: Arc<Mutex<Vec<Duration>>>,
-        epoch: &'static str,
-        request_id: u64,
+    struct Held(Device);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.record(Released);
+        }
     }
 
-    impl WorkerChannel for ScriptedChannel {
-        fn send_frame(&mut self, _payload: &[u8]) -> Result<(), Refusal> {
+    impl GpuLeases for Device {
+        fn acquire(&self, _: u64) -> Result<GpuLease, Refusal> {
+            let mut events = self.0.lock().unwrap();
+            if !matches!(events.last(), None | Some(Released)) {
+                events.push(Busy);
+                return Err(Refusal::new(DEVICE_BUSY, "GPU lease already held"));
+            }
+            events.push(Acquired);
+            Ok(Box::new(Held(self.clone())))
+        }
+    }
+
+    // One request may produce many frames. The worker script decides when each arrives.
+    struct Channel<F> {
+        device: Device,
+        sent: Value,
+        next: F,
+    }
+    impl<F> WorkerChannel for Channel<F>
+    where
+        F: FnMut(&Value, Duration) -> Result<(&'static str, Value), Refusal> + Send,
+    {
+        fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal> {
+            self.sent = serde_json::from_slice(payload).unwrap();
             Ok(())
         }
-
-        fn send_frame_with_region(
-            &mut self,
-            _payload: &[u8],
-            _region_bytes: &[u8],
-        ) -> Result<(), Refusal> {
-            Ok(())
+        fn send_frame_with_region(&mut self, payload: &[u8], _: &[u8]) -> Result<(), Refusal> {
+            self.send_frame(payload)
         }
-
         fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
-            self.timeouts.lock().unwrap().push(timeout);
-            let Some(step) = self.steps.pop_front() else {
-                return Err(Refusal::new(CHILD_ENDED, "no more scripted frames"));
-            };
-            if step.enforce_timeout && timeout < step.delay {
-                thread::sleep(timeout);
-                return Err(Refusal::new(
-                    CHILD_OUT_OF_BUDGET,
-                    format!("mock recv_frame exceeded {} ms", timeout.as_millis()),
-                ));
-            }
-            if !step.delay.is_zero() {
-                thread::sleep(step.delay);
-            }
-            let payload = json!({
-                "v": SCHEMA_VERSION,
-                "op": step.op,
-                "request_id": self.request_id,
-                "epoch": self.epoch,
-                "body": {},
+            let (op, body) = (self.next)(&self.sent, timeout)?;
+            let reply = json!({
+                "v":SCHEMA_VERSION,"op":op,"request_id":self.sent["request_id"],
+                "epoch":"epoch-1","body":body,
             });
-            Ok(serde_json::to_vec(&payload).expect("encode scripted frame"))
+            Ok(serde_json::to_vec(&reply).unwrap())
         }
-
         fn is_alive(&self) -> bool {
             true
         }
-
         fn process_id(&self) -> u32 {
-            1
+            42
         }
-
         fn guest_id(&self) -> Option<u32> {
             None
         }
-
         fn reap(self: Box<Self>) -> Result<(), Refusal> {
+            self.device.record(Reaped);
             Ok(())
         }
-    }
-
-    fn new_talk(steps: Vec<StepFrame>) -> (Talk, Arc<Mutex<Vec<Duration>>>) {
-        let timeouts = Arc::new(Mutex::new(Vec::new()));
-        let channel = ScriptedChannel {
-            steps: steps.into(),
-            timeouts: Arc::clone(&timeouts),
-            epoch: "epoch-1",
-            request_id: 1,
-        };
-        let talk = Talk {
-            channel: Box::new(channel),
-            step: Duration::from_secs(1),
-            epoch: Some("epoch-1".into()),
-            asked: 0,
-            frames: Vec::new(),
-        };
-        (talk, timeouts)
     }
 
     #[test]
     fn ask_deducts_elapsed_budget_across_intermediate_frames() {
-        // 1. Elapsed wall time on an intermediate frame is deducted from the remaining budget
-        //    passed to the next `recv_frame` call rather than resetting it to `within`.
-        let generous = Duration::from_secs(5);
-        let pause = Duration::from_millis(20);
-        let (mut talk, timeouts) = new_talk(vec![
-            StepFrame {
-                op: "accepted",
-                delay: pause,
-                enforce_timeout: true,
-            },
-            StepFrame {
-                op: "final",
-                delay: Duration::ZERO,
-                enforce_timeout: true,
-            },
-        ]);
-        let final_frame = talk
-            .ask("eval.run", json!({}), None, generous)
-            .expect("completes within generous budget");
-        assert_eq!(final_frame.op, "final");
-        let seen = timeouts.lock().unwrap().clone();
+        let ask = |within_ms, frames, delay_ms, honors_timeout| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let timeouts = seen.clone();
+            let delay = Duration::from_millis(delay_ms);
+            let next = move |_: &Value, timeout: Duration| {
+                let mut seen = timeouts.lock().unwrap();
+                seen.push(timeout);
+                if seen.len() > frames {
+                    return Ok(("final", json!({})));
+                }
+                if honors_timeout && delay > timeout {
+                    thread::sleep(timeout);
+                    return Err(Refusal::new(CHILD_OUT_OF_BUDGET, "receive timed out"));
+                }
+                thread::sleep(delay);
+                let op = if seen.len() % 2 == 1 {
+                    "accepted"
+                } else {
+                    "admitted"
+                };
+                Ok((op, json!({})))
+            };
+            let channel = Channel {
+                sent: Value::Null,
+                next,
+                device: Device::default(),
+            };
+            let within = Duration::from_millis(within_ms);
+            let mut talk = Talk {
+                channel: Box::new(channel),
+                step: Duration::from_secs(1),
+                epoch: Some("epoch-1".into()),
+                asked: 0,
+                frames: vec![],
+            };
+            let result = talk.ask("eval.run", json!({}), None, within);
+            let timeouts = seen.lock().unwrap().clone();
+            assert!(timeouts[0] <= within);
+            assert!(timeouts.windows(2).all(|p| p[1] < p[0]), "{timeouts:?}");
+            (result, timeouts)
+        };
+        let (done, seen) = ask(5_000, 1, 20, true);
+        assert_eq!(done.unwrap().op, "final");
         assert_eq!(seen.len(), 2);
-        assert!(seen[0] <= generous);
-        assert!(
-            seen[0].saturating_sub(seen[1]) >= Duration::from_millis(15),
-            "expected remaining budget to deduct elapsed time, got {seen:?}"
-        );
-
-        // 2. Repeated intermediate `accepted`/`admitted` frames exhaust the single `within`
-        //    deadline instead of resetting it on each frame.
-        let within = Duration::from_millis(60);
-        let per_frame = Duration::from_millis(20);
-        let mut steps: Vec<StepFrame> = (0..8)
-            .map(|i| StepFrame {
-                op: if i % 2 == 0 { "accepted" } else { "admitted" },
-                delay: per_frame,
-                enforce_timeout: true,
-            })
-            .collect();
-        steps.push(StepFrame {
-            op: "final",
-            delay: Duration::ZERO,
-            enforce_timeout: true,
-        });
-        let (mut talk, timeouts) = new_talk(steps);
-        let err = match talk.ask("eval.run", json!({}), None, within) {
-            Ok(frame) => panic!(
-                "expected deadline exhaustion across intermediate frames, got {}",
-                frame.op
-            ),
-            Err(Stop::Refused) => panic!("expected timeout refusal, got Stop::Refused"),
-            Err(Stop::Gone(refusal)) => refusal,
-        };
-        assert_eq!(err.word, CHILD_OUT_OF_BUDGET);
-        let seen = timeouts.lock().unwrap().clone();
-        assert!(!seen.is_empty());
-        assert!(seen[0] <= within);
-        assert!(
-            seen.windows(2).all(|pair| pair[1] < pair[0]),
-            "expected strictly decreasing remaining budgets, got {seen:?}"
-        );
-
-        // 3. Once the deadline has already elapsed at the top of the loop, `ask` returns a timeout
-        //    refusal immediately without calling `recv_frame` again.
-        let short_within = Duration::from_millis(20);
-        let (mut talk, timeouts) = new_talk(vec![
-            StepFrame {
-                op: "accepted",
-                delay: Duration::from_millis(35),
-                enforce_timeout: false,
-            },
-            StepFrame {
-                op: "final",
-                delay: Duration::ZERO,
-                enforce_timeout: true,
-            },
-        ]);
-        let err = match talk.ask("eval.run", json!({}), None, short_within) {
-            Ok(frame) => panic!(
-                "expected immediate timeout once deadline elapsed, got {}",
-                frame.op
-            ),
-            Err(Stop::Refused) => panic!("expected timeout refusal, got Stop::Refused"),
-            Err(Stop::Gone(refusal)) => refusal,
-        };
-        assert_eq!(err.word, CHILD_OUT_OF_BUDGET);
-        assert_eq!(
-            timeouts.lock().unwrap().len(),
-            1,
-            "must not invoke recv_frame again after deadline has elapsed"
-        );
-    }
-
-    struct ExclusiveLeaseProvider {
-        busy: Arc<std::sync::atomic::AtomicBool>,
-        attempts: std::sync::atomic::AtomicUsize,
-        acquired: std::sync::atomic::AtomicUsize,
-        released: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    struct HeldLease {
-        busy: Arc<std::sync::atomic::AtomicBool>,
-        released: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl Drop for HeldLease {
-        fn drop(&mut self) {
-            use std::sync::atomic::Ordering;
-            assert!(
-                self.busy.swap(false, Ordering::SeqCst),
-                "GPU lease dropped without being held"
-            );
-            self.released.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    impl ExclusiveLeaseProvider {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                attempts: std::sync::atomic::AtomicUsize::new(0),
-                acquired: std::sync::atomic::AtomicUsize::new(0),
-                released: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            })
-        }
-    }
-
-    impl host_node::local_models::GpuLeases for ExclusiveLeaseProvider {
-        fn acquire(
-            &self,
-            _memory_bytes: u64,
-        ) -> Result<host_node::local_models::GpuLease, Refusal> {
-            use std::sync::atomic::Ordering;
-            self.attempts.fetch_add(1, Ordering::SeqCst);
-            if self.busy.swap(true, Ordering::SeqCst) {
-                return Err(Refusal::new(
-                    pack_gpu_jobs::words::DEVICE_BUSY,
-                    "GPU lease already held",
-                ));
+        assert!(seen[0] - seen[1] >= Duration::from_millis(15), "{seen:?}");
+        for (budget, frames, delay, honors_timeout) in [(60, 8, 20, true), (20, 1, 35, false)] {
+            let (result, seen) = ask(budget, frames, delay, honors_timeout);
+            let Err(Stop::Gone(error)) = result else {
+                panic!("expected timeout after {seen:?}")
+            };
+            assert_eq!(error.word, CHILD_OUT_OF_BUDGET);
+            if !honors_timeout {
+                assert_eq!(seen.len(), 1, "no second receive after the deadline");
             }
-            self.acquired.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::new(HeldLease {
-                busy: Arc::clone(&self.busy),
-                released: Arc::clone(&self.released),
-            }))
+        }
+    }
+
+    struct Launcher {
+        device: Device,
+        channel: Mutex<Option<Box<dyn WorkerChannel>>>,
+    }
+
+    impl WorkerLauncher for Launcher {
+        fn serve(
+            &self,
+            _: &NativeLaunchSpec,
+            _: &NativePins,
+            _: &[u8],
+        ) -> Result<Box<dyn WorkerChannel>, Refusal> {
+            panic!("evaluator needs a device worker")
+        }
+
+        fn serve_device(&self, _: &NativeLaunchSpec) -> Result<Box<dyn WorkerChannel>, Refusal> {
+            self.device.record(Launched);
+            Ok(self.channel.lock().unwrap().take().expect("one launch"))
+        }
+        fn revoke(&self, _: &Id) -> usize {
+            0
+        }
+    }
+
+    fn configured(machine: &Machine) -> LocalModelsConfig {
+        let executable = machine.folder().join("neon-decode");
+        let release = machine.folder().join("RELEASE-RECORD.json");
+        let bytes = b"fake-cuda-runtime-binary";
+        fs::write(&executable, bytes).unwrap();
+        let sha = proofs_host::kit::sha256(bytes);
+        let record = json!({
+            "executable":"neon-decode","target":"x86_64-unknown-linux-gnu",
+            "sha256":sha,"bytes":bytes.len(),"version":"0.1.0","features":"eval",
+            "kernel_sha256":sha,"library_version":"cuda/1",
+            "runtime":"neon-decode/0.1.0/cuda","backend":"cuda",
+        });
+        fs::write(&release, record.to_string()).unwrap();
+        LocalModelsConfig {
+            runtime_executable: Some(executable),
+            release_record: Some(release),
+            ..LocalModelsConfig::default()
         }
     }
 
     #[test]
     fn wave5a_fix_hold_cuda_evaluator_with_lease_provider_runs_holds_and_releases_lease() {
-        use core_pack_api::ContentHash;
-        use core_pack_api::rows::store::BlobHash;
-        use host_node::child::PinnedBuild;
-        use host_node::local_models::{GpuLeases, RuntimePins};
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::mpsc;
-
-        let leases = ExclusiveLeaseProvider::new();
-        let model_bytes = b"mock-model-weights".to_vec();
-        let model_hash = BlobHash::of(&model_bytes);
-        let runtime = VerifiedRuntime {
-            build: PinnedBuild {
-                hash: ContentHash::of(b"fake-cuda-eval-worker"),
-                program: PathBuf::from("/fake/cuda-eval-worker"),
-                args: Vec::new(),
-            },
-            pins: RuntimePins {
-                runtime: "neon-decode/0.1.0/cuda".into(),
-                features: "eval".into(),
-                backend: "cuda".into(),
-                library_version: "cuda/1".into(),
-                kernel_sha256: "a".repeat(64),
-            },
-        };
-        let expected_pins = serde_json::to_value(runtime.pins_for_model(model_hash)).unwrap();
-
-        struct PendingReply {
-            payload: Vec<u8>,
-            wait_for_gate: bool,
-        }
-
-        struct HoldingDeviceChannel {
-            leases: Arc<ExclusiveLeaseProvider>,
-            expected_pins: serde_json::Value,
-            pending: VecDeque<PendingReply>,
-            entered_tx: Option<mpsc::Sender<()>>,
-            proceed_rx: Option<mpsc::Receiver<()>>,
-            reaped: Arc<AtomicBool>,
-            reaped_while_held: Arc<AtomicBool>,
-        }
-
-        impl HoldingDeviceChannel {
-            fn handle_outgoing(&mut self, payload: &[u8]) {
-                let frame: serde_json::Value =
-                    serde_json::from_slice(payload).expect("outgoing frame is JSON");
-                let op = frame["op"].as_str().expect("outgoing frame has op");
-                let request_id = frame["request_id"]
-                    .as_u64()
-                    .expect("outgoing frame has request_id");
-                let (reply_op, body, wait_for_gate) = match op {
-                    "hello" => ("hello", json!({ "mode": "device" }), false),
-                    "model.load" => (
-                        "model.load",
-                        json!({ "identity": self.expected_pins }),
-                        false,
-                    ),
-                    "eval.run" => ("final", json!({ "outcome": "done" }), true),
-                    "model.unload" => ("model.unload", json!({}), false),
-                    "drain" => ("drained", json!({}), false),
-                    "shutdown" => ("shutdown", json!({}), false),
-                    other => panic!("unexpected evaluator op: {other}"),
-                };
-                let reply = json!({
-                    "v": SCHEMA_VERSION,
-                    "op": reply_op,
-                    "request_id": request_id,
-                    "epoch": "eval-epoch-1",
-                    "body": body,
-                });
-                self.pending.push_back(PendingReply {
-                    payload: serde_json::to_vec(&reply).unwrap(),
-                    wait_for_gate,
-                });
-            }
-        }
-
-        impl WorkerChannel for HoldingDeviceChannel {
-            fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal> {
-                self.handle_outgoing(payload);
-                Ok(())
-            }
-
-            fn send_frame_with_region(
-                &mut self,
-                payload: &[u8],
-                _region_bytes: &[u8],
-            ) -> Result<(), Refusal> {
-                self.handle_outgoing(payload);
-                Ok(())
-            }
-
-            fn recv_frame(&mut self, _timeout: Duration) -> Result<Vec<u8>, Refusal> {
-                let next = self
-                    .pending
-                    .pop_front()
-                    .ok_or_else(|| Refusal::new(CHILD_ENDED, "no pending frame"))?;
-                if next.wait_for_gate {
-                    if let Some(tx) = self.entered_tx.take() {
-                        let _ = tx.send(());
-                    }
-                    if let Some(rx) = self.proceed_rx.take() {
-                        rx.recv().expect("gate released by test thread");
-                    }
+        let machine = Machine::new();
+        let config = configured(&machine);
+        let runtime = VerifiedRuntime::load(
+            &config.runtime_executable.unwrap(),
+            &config.release_record.unwrap(),
+        )
+        .unwrap();
+        let device = Device::default();
+        let bytes = b"mock-model-weights".to_vec();
+        let hash = BlobHash::of(&bytes);
+        let pins = runtime.pins_for_model(hash);
+        let (entered, waiting) = mpsc::channel();
+        let (resume, go) = mpsc::channel();
+        let next = move |sent: &Value, _: Duration| {
+            let reply = match sent["op"].as_str().unwrap() {
+                "hello" => ("hello", json!({"mode":"device"})),
+                "model.load" => ("model.load", json!({"identity":pins})),
+                "eval.run" => {
+                    entered.send(()).unwrap();
+                    go.recv_timeout(Duration::from_secs(5))
+                        .expect("test released evaluation");
+                    ("final", json!({"outcome":"done"}))
                 }
-                Ok(next.payload)
-            }
-
-            fn is_alive(&self) -> bool {
-                true
-            }
-
-            fn process_id(&self) -> u32 {
-                42
-            }
-
-            fn guest_id(&self) -> Option<u32> {
-                None
-            }
-
-            fn reap(self: Box<Self>) -> Result<(), Refusal> {
-                self.reaped_while_held
-                    .store(self.leases.busy.load(Ordering::SeqCst), Ordering::SeqCst);
-                self.reaped.store(true, Ordering::SeqCst);
-                Ok(())
-            }
-        }
-
-        struct HoldingDeviceLauncher {
-            leases: Arc<ExclusiveLeaseProvider>,
-            expected_pins: serde_json::Value,
-            launches: Arc<AtomicUsize>,
-            launched_while_held: Arc<AtomicBool>,
-            reaped: Arc<AtomicBool>,
-            reaped_while_held: Arc<AtomicBool>,
-            entered_tx: Mutex<Option<mpsc::Sender<()>>>,
-            proceed_rx: Mutex<Option<mpsc::Receiver<()>>>,
-        }
-
-        impl WorkerLauncher for HoldingDeviceLauncher {
-            fn serve(
-                &self,
-                _spec: &NativeLaunchSpec,
-                _pins: &NativePins,
-                _model_bytes: &[u8],
-            ) -> Result<Box<dyn WorkerChannel>, Refusal> {
-                unreachable!("DeviceEvaluator uses serve_device")
-            }
-
-            fn serve_device(
-                &self,
-                _spec: &NativeLaunchSpec,
-            ) -> Result<Box<dyn WorkerChannel>, Refusal> {
-                self.launches.fetch_add(1, Ordering::SeqCst);
-                self.launched_while_held
-                    .store(self.leases.busy.load(Ordering::SeqCst), Ordering::SeqCst);
-                Ok(Box::new(HoldingDeviceChannel {
-                    leases: Arc::clone(&self.leases),
-                    expected_pins: self.expected_pins.clone(),
-                    pending: VecDeque::new(),
-                    entered_tx: self.entered_tx.lock().unwrap().take(),
-                    proceed_rx: self.proceed_rx.lock().unwrap().take(),
-                    reaped: Arc::clone(&self.reaped),
-                    reaped_while_held: Arc::clone(&self.reaped_while_held),
-                }))
-            }
-
-            fn revoke(&self, _grant: &Id) -> usize {
-                0
-            }
-        }
-
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (proceed_tx, proceed_rx) = mpsc::channel();
-        let launches = Arc::new(AtomicUsize::new(0));
-        let launched_while_held = Arc::new(AtomicBool::new(false));
-        let reaped = Arc::new(AtomicBool::new(false));
-        let reaped_while_held = Arc::new(AtomicBool::new(false));
-        let launcher = Arc::new(HoldingDeviceLauncher {
-            leases: Arc::clone(&leases),
-            expected_pins,
-            launches: Arc::clone(&launches),
-            launched_while_held: Arc::clone(&launched_while_held),
-            reaped: Arc::clone(&reaped),
-            reaped_while_held: Arc::clone(&reaped_while_held),
-            entered_tx: Mutex::new(Some(entered_tx)),
-            proceed_rx: Mutex::new(Some(proceed_rx)),
-        });
+                "model.unload" => ("model.unload", json!({})),
+                "drain" => ("drained", json!({})),
+                "shutdown" => ("shutdown", json!({})),
+                op => panic!("unexpected evaluator operation {op}"),
+            };
+            Ok(reply)
+        };
+        let channel = Channel {
+            device: device.clone(),
+            sent: Value::Null,
+            next,
+        };
+        let launcher = Launcher {
+            device: device.clone(),
+            channel: Mutex::new(Some(Box::new(channel))),
+        };
         let settings = PoolSettings {
-            gpu_leases: Some(Arc::clone(&leases) as Arc<dyn GpuLeases>),
+            gpu_leases: Some(Arc::new(device.clone())),
             ..PoolSettings::default()
         };
-        let evaluator = DeviceEvaluator::new(launcher, runtime, settings.clone());
-        let ask = EvaluatorAsk {
+        let memory = settings.memory_bytes;
+        let evaluator = DeviceEvaluator::new(Arc::new(launcher), runtime, settings);
+        let request = postcard::to_allocvec(&EvaluatorAsk {
             models: vec![EvaluatorModel {
                 handle: "candidate".into(),
-                hash: model_hash,
-                bytes: model_bytes,
+                hash,
+                bytes,
             }],
             top_k: 2,
             score_ids: vec![1, 2],
-            region: json!({"probes": [{"x": 0.5}], "tasks": []}).to_string(),
-        };
-        let request = postcard::to_allocvec(&ask).unwrap();
-
+            region: json!({"probes":[{"x":0.5}],"tasks":[]}).to_string(),
+        })
+        .unwrap();
+        let evaluate = || evaluator.call(&EVALUATOR_RUN, &request);
         let outcome = thread::scope(|scope| {
-            let worker = scope.spawn(|| evaluator.call(&EVALUATOR_RUN, &request));
-            entered_rx
+            let worker = scope.spawn(&evaluate);
+            waiting
                 .recv_timeout(Duration::from_secs(5))
                 .expect("worker entered eval.run");
-
-            assert_eq!(launches.load(Ordering::SeqCst), 1);
-            assert!(
-                launched_while_held.load(Ordering::SeqCst),
-                "GPU lease must be reserved before launching CUDA worker"
-            );
-            assert_eq!(leases.acquired.load(Ordering::SeqCst), 1);
-            assert_eq!(leases.released.load(Ordering::SeqCst), 0);
-
-            // While the evaluator worker is running, both direct and evaluator reservations are refused.
-            let busy = leases
-                .acquire(settings.memory_bytes)
+            assert_eq!(device.events(), [Acquired, Launched]);
+            let busy = device
+                .acquire(memory)
                 .err()
-                .expect("second concurrent GPU reservation must be refused while evaluator runs");
-            assert_eq!(busy.word, pack_gpu_jobs::words::DEVICE_BUSY);
-
-            let second_call = evaluator
-                .call(&EVALUATOR_RUN, &request)
-                .expect_err("second concurrent CUDA evaluation must be refused");
-            assert_eq!(second_call.word, pack_gpu_jobs::words::DEVICE_BUSY);
-            assert_eq!(
-                launches.load(Ordering::SeqCst),
-                1,
-                "refused concurrent call must not launch a second worker"
-            );
-
-            proceed_tx.send(()).unwrap();
-            worker.join().expect("evaluator thread finished cleanly")
-        })
-        .expect("CUDA evaluation succeeds with a GPU lease provider");
-
+                .expect("second GPU reservation refused");
+            assert_eq!(busy.word, DEVICE_BUSY);
+            assert_eq!(evaluate().unwrap_err().word, DEVICE_BUSY);
+            assert_eq!(device.events(), [Acquired, Launched, Busy, Busy]);
+            resume.send(()).unwrap();
+            worker.join().unwrap().unwrap()
+        });
         let heard: EvaluatorHeard = postcard::from_bytes(&outcome).unwrap();
-        assert_eq!(heard.frames.len(), 6);
-        assert!(heard.frames.iter().any(|f| f.contains(r#""op":"final""#)));
-        assert!(reaped.load(Ordering::SeqCst));
-        assert!(
-            reaped_while_held.load(Ordering::SeqCst),
-            "worker channel must be reaped before releasing the GPU lease"
+        let ops: Vec<_> = heard
+            .frames
+            .iter()
+            .map(|frame| serde_json::from_str::<Value>(frame).unwrap()["op"].take())
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                "hello",
+                "model.load",
+                "final",
+                "model.unload",
+                "drained",
+                "shutdown"
+            ]
         );
-        assert_eq!(leases.acquired.load(Ordering::SeqCst), 1);
-        assert_eq!(leases.released.load(Ordering::SeqCst), 1);
-        assert!(!leases.busy.load(Ordering::SeqCst));
-
-        // After the evaluator ends, a subsequent reservation succeeds cleanly.
-        let follow_up = leases
-            .acquire(settings.memory_bytes)
-            .expect("GPU lease must be available again after evaluator ends");
-        assert_eq!(leases.acquired.load(Ordering::SeqCst), 2);
-        drop(follow_up);
-        assert_eq!(leases.released.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            device.events(),
+            [Acquired, Launched, Busy, Busy, Reaped, Released]
+        );
+        let next = device.acquire(memory).unwrap();
+        assert_eq!(device.events().last(), Some(&Acquired));
+        drop(next);
+        assert_eq!(&device.events()[6..], &[Acquired, Released]);
     }
 
     #[test]
     fn wave5a_fix_hold_program_wires_local_scope_leases_into_evaluator_port() {
         use core_pack_api::rows::scope::Place;
         use host_node::Opening;
-        use host_node::child::CHILD_NOT_STARTED;
-        use host_node::local_models::{GpuLeases, LocalModelsConfig};
         use host_node::outside::local_scope::{
             LocalScope, install_measured_with_leases, measure::Node,
         };
+        use host_node::program::apply_local_models_on_opening as install;
         use pack_local_inference::leans_on::MODEL_SLOT;
-        use std::sync::atomic::Ordering;
+        use std::os::unix::fs::DirBuilderExt;
 
-        let machine = proofs_host::Machine::new();
-        let exe_bytes = b"fake-cuda-runtime-binary";
-        let exe_path = machine.folder().join("neon-decode");
-        std::fs::write(&exe_path, exe_bytes).unwrap();
-        let sha = proofs_host::kit::sha256(exe_bytes);
-        let record_path = machine.folder().join("RELEASE-RECORD.json");
-        let record = json!({
-            "executable": "neon-decode",
-            "target": "x86_64-unknown-linux-gnu",
-            "sha256": sha,
-            "bytes": exe_bytes.len(),
-            "version": "0.1.0",
-            "features": "eval",
-            "kernel_sha256": sha,
-            "library_version": "cuda/1",
-            "runtime": "neon-decode/0.1.0/cuda",
-            "backend": "cuda",
-        });
-        std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-        let ask = EvaluatorAsk {
-            models: Vec::new(),
-            top_k: 1,
-            score_ids: Vec::new(),
-            region: json!({"probes": [], "tasks": []}).to_string(),
-        };
-        let request = postcard::to_allocvec(&ask).unwrap();
-
+        let machine = Machine::new();
         let mut opening = Opening::on_this_machine(machine.data(), machine.keys());
-        // Register configure_ports_with_config via configure_ports (and idempotently directly).
         configure_ports(&mut opening.ports);
-        host_node::program::install_local_models_ports(configure_ports_with_config);
-
-        let config_without_leases = LocalModelsConfig {
-            runtime_executable: Some(exe_path.clone()),
-            release_record: Some(record_path.clone()),
-            ..LocalModelsConfig::default()
+        let mut config = configured(&machine);
+        let request = empty_request();
+        let refusal = |opening: &Opening| {
+            opening.ports.local[&EVALUATOR]
+                .call(&EVALUATOR_RUN, &request)
+                .unwrap_err()
         };
+        configure_ports_with_config(&mut opening.ports, &config);
+        missing_lease(refusal(&opening));
 
-        // 1. Pre-local-scope configure leaves gpu_leases == None -> CUDA evaluation fails closed.
-        configure_ports_with_config(&mut opening.ports, &config_without_leases);
-        let no_lease_err = opening
-            .ports
-            .local
-            .get(&EVALUATOR)
-            .expect("EVALUATOR port installed")
-            .call(&EVALUATOR_RUN, &request)
-            .expect_err("CUDA evaluation without leases must fail closed");
-        assert_eq!(no_lease_err.word, CHILD_NOT_STARTED);
-        assert!(no_lease_err.why.contains("GPU lease provider"));
-
-        // 2. Applying LocalModelsConfig carrying a lease provider through Program::run's hook path
-        //    replaces EVALUATOR with a NamedRuntime backed by that exact provider.
-        let provider = ExclusiveLeaseProvider::new();
-        let config_with_provider = LocalModelsConfig {
-            gpu_leases: Some(Arc::clone(&provider) as Arc<dyn GpuLeases>),
-            ..config_without_leases.clone()
-        };
-        assert!(host_node::program::apply_local_models_on_opening(
-            &mut opening,
-            &config_with_provider,
-        ));
+        let device = Device::default();
+        config.gpu_leases = Some(Arc::new(device.clone()));
+        assert!(install(&mut opening, &config));
         assert!(opening.ports.local.contains_key(&MODEL_SLOT));
-        let held = provider.acquire(config_with_provider.memory_bytes).unwrap();
-        let busy_err = opening
-            .ports
-            .local
-            .get(&EVALUATOR)
-            .expect("EVALUATOR port updated by hook")
-            .call(&EVALUATOR_RUN, &request)
-            .expect_err("EVALUATOR must call the wired lease provider");
-        assert_eq!(busy_err.word, pack_gpu_jobs::words::DEVICE_BUSY);
-        assert_eq!(provider.attempts.load(Ordering::SeqCst), 2);
+        let held = device.acquire(config.memory_bytes).unwrap();
+        assert_eq!(refusal(&opening).word, DEVICE_BUSY);
+        assert_eq!(device.events(), [Acquired, Busy]);
         drop(held);
 
-        // 3. Without --local-scope (gpu_leases: None), Program::run's hook preserves fail-closed refusal.
-        assert!(!host_node::program::apply_local_models_on_opening(
-            &mut opening,
-            &config_without_leases,
-        ));
+        config.gpu_leases = None;
+        assert!(!install(&mut opening, &config));
         assert!(!opening.ports.local.contains_key(&MODEL_SLOT));
-        let still_refused = opening
-            .ports
-            .local
-            .get(&EVALUATOR)
-            .expect("EVALUATOR port still present")
-            .call(&EVALUATOR_RUN, &request)
-            .expect_err("absent --local-scope must keep CUDA evaluator fail-closed");
-        assert_eq!(still_refused.word, CHILD_NOT_STARTED);
+        missing_lease(refusal(&opening));
 
-        // 4. End-to-end with install_measured_with_leases (exact Program::run lines 718-731 flow):
-        //    EVALUATOR receives the LocalScopePort lease provider and reaches LocalScopePort::acquire.
-        let mirror = machine.folder().join("scope-mirror");
-        let state = machine.folder().join("scope-state");
-        let scratch = machine.folder().join("scope-scratch");
-        std::fs::create_dir_all(&mirror).unwrap();
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::create_dir_all(&scratch).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
-            std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        let folder = |name: &str| {
+            let path = machine.folder().join(name);
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            path
+        };
         let scope = LocalScope {
             machine: Id::of(Purpose::new("test.wave5a.machine"), &[b"m"]),
             place: Place::whole_world(Id::of(Purpose::new("test.wave5a.world"), &[b"w"])),
             room: Id::of(Purpose::new("test.wave5a.room"), &[b"r"]),
             lead: Id::of(Purpose::new("test.wave5a.lead"), &[b"l"]),
-            mirror,
-            state,
-            scratch,
+            mirror: folder("scope-mirror"),
+            state: folder("scope-state"),
+            scratch: folder("scope-scratch"),
             account: "worker".into(),
             line: Id::of(Purpose::new("test.wave5a.line"), &[b"n"]),
             unit: Name::new("oneiron-worker.service"),
         };
-        let leases = install_measured_with_leases(
-            &mut opening,
-            scope,
-            Arc::new(host_job_unit::Linux::new()),
-            Node::proc(),
-        )
-        .expect("measured local scope installs with leases");
-        let mut config_with_scope = config_without_leases;
-        config_with_scope.gpu_leases = Some(leases);
-        assert!(host_node::program::apply_local_models_on_opening(
-            &mut opening,
-            &config_with_scope,
-        ));
-        let scope_err = opening
-            .ports
-            .local
-            .get(&EVALUATOR)
-            .expect("EVALUATOR port wired with local-scope leases")
-            .call(&EVALUATOR_RUN, &request)
-            .expect_err("unbound local scope refuses inside LocalScopePort::acquire");
-        assert_ne!(
-            scope_err.word, CHILD_NOT_STARTED,
-            "EVALUATOR must not fail with missing GPU lease provider once --local-scope is wired"
-        );
-        assert_eq!(scope_err.word, Name::new("host.local_scope_invalid"));
-        assert!(scope_err.why.contains("local scope is not bound"));
+        let unit = Arc::new(host_job_unit::Linux::new());
+        config.gpu_leases =
+            Some(install_measured_with_leases(&mut opening, scope, unit, Node::proc()).unwrap());
+        assert!(install(&mut opening, &config));
+        let error = refusal(&opening);
+        assert_eq!(error.word, Name::new("host.local_scope_invalid"));
+        assert!(error.why.contains("local scope is not bound"));
     }
 }

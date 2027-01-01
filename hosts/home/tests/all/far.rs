@@ -14,6 +14,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::thread;
 
+mod imports;
+pub(crate) use imports::{Import, Kept, Service};
+
+pub(crate) fn frame(body: &str) -> String {
+    let len = body.len();
+    let hash = proofs_host::kit::sha256(body.as_bytes());
+    format!("[oneiron.carried/1 {len} {hash}]\n{body}\n[/oneiron.carried/1]\n")
+}
+
 pub(crate) const ONEIRON: &str = env!("CARGO_BIN_EXE_oneiron");
 
 pub(crate) static ADAPTERS: LazyLock<[String; 3]> = LazyLock::new(|| {

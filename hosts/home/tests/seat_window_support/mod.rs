@@ -1,10 +1,4 @@
-//! Reusable real-Gate test support for Objective 28 seat/window integration rows.
-//!
-//! Wires the real `host-home` linked declarations/bodies, a real compiled `model.slot` scripted
-//! filler (`answer_not_kept = true`), real `oneiron` CLI calls over the seats unix door, and
-//! simulated time advancement without production shortcuts or sleeps for simulated waits.
-
-#![allow(dead_code)]
+//! Serve the linked packs over both Unix doors, capturing the routed requests at the model slot.
 
 pub use host_home::linked;
 
@@ -14,86 +8,98 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::Reach;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
+use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
 };
-use host_node::{Host, Opening, door};
-use pack_agent_dispatch::forms::{Advance, WakeArgs};
-use pack_agent_loop::body::carry::LocalStepSource;
-use pack_agent_loop::outside as loop_outside;
-use pack_model_routing::forms::{
-    CacheWindows, CallKind, Finish, Locality, Model, ModelHere, OfferRow, PaidBy, Part, Prices,
-    Provider, Role, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal,
+use host_node::{Host, Opening, door, forms::Forms};
+use pack_agent_dispatch::forms::{Advance, Advanced, Cause, WakeArgs, Woken};
+use pack_agent_loop::outside::MODEL_ROLE;
+use pack_model_routing::{
+    forms::{
+        CallKind, Failure, FailureClass, Finish, Locality, Message, Model, ModelHere, OfferRow,
+        PaidBy, Part, Provider, ROUTE_NAME_PREFIX, Role, Season, SlotAnswer, SlotDescribed,
+        SlotRequestOnRoute, Terminal, names,
+    },
+    port, verbs,
 };
 use pack_tasks::facts::Fact as TaskFact;
-use pack_tasks::forms::{
-    AssignArgs, Brief, CreateArgs, Created, FactRow, Moved, Role as TaskRole, TaskRef,
-};
+use pack_tasks::forms::{AssignArgs, Brief, CreateArgs, Created, FactRow, Moved, TaskRef};
 use proofs_host::Machine;
+use proofs_host::program::{fed, read, text, wait_within};
+use proofs_host::seats::raw;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const ONEIRON_BIN: &str = env!("CARGO_BIN_EXE_oneiron");
 pub const SCRIPTED_SLOT_PACK: &str = "scripted_slot";
-pub const SCRIPTED_SLOT_CALLS: Name = Name::new("scripted_slot.calls");
 pub const SCRIPTED_OFFER: &str = "offer-scripted-slot";
 pub const SCRIPTED_WIRE_MODEL: &str = "scripted-wire-model";
+pub const SEAT_PACKS: [&str; 11] = [
+    "notes",
+    "talk",
+    "tasks",
+    "model",
+    "agentdef",
+    "board",
+    "recall",
+    "loop",
+    "dispatch",
+    "fold",
+    SCRIPTED_SLOT_PACK,
+];
 const SOCKET_WAIT: Duration = Duration::from_secs(30);
 const SETTLE_WAIT: Duration = Duration::from_secs(15);
+
+pub fn verified_forms(packs: &[Name]) -> Forms {
+    let linked = linked::linked();
+    let core = core_gate::tables::core_decl().unwrap();
+    let forms = Forms::of(&core, &linked.compiled, &linked.forms);
+    for name in packs {
+        let mut matches = linked.compiled.iter().filter(|d| d.name == *name);
+        let pack = matches.next().unwrap_or_else(|| panic!("{name} missing"));
+        assert!(matches.next().is_none(), "{name} linked twice");
+        assert_eq!(core_pack::validate(pack), Ok(()));
+        for verb in &pack.verbs {
+            for form in [&verb.input, &verb.output] {
+                assert!(forms.schema(form).is_some(), "{form} of {}", verb.name);
+            }
+        }
+    }
+    forms
+}
 
 pub fn test_id(tag: &str) -> Id {
     Id::of(Purpose::new("seat.window.support"), &[tag.as_bytes()])
 }
 
-/// One message captured at the `model.slot` boundary: ordered role plus length-delimited part
-/// bytes (`u32::to_le_bytes(part.len()) || part_bytes` concatenated for every part).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CapturedMessage {
-    pub role: Role,
-    pub length_delimited_parts: Vec<u8>,
+pub fn text_joined(message: &Message) -> String {
+    message
+        .parts
+        .iter()
+        .map(|part| {
+            let Part::Text { text, .. } = part else {
+                panic!("expected a text-only request, got {part:?}");
+            };
+            text.as_str()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-impl CapturedMessage {
-    /// Decodes the length-delimited part byte frames back into individual byte slices.
-    pub fn parts(&self) -> Vec<&[u8]> {
-        let mut out = Vec::new();
-        let mut rest = self.length_delimited_parts.as_slice();
-        while !rest.is_empty() {
-            assert!(rest.len() >= 4, "truncated part length prefix");
-            let len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
-            rest = &rest[4..];
-            assert!(rest.len() >= len, "truncated part payload");
-            out.push(&rest[..len]);
-            rest = &rest[len..];
-        }
-        out
-    }
-
-    pub fn text_joined(&self) -> String {
-        self.parts()
-            .into_iter()
-            .filter_map(|p| std::str::from_utf8(p).ok())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-/// Full capture of a single `model.slot.serve` request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CapturedSlotRequest {
-    pub messages: Vec<CapturedMessage>,
+    pub messages: Vec<Message>,
 }
 
 impl CapturedSlotRequest {
@@ -104,42 +110,147 @@ impl CapturedSlotRequest {
     pub fn all_text(&self) -> String {
         self.messages
             .iter()
-            .map(CapturedMessage::text_joined)
+            .map(text_joined)
             .collect::<Vec<_>>()
             .join("\n")
     }
 }
 
-/// Shared handle for scripting replies and inspecting captured requests of the real compiled
-/// `model.slot` filler.
 #[derive(Clone, Default)]
-pub struct ScriptedSlot {
-    state: Arc<Mutex<ScriptedSlotState>>,
-}
+pub struct ScriptedSlot(Arc<Mutex<Script>>);
 
 #[derive(Default)]
-struct ScriptedSlotState {
-    replies: VecDeque<SlotAnswer>,
+struct Script {
+    replies: VecDeque<String>,
     captured: Vec<CapturedSlotRequest>,
+    heard: Vec<(String, u64)>,
+    failures: BTreeMap<String, FailureClass>,
+    offline: Option<String>,
 }
 
 impl ScriptedSlot {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push_reply(&self, answer: SlotAnswer) {
-        self.state
-            .lock()
-            .expect("slot lock")
-            .replies
-            .push_back(answer);
-    }
-
     pub fn push_text_reply(&self, text: &str) {
-        self.push_reply(SlotAnswer::Served {
+        self.0.lock().unwrap().replies.push_back(text.to_owned());
+    }
+
+    pub fn captured(&self) -> Vec<CapturedSlotRequest> {
+        self.captured_since(0)
+    }
+
+    pub fn captured_since(&self, start: usize) -> Vec<CapturedSlotRequest> {
+        self.0.lock().unwrap().captured[start..].to_vec()
+    }
+
+    pub fn call_count(&self) -> usize {
+        self.0.lock().unwrap().captured.len()
+    }
+
+    pub fn offline(&self, model: &str) {
+        self.0.lock().unwrap().offline = Some(model.to_owned());
+    }
+
+    pub fn fails_at(&self, offers: &[(&str, FailureClass)]) {
+        self.0.lock().unwrap().failures = offers
+            .iter()
+            .map(|(offer, why)| (offer.to_string(), *why))
+            .collect();
+    }
+
+    pub fn take_heard(&self) -> Vec<(String, u64)> {
+        std::mem::take(&mut self.0.lock().unwrap().heard)
+    }
+}
+
+const DESCRIBE: Name = Name::new("scripted_slot.describe");
+const SERVE: Name = Name::new("scripted_slot.serve");
+const HEARD: Name = Name::new("scripted_slot.request_heard");
+const UNREADABLE: Name = Name::new("scripted_slot.unreadable");
+
+pub fn scripted_slot_declaration() -> Declaration {
+    let mut d = Declaration::new(Name::new(SCRIPTED_SLOT_PACK), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl {
+        name: HEARD,
+        guarded: false,
+    }];
+    let describe = VerbDecl::read(DESCRIBE, names::NOTHING, names::SLOT_DESCRIBED)
+        .filling(port::SLOT, port::DESCRIBE);
+    let mut serve = VerbDecl::write(
+        SERVE,
+        names::SLOT_REQUEST,
+        names::SLOT_ANSWER,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[HEARD],
+    )
+    .filling(port::SLOT, port::SERVE);
+    serve.answer_not_kept = true;
+    d.verbs = vec![describe, serve];
+    d.ports_filled = vec![port::SLOT];
+    d.grant_asked.powers = [DESCRIBE, SERVE].into();
+    d.words.error_words = vec![UNREADABLE];
+    d
+}
+
+fn answered(value: &impl Serialize) -> Answer {
+    Answer {
+        output: postcard::to_allocvec(value).unwrap(),
+        ..Answer::default()
+    }
+}
+
+impl CompiledBody for ScriptedSlot {
+    fn pin(&self) -> Pin {
+        scripted_slot_declaration().pin()
+    }
+    fn call(
+        &self,
+        name: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        input: &[u8],
+        _: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let bad = |_| Refusal::new(UNREADABLE, "scripted_slot input does not decode");
+        let args = postcard::from_bytes::<ActInput>(input).map_err(bad)?.args;
+        let mut script = self.0.lock().unwrap();
+        if name == &DESCRIBE {
+            let here = ModelHere {
+                ready: script.offline.is_none(),
+                model: script
+                    .offline
+                    .clone()
+                    .unwrap_or_else(|| SCRIPTED_WIRE_MODEL.to_owned()),
+                kinds: vec![CallKind::Generate],
+            };
+            return Ok(answered(&SlotDescribed {
+                models: vec![here],
+                serve_keeps_no_answer: true,
+            }));
+        }
+        let SlotRequestOnRoute {
+            request,
+            route_name,
+        } = postcard::from_bytes(&args).map_err(bad)?;
+        let offer = route_name
+            .strip_prefix(ROUTE_NAME_PREFIX)
+            .expect("route names its offer");
+        script
+            .heard
+            .push((offer.to_owned(), request.limits.context_tokens));
+        script.captured.push(CapturedSlotRequest {
+            messages: request.messages,
+        });
+        if let Some(why) = script.failures.get(offer) {
+            return Ok(answered(&SlotAnswer::Failed(Failure::of(*why))));
+        }
+        let text = script
+            .replies
+            .pop_front()
+            .unwrap_or_else(|| "```not-a-bare-program```".to_owned());
+        Ok(answered(&SlotAnswer::Served {
             parts: vec![Part::Text {
-                text: text.to_owned(),
+                text,
                 signature: None,
             }],
             terminal: Terminal {
@@ -148,175 +259,8 @@ impl ScriptedSlot {
                 model_answered: None,
                 partial: None,
             },
-        });
+        }))
     }
-
-    pub fn captured(&self) -> Vec<CapturedSlotRequest> {
-        self.state.lock().expect("slot lock").captured.clone()
-    }
-
-    pub fn call_count(&self) -> usize {
-        self.state.lock().expect("slot lock").captured.len()
-    }
-}
-
-pub fn scripted_slot_declaration() -> Declaration {
-    let mut d = Declaration::new(Name::new(SCRIPTED_SLOT_PACK), Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(
-        SCRIPTED_SLOT_CALLS,
-        SCRIPTED_SLOT_CALLS,
-        Shape::Table,
-    )];
-    d.effects = vec![EffectDecl {
-        name: Name::new("scripted_slot.call_rows"),
-        guarded: false,
-    }];
-    let describe = VerbDecl::read(
-        Name::new("scripted_slot.describe"),
-        pack_model_routing::forms::names::NOTHING,
-        pack_model_routing::forms::names::SLOT_DESCRIBED,
-    )
-    .filling(
-        pack_model_routing::port::SLOT,
-        pack_model_routing::port::DESCRIBE,
-    );
-    let mut serve = VerbDecl::write(
-        Name::new("scripted_slot.serve"),
-        pack_model_routing::forms::names::SLOT_REQUEST,
-        pack_model_routing::forms::names::SLOT_ANSWER,
-        REVERSIBLE_WORK,
-        Undo::Unstated,
-        &[Name::new("scripted_slot.call_rows")],
-    )
-    .filling(
-        pack_model_routing::port::SLOT,
-        pack_model_routing::port::SERVE,
-    );
-    serve.answer_not_kept = true;
-    d.verbs = vec![describe, serve];
-    d.ports_filled = vec![pack_model_routing::port::SLOT];
-    d.grant_asked.powers = [
-        Name::new("scripted_slot.describe"),
-        Name::new("scripted_slot.serve"),
-    ]
-    .into_iter()
-    .collect();
-    d.words.error_words = vec![Name::new("scripted_slot.unreadable")];
-    d
-}
-
-pub struct ScriptedSlotBody {
-    decl: Declaration,
-    slot: ScriptedSlot,
-}
-
-impl ScriptedSlotBody {
-    pub fn new(slot: ScriptedSlot) -> Self {
-        Self {
-            decl: scripted_slot_declaration(),
-            slot,
-        }
-    }
-}
-
-fn encode_length_delimited_parts(parts: &[Part]) -> Vec<u8> {
-    let mut buf = Vec::new();
-    for part in parts {
-        let bytes = match part {
-            Part::Text { text, .. } => text.as_bytes().to_vec(),
-            other => postcard::to_allocvec(other).expect("part encodes"),
-        };
-        let len = u32::try_from(bytes.len()).expect("part length fits u32");
-        buf.extend_from_slice(&len.to_le_bytes());
-        buf.extend_from_slice(&bytes);
-    }
-    buf
-}
-
-impl CompiledBody for ScriptedSlotBody {
-    fn pin(&self) -> Pin {
-        self.decl.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let bad = || {
-            Refusal::new(
-                Name::new("scripted_slot.unreadable"),
-                "scripted_slot input does not decode",
-            )
-        };
-        let args = postcard::from_bytes::<ActInput>(input)
-            .map_err(|_| bad())?
-            .args;
-        if name.as_str() == "scripted_slot.describe" {
-            let described = SlotDescribed {
-                models: vec![ModelHere {
-                    model: SCRIPTED_WIRE_MODEL.to_owned(),
-                    ready: true,
-                    kinds: vec![CallKind::Generate],
-                }],
-                serve_keeps_no_answer: true,
-            };
-            return Ok(Answer {
-                output: postcard::to_allocvec(&described).expect("described encodes"),
-                ..Answer::default()
-            });
-        }
-        let req = postcard::from_bytes::<SlotRequest>(&args).map_err(|_| bad())?;
-        let captured = CapturedSlotRequest {
-            messages: req
-                .messages
-                .iter()
-                .map(|m| CapturedMessage {
-                    role: m.role,
-                    length_delimited_parts: encode_length_delimited_parts(&m.parts),
-                })
-                .collect(),
-        };
-        let reply = {
-            let mut guard = self.slot.state.lock().expect("slot lock");
-            guard.captured.push(captured);
-            guard.replies.pop_front().unwrap_or(SlotAnswer::Served {
-                parts: vec![Part::Text {
-                    text: "```not-a-bare-program```".to_owned(),
-                    signature: None,
-                }],
-                terminal: Terminal {
-                    finish: Finish::Stop,
-                    usage: None,
-                    model_answered: None,
-                    partial: None,
-                },
-            })
-        };
-        let key = RowKey::new(
-            SCRIPTED_SLOT_CALLS,
-            postcard::to_allocvec(&cx.place).expect("place encodes"),
-        );
-        let prev = view.get(&key);
-        let next_count = prev.as_ref().and_then(|r| r.read::<u64>()).unwrap_or(0) + 1;
-        let expected = prev.map_or(Expected::Absent, |r| Expected::Version(r.version()));
-        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(
-            key,
-            SCRIPTED_SLOT_CALLS,
-            cx.place,
-            &next_count,
-        ));
-        Ok(Answer {
-            output: postcard::to_allocvec(&reply).expect("slot answer encodes"),
-            batch,
-            ..Answer::default()
-        })
-    }
-
     fn hook(
         &self,
         _: &Name,
@@ -328,73 +272,39 @@ impl CompiledBody for ScriptedSlotBody {
     }
 }
 
-/// The rows that lead a run of the loop to the scripted filler: its provider, one model, the offer of that model, and
-/// the season that gives the loop's role to the offer.
 pub fn scripted_catalogue() -> (Provider, Model, OfferRow, Season) {
     let provider = Provider {
-        name: SCRIPTED_SLOT_PACK.to_owned(),
         filler: Name::new(SCRIPTED_SLOT_PACK),
         locality: Locality::ThirdParty,
-        host: Some("scripted.invalid".to_owned()),
-        base_path: "/v1".to_owned(),
-        login: None,
-        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_owned())]),
-        requests_a_minute: 0,
-        cache: CacheWindows::default(),
-        prepaid: false,
         sends_output_cap: false,
-        max_output_tokens: 0,
+        ..chat::provider(SCRIPTED_SLOT_PACK, "scripted.invalid", None)
     };
     let model = Model {
-        id: "family/scripted".to_owned(),
-        kinds: vec![CallKind::Generate],
-        takes_images: false,
-        takes_audio: false,
         context_tokens: 100_000,
         max_output_tokens: 1_000,
-        prices: Prices::default(),
-        descriptions: [
-            "scripted test model".to_owned(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ],
-        scores: Vec::new(),
-        retires_at: None,
-        abilities: Vec::new(),
+        ..chat::model("family/scripted", "scripted test model")
     };
-    let offer = OfferRow {
-        name: SCRIPTED_OFFER.to_owned(),
-        model: model.id.clone(),
-        provider: SCRIPTED_SLOT_PACK.to_owned(),
-        wire_model: SCRIPTED_WIRE_MODEL.to_owned(),
-        kinds: vec![CallKind::Generate],
-        paid: PaidBy::Free,
-        outside_agent: false,
-        question_prefix: String::new(),
-        document_prefix: String::new(),
-        question_fields: BTreeMap::new(),
-        document_fields: BTreeMap::new(),
-    };
+    let offer = chat::offer(
+        SCRIPTED_OFFER,
+        &model.id,
+        SCRIPTED_SLOT_PACK,
+        SCRIPTED_WIRE_MODEL,
+        PaidBy::Free,
+    );
     let season = Season {
         name: "latest".to_owned(),
-        roles: BTreeMap::from([(
-            loop_outside::MODEL_ROLE.to_owned(),
-            vec![SCRIPTED_OFFER.to_owned()],
-        )]),
+        roles: BTreeMap::from([(MODEL_ROLE.to_owned(), vec![SCRIPTED_OFFER.to_owned()])]),
         replaced: None,
     };
     (provider, model, offer, season)
 }
 
-/// Enrolled agent seat with its key folder for `oneiron --as <key_folder>`.
 #[derive(Clone, Debug)]
 pub struct AgentSeat {
     pub person: Id,
     pub key_folder: PathBuf,
 }
 
-/// Captured output of a real `oneiron` binary invocation.
 #[derive(Clone, Debug)]
 pub struct CliReply {
     pub status_code: Option<i32>,
@@ -440,19 +350,6 @@ impl CliReply {
     }
 }
 
-#[test]
-fn a_panic_is_not_a_cli_refusal() {
-    let reply = CliReply {
-        status_code: Some(101),
-        stdout: String::new(),
-        stderr: String::new(),
-        json: Some(json!({"data": {"word": "checkin.opening_asked_too_soon"}})),
-    };
-    assert!(!reply.is_refused());
-}
-
-/// Fresh rooted scratch vault configured with real `host-home` linked packs and a scripted
-/// `model.slot` compiled filler.
 pub struct SeatWindowVault {
     pub machine: Machine,
     pub place: Place,
@@ -470,21 +367,12 @@ impl SeatWindowVault {
         let place = Place::whole_world(test_id(world_tag));
         let owner_sock = machine.folder().join("owner.door");
         let seats_sock = machine.folder().join("seats.door");
-        let slot = ScriptedSlot::new();
+        let slot = ScriptedSlot::default();
 
-        let (machine_id, owner_person) = {
-            let mut opening = machine.opening();
-            let packs = linked::linked();
-            opening.compiled = packs.compiled;
-            opening.bodies = packs.bodies;
-            opening.forms = packs.forms;
-            let host = proofs_host::open(opening);
-            let m = host.gate().machine();
-            let p = host.gate().first_person().expect("first person").0;
-            host.close();
-            (m, p)
-        };
-
+        let host = proofs_host::open(Self::linked(&machine));
+        let machine_id = host.gate().machine();
+        let owner_person = host.gate().first_person().unwrap().0;
+        host.close();
         Self {
             machine,
             place,
@@ -496,38 +384,20 @@ impl SeatWindowVault {
         }
     }
 
-    pub fn build_opening(&self) -> Opening {
-        let mut opening = self.machine.opening();
+    fn linked(machine: &Machine) -> Opening {
         let packs = linked::linked();
-        opening.compiled = packs.compiled;
-        opening.bodies = packs.bodies;
-        opening.forms = packs.forms;
-        opening.compiled.push(scripted_slot_declaration());
-        opening
-            .bodies
-            .push(Arc::new(ScriptedSlotBody::new(self.slot.clone())));
-        opening
+        Opening {
+            compiled: packs.compiled,
+            bodies: packs.bodies,
+            forms: packs.forms,
+            ..machine.opening()
+        }
     }
 
-    pub fn build_opening_with_local_loop(
-        &self,
-        local_steps: impl LocalStepSource + 'static,
-    ) -> Opening {
-        let mut opening = self.build_opening();
-        let old_pins: Vec<Pin> = opening
-            .compiled
-            .iter()
-            .filter(|d| d.name == pack_agent_loop::PACK)
-            .map(Declaration::pin)
-            .collect();
-        opening.compiled.retain(|d| d.name != pack_agent_loop::PACK);
-        opening.bodies.retain(|b| !old_pins.contains(&b.pin()));
-        opening.compiled.push(pack_agent_loop::declaration());
-        opening
-            .bodies
-            .push(Arc::new(pack_agent_loop::body::body_with_local_steps(
-                local_steps,
-            )));
+    pub fn build_opening(&self) -> Opening {
+        let mut opening = Self::linked(&self.machine);
+        opening.compiled.push(scripted_slot_declaration());
+        opening.bodies.push(Arc::new(self.slot.clone()));
         opening
     }
 
@@ -535,30 +405,56 @@ impl SeatWindowVault {
         proofs_host::open(self.build_opening())
     }
 
-    pub fn open_with_local_loop(&self, local_steps: impl LocalStepSource + 'static) -> Host {
-        proofs_host::open(self.build_opening_with_local_loop(local_steps))
+    pub fn wake_task(
+        &self,
+        host: &mut Host,
+        agent: &AgentSeat,
+        place: Place,
+        task: Id,
+        attempt: Id,
+    ) -> Cause {
+        let cause = Cause {
+            kind: pack_tasks::kinds::FACT,
+            row: accepted_fact_key(host, task, attempt),
+        };
+        let args = WakeArgs {
+            agent: agent.person,
+            cause: cause.clone(),
+            line: None,
+            class: None,
+            job: None,
+            from: None,
+        };
+        self.serve(host, |door| {
+            let reply = door.cli_call_raw(agent, "dispatch.wake", place, &args);
+            assert!(reply.is_done(), "dispatch.wake: {reply:?}");
+            let _: Woken = reply.decode_output();
+        });
+        cause
     }
 
-    /// Serves both owner and seats unix doors on `host`, runs `f`, and cleanly stops the door.
     pub fn serve<T>(&self, host: &mut Host, f: impl FnOnce(&DoorSession<'_>) -> T) -> T {
-        let _ = fs::remove_file(&self.owner_sock);
-        let _ = fs::remove_file(&self.seats_sock);
+        for socket in [&self.owner_sock, &self.seats_sock] {
+            if let Err(error) = fs::remove_file(socket) {
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "{socket:?}: {error}"
+                );
+            }
+        }
         thread::scope(|scope| {
             let server = scope.spawn(|| {
                 host.serve_with_seats(&self.owner_sock, Some(&self.seats_sock))
                     .expect("serve_with_seats exits cleanly");
             });
-            let start = Instant::now();
-            while UnixStream::connect(&self.owner_sock).is_err()
-                || UnixStream::connect(&self.seats_sock).is_err()
-            {
-                assert!(
-                    !server.is_finished(),
-                    "host server exited before binding sockets"
-                );
-                assert!(start.elapsed() < SOCKET_WAIT, "timed out waiting for door");
-                thread::sleep(Duration::from_millis(10));
-            }
+
+            wait_within(SOCKET_WAIT, "both doors to open", || {
+                assert!(!server.is_finished(), "host stopped before binding sockets");
+                UnixStream::connect(&self.owner_sock).ok()?;
+                UnixStream::connect(&self.seats_sock).ok()?;
+                Some(())
+            });
             let session = DoorSession {
                 owner_sock: &self.owner_sock,
                 seats_sock: &self.seats_sock,
@@ -566,17 +462,15 @@ impl SeatWindowVault {
                 machine_id: self.machine_id,
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&session)));
-            let _ = door::ask(&self.owner_sock, "stop", &json!({}));
+            let stopped = door::ask(&self.owner_sock, "stop", &json!({}));
             server.join().expect("door server thread joined");
-            match result {
-                Ok(val) => val,
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
+            let value = result.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            stopped.expect("the Owner can stop the doors");
+            value
         })
     }
 }
 
-/// Active door client session against a live `Host::serve_with_seats`.
 pub struct DoorSession<'a> {
     pub owner_sock: &'a Path,
     pub seats_sock: &'a Path,
@@ -589,12 +483,16 @@ impl DoorSession<'_> {
         door::ask(self.owner_sock, method, &params).expect("owner door rpc succeeds")
     }
 
-    pub fn owner_call_raw(&self, verb: &str, place: Option<Place>, args: Value) -> Value {
+    fn params(verb: &str, place: Option<Place>, args: Value) -> Value {
         let mut params = json!({"verb": verb, "args": args});
         if let Some(p) = place {
             params["place"] = json!(p);
         }
-        self.owner_rpc("call", params)
+        params
+    }
+
+    pub fn owner_call_raw(&self, verb: &str, place: Option<Place>, args: Value) -> Value {
+        self.owner_rpc("call", Self::params(verb, place, args))
     }
 
     pub fn owner_call_named(
@@ -604,240 +502,102 @@ impl DoorSession<'_> {
         args: Value,
         call_name: &str,
     ) -> Value {
-        let mut params = json!({"verb": verb, "args": args, "call": call_name});
-        if let Some(p) = place {
-            params["place"] = json!(p);
-        }
+        let mut params = Self::params(verb, place, args);
+        params["call"] = json!(call_name);
         self.owner_rpc("call", params)
     }
 
-    /// Calls a verb as the Owner, approving any held ask automatically until `done`.
+    pub(crate) fn done(&self, params: Value) -> Value {
+        wait_within(SETTLE_WAIT, text(&params["verb"]), || {
+            let mut reply = self.owner_rpc("call", params.clone());
+            if reply["result"]["answer"] == "held" {
+                self.approve_all_open_asks();
+                self.owner_rpc("status", json!({}));
+                return None;
+            }
+            assert_eq!(reply["result"]["answer"], "done", "{params}: {reply}");
+            Some(reply["result"].take())
+        })
+    }
+
     pub fn owner_call_done(&self, verb: &str, place: Option<Place>, args: Value) -> Value {
-        let call_name = format!(
-            "owner-{verb}-{}",
-            test_id(&format!("{verb}:{place:?}:{args}:{}", self.machine.now())).to_hex()
-        );
-        let mut reply = self.owner_call_named(verb, place, args.clone(), &call_name);
-        if reply["result"]["answer"] == "held" {
-            self.approve_all_open_asks();
-            let start = Instant::now();
-            while reply["result"]["answer"] == "held" {
-                assert!(
-                    start.elapsed() < SETTLE_WAIT,
-                    "timed out settling held owner call {verb}: {reply}"
-                );
-                let _ = self.owner_rpc("status", json!({}));
-                self.approve_all_open_asks();
-                thread::sleep(Duration::from_millis(70));
-                reply = self.owner_call_named(verb, place, args.clone(), &call_name);
-            }
-        }
-        assert_eq!(
-            reply["result"]["answer"], "done",
-            "expected done for owner {verb}: {reply}"
-        );
-        reply["result"].clone()
+        let mut params = Self::params(verb, place, args);
+        params["call"] = json!(door::fresh_name());
+        self.done(params)
     }
 
-    pub fn install_pack(&self, pack: &str) {
+    pub fn install<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
         let linked = self.owner_rpc("linked", json!({}));
-        let packs = linked["result"]["packs"]
-            .as_array()
-            .expect("linked packs array");
-        let decl_hex = packs
-            .iter()
-            .find(|p| p["name"] == pack)
-            .and_then(|p| p["declaration_raw"].as_str())
-            .unwrap_or_else(|| panic!("pack {pack} not linked"));
-        let call_name = format!("install-{pack}");
-        let mut reply = self.owner_rpc(
-            "call",
-            json!({
-                "verb": "pack.install",
-                "args_raw": decl_hex,
-                "call": call_name,
-            }),
-        );
-        if reply["result"]["answer"] == "held" {
-            self.approve_all_open_asks();
-            let start = Instant::now();
-            while reply["result"]["answer"] == "held" {
-                assert!(
-                    start.elapsed() < SETTLE_WAIT,
-                    "timed out settling pack.install {pack}: {reply}"
-                );
-                let _ = self.owner_rpc("status", json!({}));
-                self.approve_all_open_asks();
-                thread::sleep(Duration::from_millis(70));
-                reply = self.owner_rpc(
-                    "call",
-                    json!({
-                        "verb": "pack.install",
-                        "args_raw": decl_hex,
-                        "call": call_name,
-                    }),
-                );
-            }
-        }
-        assert_eq!(
-            reply["result"]["answer"], "done",
-            "pack.install {pack} failed: {reply}"
-        );
-    }
-
-    pub fn install_objective_28_packs(&self) {
-        for pack in [
-            "notes",
-            "talk",
-            "tasks",
-            "model",
-            "agentdef",
-            "board",
-            "recall",
-            "loop",
-            "dispatch",
-            "fold",
-            SCRIPTED_SLOT_PACK,
-        ] {
-            self.install_pack(pack);
+        let packs = linked["result"]["packs"].as_array().expect("linked packs");
+        for name in names {
+            let pack = packs
+                .iter()
+                .find(|p| p["name"] == name)
+                .unwrap_or_else(|| panic!("pack {name} not linked"));
+            let declaration = text(&pack["declaration_raw"]);
+            self.done(json!({
+                "verb":"pack.install", "args_raw":declaration, "call":format!("install-{name}")
+            }));
         }
     }
 
     pub fn configure_scripted_model(&self, place: Place) {
         let (provider, model, offer, season) = scripted_catalogue();
-        self.owner_call_done(
-            pack_model_routing::verbs::PROVIDER_PUT.as_str(),
-            Some(place),
-            json!(provider),
-        );
-        self.owner_call_done(
-            pack_model_routing::verbs::MODEL_PUT.as_str(),
-            Some(place),
-            json!(model),
-        );
-        self.owner_call_done(
-            pack_model_routing::verbs::OFFER_PUT.as_str(),
-            Some(place),
-            json!(offer),
-        );
-        self.owner_call_done(
-            pack_model_routing::verbs::SEASON_PUT.as_str(),
-            Some(place),
-            json!(season),
-        );
-        self.owner_call_done(
-            pack_model_routing::verbs::HERE_REPORT.as_str(),
-            Some(place),
-            Value::Null,
-        );
+        for (verb, row) in [
+            (verbs::PROVIDER_PUT, json!(provider)),
+            (verbs::MODEL_PUT, json!(model)),
+            (verbs::OFFER_PUT, json!(offer)),
+            (verbs::SEASON_PUT, json!(season)),
+            (verbs::HERE_REPORT, Value::Null),
+        ] {
+            self.owner_call_done(verb.as_str(), Some(place), row);
+        }
     }
 
-    /// Invites, accepts, grants (`roles::MEMBER` + `extra_powers` at `Reach::At(place)`), names on
-    /// this machine, and enrols a real CLI key folder for an agent person.
     pub fn enrol_agent(&self, label: &str, place: Place, extra_powers: &[Name]) -> AgentSeat {
-        let invited = self.owner_call_done(
-            "people.invite",
+        let invite = json!({
+            "kind": "Agent", "label": label, "lasts": 86_400_000,
+            "by_link": false, "asks_account": false,
+        });
+        let invited = self.owner_call_done("people.invite", None, invite);
+        let person: Id = read(&invited["output"]["person"]);
+        self.owner_call_done(
+            "people.accept",
             None,
-            json!({
-                "kind": "Agent",
-                "label": label,
-                "lasts": 86_400_000,
-                "by_link": false,
-                "asks_account": false,
-            }),
+            json!({"invitation":invited["output"]["invitation"]}),
         );
-        let person: Id =
-            serde_json::from_value(invited["output"]["person"].clone()).expect("person id");
-        let invitation = invited["output"]["invitation"].clone();
-        self.owner_call_done("people.accept", None, json!({"invitation": invitation}));
-
-        let reach = serde_json::to_value(Reach::At(place)).expect("reach json");
         self.owner_call_done(
             "grant.give",
             None,
             json!({
-                "holder": {"kind": "Person", "id": person},
-                "role": "member",
-                "powers": extra_powers,
-                "reach": reach,
-                "kind": "Ordinary",
-                "line_maxima": {},
-                "widens": null,
+                "holder":{"kind":"Person","id":person}, "role":"member","powers":extra_powers,
+                "reach":Reach::At(place),"kind":"Ordinary","line_maxima":{},"widens":null,
             }),
         );
         self.owner_call_done(
             "machine.name_agent",
             None,
             json!({
-                "agent": person,
-                "machine": self.machine_id,
-                "moved_from": null,
+                "agent":person,"machine":self.machine_id,"moved_from":null,
             }),
         );
-
         let key_folder = self.machine.folder().join(format!("key-{label}"));
-        let key_new = run_oneiron_cli(
+        let key = key_folder.to_str().unwrap();
+        let made = run_oneiron_cli(
             self.owner_sock,
-            &[
-                "key",
-                "new",
-                key_folder.to_str().expect("utf8 key folder"),
-                "--person",
-                &person.to_hex(),
-            ],
+            &["key", "new", key, "--person", &person.to_hex()],
             b"",
         );
-        assert_eq!(key_new.status_code, Some(0), "key new failed: {key_new:?}");
-        let enrol_raw = key_new
-            .json
-            .as_ref()
-            .and_then(|v| v.get("args_raw"))
-            .and_then(|v| v.as_str())
-            .expect("key new args_raw")
-            .to_owned();
-        let enrol_call = format!("enrol-{label}-{}", person.to_hex());
-        let mut reply = self.owner_rpc(
-            "call",
-            json!({
-                "verb": "people.enrol_key",
-                "args_raw": enrol_raw,
-                "call": enrol_call,
-            }),
-        );
-        if reply["result"]["answer"] == "held" {
-            self.approve_all_open_asks();
-            let start = Instant::now();
-            while reply["result"]["answer"] == "held" {
-                assert!(
-                    start.elapsed() < SETTLE_WAIT,
-                    "enrol_key stayed held: {reply}"
-                );
-                let _ = self.owner_rpc("status", json!({}));
-                self.approve_all_open_asks();
-                thread::sleep(Duration::from_millis(70));
-                reply = self.owner_rpc(
-                    "call",
-                    json!({
-                        "verb": "people.enrol_key",
-                        "args_raw": enrol_raw,
-                        "call": enrol_call,
-                    }),
-                );
-            }
-        }
-        assert_eq!(
-            reply["result"]["answer"], "done",
-            "people.enrol_key failed: {reply}"
-        );
+        assert_eq!(made.status_code, Some(0), "{made:?}");
+        self.done(json!({
+            "verb":"people.enrol_key","args_raw":text(&made.json.unwrap()["args_raw"]),
+            "call":format!("enrol-{label}-{}",person.to_hex()),
+        }));
         AgentSeat { person, key_folder }
     }
 
     pub fn open_asks(&self) -> Vec<Value> {
-        let out = self.owner_call_done("checkin.open_asks", None, Value::Null);
-        out["output"]
-            .as_array()
-            .cloned()
-            .expect("checkin.open_asks returns array")
+        read(&self.owner_call_done("checkin.open_asks", None, Value::Null)["output"])
     }
 
     pub fn approve_all_open_asks(&self) -> usize {
@@ -858,45 +618,38 @@ impl DoorSession<'_> {
         count
     }
 
-    /// Advances simulated time cleanly without wall-clock sleeps.
     pub fn advance_time_ms(&self, ms: u64) {
         self.machine.later(ms);
     }
 
-    /// Runs the real `oneiron --as <key_folder>` binary against the seats unix socket.
-    pub fn cli_as_agent(&self, agent: &AgentSeat, args: &[&str], stdin_bytes: &[u8]) -> CliReply {
-        let key = agent.key_folder.to_str().expect("utf8 key folder");
-        let mut full = Vec::with_capacity(args.len() + 2);
-        full.push("--as");
-        full.push(key);
+    pub fn cli_as_agent(&self, agent: &AgentSeat, args: &[&str], input: &[u8]) -> CliReply {
+        let mut full = vec!["--as", agent.key_folder.to_str().unwrap()];
         full.extend_from_slice(args);
-        run_oneiron_cli(self.seats_sock, &full, stdin_bytes)
+        run_oneiron_cli(self.seats_sock, &full, input)
     }
 
-    /// Calls `dispatch.wake` via `oneiron --as <key_folder> call dispatch.wake --place <place> --args-raw <hex>`.
-    pub fn cli_wake_raw(&self, agent: &AgentSeat, place: Place, args: &WakeArgs) -> CliReply {
-        let place_json = serde_json::to_string(&place).expect("place json");
-        let raw_hex = hex::encode(&postcard::to_allocvec(args).expect("WakeArgs encodes"));
-        self.cli_as_agent(
-            agent,
-            &[
-                "call",
-                "dispatch.wake",
-                "--place",
-                &place_json,
-                "--args-raw",
-                &raw_hex,
-            ],
-            b"",
-        )
+    pub fn advance_task(
+        &self,
+        agent: &AgentSeat,
+        place: Place,
+        cause: &Cause,
+        expected: u64,
+        call: &str,
+    ) -> Advanced {
+        let args = Advance {
+            cause: cause.clone(),
+            expected,
+        };
+        let reply = self.cli_advance_stdin(agent, place, &args, Some(call));
+        assert!(reply.is_done(), "{call}: {reply:?}");
+        reply.decode_output()
     }
 
-    /// Calls `dispatch.advance` via `oneiron --as <key_folder> call dispatch.advance --place <place> --args-stdin [--call <name>]`.
     pub fn cli_advance_stdin(
         &self,
         agent: &AgentSeat,
         place: Place,
-        args: &Advance,
+        args: &impl Serialize,
         call_name: Option<&str>,
     ) -> CliReply {
         let place_json = serde_json::to_string(&place).expect("place json");
@@ -915,7 +668,6 @@ impl DoorSession<'_> {
         self.cli_as_agent(agent, &cli_args, &stdin_json)
     }
 
-    /// Calls a verb as an agent via `oneiron --as <key_folder> call <verb> --place <place> --args-raw <hex>`.
     pub fn cli_call_raw<T: Serialize>(
         &self,
         agent: &AgentSeat,
@@ -923,38 +675,27 @@ impl DoorSession<'_> {
         place: Place,
         args: &T,
     ) -> CliReply {
-        let place_json = serde_json::to_string(&place).expect("place json");
-        let raw_hex = hex::encode(&postcard::to_allocvec(args).expect("args encode"));
+        let place = serde_json::to_string(&place).unwrap();
         self.cli_as_agent(
             agent,
-            &["call", verb, "--place", &place_json, "--args-raw", &raw_hex],
+            &["call", verb, "--place", &place, "--args-raw", &raw(args)],
             b"",
         )
     }
 
-    /// Drives a held named `dispatch.advance` call to `done` by approving open asks and polling
-    /// the real door until the Gate resumes and commits the waiting act.
     pub fn approve_and_finish_advance(
         &self,
         agent: &AgentSeat,
         place: Place,
-        args: &Advance,
+        args: &impl Serialize,
         call_name: &str,
     ) -> CliReply {
-        let start = Instant::now();
-        loop {
+        wait_within(SETTLE_WAIT, "dispatch.advance", || {
             self.approve_all_open_asks();
-            let _ = self.owner_rpc("status", json!({}));
+            self.owner_rpc("status", json!({}));
             let reply = self.cli_advance_stdin(agent, place, args, Some(call_name));
-            if !reply.is_held() {
-                return reply;
-            }
-            assert!(
-                start.elapsed() < SETTLE_WAIT,
-                "held dispatch.advance did not settle: {reply:?}"
-            );
-            thread::sleep(Duration::from_millis(70));
-        }
+            (!reply.is_held()).then_some(reply)
+        })
     }
 
     pub fn create_and_assign_task(
@@ -965,7 +706,6 @@ impl DoorSession<'_> {
         assignee: Id,
     ) -> Id {
         let mut create = CreateArgs::line(line);
-        create.role = TaskRole::Task;
         create.brief = Brief {
             objective: objective.to_owned(),
             intent: "Deliver through the real loop seat.".to_owned(),
@@ -975,8 +715,8 @@ impl DoorSession<'_> {
             ask_when: Vec::new(),
         };
         let created_val = self.owner_call_done("tasks.create", Some(place), json!(create));
-        let created: Created =
-            serde_json::from_value(created_val["output"].clone()).expect("Created decodes");
+
+        let created: Created = read(&created_val["output"]);
         let assign = AssignArgs {
             task: created.task,
             to: assignee,
@@ -993,26 +733,15 @@ impl DoorSession<'_> {
 }
 
 pub fn run_oneiron_cli(door_sock: &Path, args: &[&str], stdin_bytes: &[u8]) -> CliReply {
-    let mut child = Command::new(ONEIRON_BIN)
-        .args(args)
-        .env(door::DOOR_VAR, door_sock)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn oneiron cli");
-    if !stdin_bytes.is_empty() {
-        child
-            .stdin
-            .as_mut()
-            .expect("piped stdin")
-            .write_all(stdin_bytes)
-            .expect("write stdin");
-    }
-    let out = child.wait_with_output().expect("wait oneiron cli");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    let json = serde_json::from_slice::<Value>(&out.stdout).ok();
+    let out = fed(
+        Command::new(ONEIRON_BIN)
+            .args(args)
+            .env(door::DOOR_VAR, door_sock),
+        stdin_bytes,
+    );
+    let stdout = String::from_utf8(out.stdout).expect("CLI output is UTF-8");
+    let stderr = String::from_utf8(out.stderr).expect("CLI errors are UTF-8");
+    let json = serde_json::from_str(&stdout).ok();
     CliReply {
         status_code: out.status.code(),
         stdout,
@@ -1021,39 +750,38 @@ pub fn run_oneiron_cli(door_sock: &Path, args: &[&str], stdin_bytes: &[u8]) -> C
     }
 }
 
-/// Scans every row of `table` directly from the Gate's store snapshot.
 pub fn scan_table(host: &Host, table: &Name) -> Vec<(Vec<u8>, Row)> {
     host.gate().store_snapshot().scan(table, &[])
 }
 
-/// Returns the number of rows standing in `table`.
 pub fn count_table(host: &Host, table: &Name) -> usize {
     scan_table(host, table).len()
 }
 
-/// Finds the exact `tasks.fact` `RowKey` for `(task, attempt)` from the real store snapshot.
 pub fn accepted_fact_key(host: &Host, task: Id, attempt: Id) -> RowKey {
     let prefix = [task.to_stored().as_slice(), b"/"].concat();
-    let table = Name::new("tasks.fact");
-    let matches: Vec<RowKey> = host
+    let rows = host
         .gate()
         .store_snapshot()
-        .scan(&table, &prefix)
-        .into_iter()
-        .filter_map(|(key, row)| {
-            let fact_row: FactRow = row.read_in_form().ok()?;
-            match fact_row.fact {
-                TaskFact::Accepted { attempt: a, .. } if fact_row.task == task && a == attempt => {
-                    Some(RowKey::new(table.clone(), key))
-                }
-                _ => None,
-            }
-        })
-        .collect();
-    assert_eq!(
-        matches.len(),
-        1,
-        "expected exactly one Accepted fact for attempt"
+        .scan(&pack_tasks::kinds::FACT, &prefix);
+    let mut accepted = rows.into_iter().filter_map(|(key, row)| {
+        let fact: FactRow = row
+            .read_in_form()
+            .expect("each task fact has the declared form");
+        assert_eq!(fact.task, task);
+        matches!(fact.fact, TaskFact::Accepted {attempt: seen, ..} if seen == attempt)
+            .then(|| RowKey::new(pack_tasks::kinds::FACT, key))
+    });
+    let found = accepted.next().expect("the attempt was accepted");
+    assert!(
+        accepted.next().is_none(),
+        "multiple acceptances for one attempt"
     );
-    matches.into_iter().next().expect("accepted fact key")
+    found
 }
+
+pub mod carried;
+#[path = "../chat_fixture/mod.rs"]
+pub mod chat;
+pub mod room;
+pub mod start;

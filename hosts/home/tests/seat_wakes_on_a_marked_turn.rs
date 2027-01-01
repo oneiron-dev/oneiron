@@ -1,11 +1,9 @@
-//! A seat that wakes on a turn of a room reads its words and its branch from Talk, and Talk gives each turn with the
-//! marks that stand on it. A mark says nothing of a wake: a marked turn wakes a seat, and goes to its model, as a turn
-//! nobody marked does (`seat_wakes_on_a_talk_turn.rs`).
-
-mod seat_window_support;
-
-use seat_window_support::SeatWindowVault;
-use serde_json::{Value, json};
+//! Both turn and message reactions must leave the wake words unchanged.
+use crate::seat_window_support::{SEAT_PACKS, SeatWindowVault, room::Room, text_joined};
+use pack_agent_dispatch::verbs::{ADVANCE, WAKE};
+use pack_agent_loop::verbs::WINDOW;
+use pack_talk::forms::End::Complete;
+use serde_json::json;
 
 #[test]
 fn a_marked_turn_wakes_a_seat_with_its_words() {
@@ -13,57 +11,38 @@ fn a_marked_turn_wakes_a_seat_with_its_words() {
     let place = vault.place;
     vault.slot.push_text_reply("```");
     let mut host = vault.open();
-
     vault.serve(&mut host, |door| {
-        door.install_objective_28_packs();
+        door.install(SEAT_PACKS);
         door.configure_scripted_model(place);
-        let powers = [
-            pack_agent_dispatch::verbs::WAKE,
-            pack_agent_dispatch::verbs::ADVANCE,
-            pack_agent_loop::verbs::WINDOW,
-        ];
-        let seat = door.enrol_agent("marked-seat", place, &powers);
-        let owner = |verb: &str, args: Value| {
-            door.owner_call_done(verb, Some(place), args)["output"].clone()
-        };
-
-        let room = owner("scope.make_room", Value::Null);
-        let member = json!({"room": room, "who": seat.person, "history": "Full", "role": null});
-        owner("scope.add_to_room", member);
-        let post = |head: &Value, words: &str| {
-            let placing = json!({"room": room, "head": head, "addressed": []});
-            let parts = json!([{"text": words}]);
-            let args = json!({"placing": placing, "parts": parts, "end": "Complete"});
-            owner("talk.turn.post", args)
-        };
-        let before = post(&Value::Null, "the turn before the wake");
-        let wake = post(&before["turn"], "wake on these words");
-        let mark = |turn: &Value, message: &Value| {
-            let on = json!({"room": room, "turn": turn, "message": message, "mark": "👍"});
-            let put = owner("talk.reaction.put", on);
-            assert_eq!(put, json!({"stands": true, "written": true}));
-        };
-        // Each turn as a whole and its message: every place where Talk's bytes hold marks.
-        for turn in [&before, &wake] {
-            mark(&turn["turn"], &Value::Null);
-            mark(&turn["turn"], &turn["messages"][0]);
+        let seat = door.enrol_agent("marked-seat", place, &[WAKE, ADVANCE, WINDOW]);
+        let room = Room::new(door, place);
+        room.add(door, &seat, "Full");
+        let prior = room.post(door, None, None, Complete, &["the turn before the wake"]);
+        let wake = room.post(
+            door,
+            Some(prior.turn),
+            None,
+            Complete,
+            &["wake on these words"],
+        );
+        for post in [&prior, &wake] {
+            for message in [None, Some(post.messages[0])] {
+                let on = json!({"room":room.id,"turn":post.turn,"message":message,"mark":"👍"});
+                let put = door.owner_call_done("talk.reaction.put", Some(place), on);
+                assert_eq!(put["output"], json!({"stands":true,"written":true}));
+            }
         }
-
-        // The first try proves the wake and its branch. The second reads both again and asks the model.
         for expected in [0, 1] {
-            let room_turn = json!({"room": room, "turn": wake["turn"]});
-            let input = json!({"wake": {"Room": room_turn}, "expected": expected}).to_string();
-            let at = serde_json::to_string(&place).expect("place json");
-            let args = ["call", "dispatch.advance", "--place", &at, "--args-stdin"];
-            let tried = door.cli_as_agent(&seat, &args, input.as_bytes());
-            assert!(tried.is_done(), "try {expected}: {tried:?}");
+            let tried =
+                door.cli_advance_stdin(&seat, place, &room.request(wake.turn, expected), None);
+            assert!(tried.is_done(), "{tried:?}");
         }
     });
-
     let sent = vault.slot.captured();
-    assert_eq!(sent.len(), 1, "the second try asks the model once");
+    assert_eq!(sent.len(), 1);
     assert_eq!(
-        sent[0].messages[1].text_joined(),
+        text_joined(&sent[0].messages[1]),
         "Task:\nwake on these words"
     );
+    host.close();
 }
