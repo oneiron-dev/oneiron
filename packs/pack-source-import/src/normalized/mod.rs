@@ -14,6 +14,7 @@ mod file_drop_transcript;
 pub mod lean_corpus;
 mod parsed;
 mod provider;
+mod sha256;
 mod transcripts;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ pub use docs_export::{
     ASSET_ENTITY_TYPE, ASSET_TEXT_ENTITY_TYPE, DOCS_EXPORT_SOURCE_ID, DOCS_SEGMENT_MAX_BYTES, DocsExport, DocsExportSource,
     DocsPage, DocsSegment, docs_extraction_id, docs_semantic_segments,
 };
+pub(crate) use docs_export::bounded_pieces;
 pub use exports::{ExportLayout, ExportSource};
 pub use file_drop_transcript::{
     FILE_DROP_TRANSCRIPT_SOURCE_ID, FileDropTranscriptSource, ParsedTranscript, ParsedTranscriptTurn, TranscriptParse,
@@ -36,6 +38,7 @@ pub use lean_corpus::{
 };
 pub use parsed::{ParsedImport, ParsedMessage};
 pub use provider::{ProviderSource, ProviderWire};
+pub use sha256::sha256;
 pub use transcripts::{JsonlTranscriptSource, MeetingTranscriptSource};
 
 use serde_json::Value;
