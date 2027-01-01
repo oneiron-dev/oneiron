@@ -175,7 +175,7 @@ impl Host {
                     {
                         meta.verbs.push(log_name(Some(req.verb.as_str())));
                         trace_call(began, before, req.verb.as_str());
-                        match self.answer_in_view(req.verb, answer, model, omit_raw) {
+                        match super::Answers::Live(self).line(&req.verb, answer, model, omit_raw) {
                             Ok(value) => {
                                 meta.receipts.push(LogReceipt::of(&value));
                                 if let Some(id) = item_id {

@@ -12,10 +12,10 @@
 //!   answers `Keys`, every live orphan is stopped and confirmed, and orphan seconds are recorded
 //!   once per key against its submit generation.
 
-pub mod cpu;
-pub mod v2;
 #[cfg(test)]
 mod admission_tests;
+pub mod cpu;
+pub mod v2;
 #[cfg(test)]
 mod vectors;
 
@@ -503,7 +503,6 @@ impl Node {
             scope,
             (started_at_ms, now_ms.max(started_at_ms)),
             Some(cause.to_owned()),
-            true,
             hashes,
             occupied_secs,
         )?;
@@ -698,7 +697,6 @@ impl Node {
             scope.clone(),
             (now_ms, now_ms),
             None,
-            false,
             Vec::new(),
             0,
         )?;
@@ -758,7 +756,6 @@ impl Node {
             scope,
             (started_at_ms, now_ms.max(started_at_ms)),
             None,
-            false,
             Vec::new(),
             occupied_secs,
         )?;
@@ -782,38 +779,12 @@ impl Node {
         key: Id,
         now_ms: u64,
     ) -> Result<Answer, Error> {
-        let (submit, scope, started_at_ms, occupied_secs) = {
-            let job = self.owned_job(key, caller)?;
-            if !job.is_live() {
-                return Ok(Answer::Receipt(job.latest_receipt.clone()));
-            }
-            let occupied = job
-                .occupied_secs
-                .max(elapsed_end_secs(job.started_at_ms, now_ms));
-            (
-                job.submit.clone(),
-                job.scope.clone(),
-                job.started_at_ms,
-                occupied,
-            )
-        };
-        let receipt = self.sign_new_receipt(
-            submit,
-            scope,
-            (started_at_ms, now_ms.max(started_at_ms)),
-            Some("stopped".to_owned()),
-            true,
-            Vec::new(),
-            occupied_secs,
-        )?;
-        let job = self.owned_job_mut(key, caller)?;
-        job.occupied_secs = occupied_secs;
-        job.state = JobState::Ended {
-            outputs: Vec::new(),
-            acked: false,
-        };
-        job.latest_receipt = receipt.clone();
-        Ok(Answer::Receipt(receipt))
+        let job = self.owned_job(key, caller)?;
+        if !job.is_live() {
+            return Ok(Answer::Receipt(job.latest_receipt.clone()));
+        }
+        self.finish(key, "stopped", Vec::new(), now_ms)
+            .map(Answer::Receipt)
     }
 
     fn issuer_keys(&self, issuer: MachineId) -> Vec<SignedReceipt> {
@@ -843,14 +814,12 @@ impl Node {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn sign_new_receipt(
         &mut self,
         submit: Submit,
         scope: String,
         boot_interval_ms: (u64, u64),
         cause: Option<String>,
-        release: bool,
         outputs: Vec<ContentHash>,
         occupied_secs: u64,
     ) -> Result<SignedReceipt, Error> {
@@ -861,9 +830,9 @@ impl Node {
             seq,
             boot_id: self.boot_id,
             boot_interval_ms,
+            release: cause.is_some(),
             cause,
             scope,
-            release,
             outputs,
             occupied_secs,
         };

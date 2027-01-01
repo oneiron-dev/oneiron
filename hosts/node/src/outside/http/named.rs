@@ -507,13 +507,12 @@ fn connect_to(
     let mut why = String::new();
     for (tried, &address) in addresses.iter().enumerate() {
         line.active()?;
-        let remaining = left(until).ok_or_else(|| {
-            Lost::BeforeAnyByte(
-                "the deadline handed to this host leaves no time to connect".to_string(),
-            )
-        })?;
-        let still_to_try = u32::try_from(addresses.len() - tried).unwrap_or(u32::MAX);
-        let attempt_until = (Instant::now() + remaining / still_to_try).min(until);
+        let attempt_until = super::connect::attempt_until(until, addresses.len() - tried)
+            .ok_or_else(|| {
+                Lost::BeforeAnyByte(
+                    "the deadline handed to this host leaves no time to connect".to_string(),
+                )
+            })?;
         match connect_one(address, attempt_until, &wake) {
             Ok(socket) => return Ok(socket),
             Err(ConnectError::Cancelled) => {
@@ -526,221 +525,58 @@ fn connect_to(
 }
 
 #[cfg(target_os = "linux")]
-mod linux_connect {
-    use super::{ConnectError, ConnectWake, left};
-    use std::ffi::c_ulong;
+fn connect_one(
+    address: SocketAddr,
+    until: Instant,
+    wake: &ConnectWake<'_>,
+) -> Result<TcpStream, ConnectError> {
+    use super::connect::{begin, poll, timeout_ms};
+    use ConnectError::{Cancelled, Io};
     use std::io;
-    use std::net::{SocketAddr, TcpStream};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::time::{Duration, Instant};
-
-    const AF_INET: i32 = 2;
-    const AF_INET6: i32 = 10;
-    const SOCK_STREAM: i32 = 1;
-    const SOCK_NONBLOCK: i32 = 0o4000;
-    const SOCK_CLOEXEC: i32 = 0o2_000_000;
-    const POLLIN: i16 = 0x0001;
-    const POLLOUT: i16 = 0x0004;
-    const POLLERR: i16 = 0x0008;
-    const POLLHUP: i16 = 0x0010;
-    const POLLNVAL: i16 = 0x0020;
-    const EINPROGRESS: i32 = 115;
-
-    #[repr(C)]
-    struct SockAddrIn {
-        sin_family: u16,
-        sin_port: u16,
-        sin_addr: [u8; 4],
-        sin_zero: [u8; 8],
-    }
-
-    #[repr(C)]
-    struct SockAddrIn6 {
-        sin6_family: u16,
-        sin6_port: u16,
-        sin6_flowinfo: u32,
-        sin6_addr: [u8; 16],
-        sin6_scope_id: u32,
-    }
-
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-
-    #[allow(unsafe_code)] // C library socket and poll calls: the workspace keeps no libc crate
-    unsafe extern "C" {
-        fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
-        fn connect(fd: i32, addr: *const u8, len: u32) -> i32;
-        fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: i32) -> i32;
-    }
-
-    /// Connects one non-blocking TCP socket to `address` before `until`, aborting at once when
-    /// `wake` is triggered by a job drop, and switches the connected socket back to blocking mode.
-    pub(super) fn connect_one(
-        address: SocketAddr,
-        until: Instant,
-        wake: &ConnectWake<'_>,
-    ) -> Result<TcpStream, ConnectError> {
-        let (socket, ready) = start_connect(address).map_err(ConnectError::Io)?;
-        if !ready {
-            wait_connect(&socket, wake, until)?;
-        }
-        if wake.line.dropped() {
-            return Err(ConnectError::Cancelled);
-        }
-        socket.set_nonblocking(false).map_err(ConnectError::Io)?;
-        Ok(socket)
-    }
-
-    /// Opens one non-blocking close-on-exec TCP socket and starts `connect(2)`. Returns
-    /// `(socket, true)` when the handshake completed at once, or `(socket, false)` while pending.
-    fn start_connect(address: SocketAddr) -> io::Result<(TcpStream, bool)> {
-        let domain = match address {
-            SocketAddr::V4(_) => AF_INET,
-            SocketAddr::V6(_) => AF_INET6,
-        };
-        let stream = nonblocking_tcp_socket(domain)?;
-        let failure = super::super::at_socket(|| {
-            (connect_raw(stream.as_raw_fd(), address) != 0).then(io::Error::last_os_error)
-        })?;
-        let Some(err) = failure else {
-            return Ok((stream, true));
-        };
-        let pending =
-            err.raw_os_error() == Some(EINPROGRESS) || err.kind() == io::ErrorKind::Interrupted;
-        match pending {
-            true => Ok((stream, false)),
-            false => Err(err),
-        }
-    }
-
-    #[allow(unsafe_code)] // opens one socket fd and transfers ownership to OwnedFd immediately
-    fn nonblocking_tcp_socket(domain: i32) -> io::Result<TcpStream> {
-        // SAFETY: `socket(2)` takes scalar integers and returns a fresh fd owned here alone.
-        let fd = unsafe { socket(domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `fd` was just created by `socket(2)` and nothing else owns it.
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        Ok(TcpStream::from(owned))
-    }
-
-    #[allow(unsafe_code)] // passes a stack sockaddr_in / sockaddr_in6 valid for the connect call
-    fn connect_raw(fd: RawFd, address: SocketAddr) -> i32 {
-        match address {
-            SocketAddr::V4(v4) => {
-                let raw = SockAddrIn {
-                    sin_family: AF_INET as u16,
-                    sin_port: v4.port().to_be(),
-                    sin_addr: v4.ip().octets(),
-                    sin_zero: [0; 8],
-                };
-                // SAFETY: `raw` is a valid `sockaddr_in` of exact length across the call.
-                unsafe { connect(fd, (&raw const raw).cast(), size_of::<SockAddrIn>() as u32) }
-            }
-            SocketAddr::V6(v6) => {
-                let raw = SockAddrIn6 {
-                    sin6_family: AF_INET6 as u16,
-                    sin6_port: v6.port().to_be(),
-                    sin6_flowinfo: v6.flowinfo().to_be(),
-                    sin6_addr: v6.ip().octets(),
-                    sin6_scope_id: v6.scope_id(),
-                };
-                // SAFETY: `raw` is a valid `sockaddr_in6` of exact length across the call.
-                unsafe { connect(fd, (&raw const raw).cast(), size_of::<SockAddrIn6>() as u32) }
-            }
-        }
-    }
-
-    /// Waits for `socket`'s in-progress connect to finish, `until` to pass, or `wake` to signal
-    /// cancellation.
-    fn wait_connect(
-        socket: &TcpStream,
-        wake: &ConnectWake<'_>,
-        until: Instant,
-    ) -> Result<(), ConnectError> {
+    use std::os::fd::AsFd;
+    let (socket, ready) = begin(address).map_err(Io)?;
+    if !ready {
         loop {
             if wake.line.dropped() {
-                return Err(ConnectError::Cancelled);
+                return Err(Cancelled);
             }
-            let Some(wait) = left(until) else {
-                return Err(ConnectError::Io(io::ErrorKind::TimedOut.into()));
+            let wait = left(until).ok_or_else(|| Io(io::ErrorKind::TimedOut.into()))?;
+            let [events, woken] = match poll(
+                &socket,
+                wake.reader.as_fd(),
+                libc::POLLOUT,
+                timeout_ms(wait),
+            ) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result.map_err(Io)?,
             };
-            let mut fds = [
-                PollFd {
-                    fd: socket.as_raw_fd(),
-                    events: POLLOUT,
-                    revents: 0,
-                },
-                PollFd {
-                    fd: wake.reader.as_raw_fd(),
-                    events: POLLIN,
-                    revents: 0,
-                },
-            ];
-            let ready = poll_once(&mut fds, poll_timeout_ms(wait))?;
-            if fds[1].revents != 0 || wake.line.dropped() {
-                return Err(ConnectError::Cancelled);
+            if woken != 0 || wake.line.dropped() {
+                return Err(Cancelled);
             }
-            if ready > 0 && connect_ready(socket, fds[0].revents)? {
-                return Ok(());
+            if events == 0 {
+                continue;
             }
+            if let Some(err) = socket.take_error().map_err(Io)? {
+                return Err(Io(err));
+            }
+            if events & libc::POLLNVAL != 0 {
+                return Err(Io(io::ErrorKind::InvalidInput.into()));
+            }
+            if events & (libc::POLLERR | libc::POLLHUP) != 0 {
+                socket.peer_addr().map_err(Io)?;
+            }
+            if events & libc::POLLOUT == 0 {
+                return Err(Io(io::Error::other("connection closed before ready")));
+            }
+            break;
         }
     }
-
-    fn poll_timeout_ms(wait: Duration) -> i32 {
-        let ms = wait.as_millis();
-        if ms == 0 {
-            1
-        } else {
-            ms.min(i32::MAX as u128) as i32
-        }
+    if wake.line.dropped() {
+        return Err(Cancelled);
     }
-
-    #[allow(unsafe_code)] // calls libc `poll(2)` on two live stack PollFd structs
-    fn poll_once(fds: &mut [PollFd; 2], timeout_ms: i32) -> Result<i32, ConnectError> {
-        // SAFETY: `fds` points to 2 initialized `PollFd` entries valid across the call.
-        let rc = unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, timeout_ms) };
-        if rc >= 0 {
-            return Ok(rc);
-        }
-        let err = io::Error::last_os_error();
-        match err.kind() == io::ErrorKind::Interrupted {
-            true => Ok(0),
-            false => Err(ConnectError::Io(err)),
-        }
-    }
-
-    /// Interprets `poll(2)` readiness on a connecting socket: `Ok(true)` once connected,
-    /// `Ok(false)` when no event fired for this socket yet, or `Err` on connect failure.
-    fn connect_ready(socket: &TcpStream, revents: i16) -> Result<bool, ConnectError> {
-        if revents == 0 {
-            return Ok(false);
-        }
-        if let Some(err) = socket.take_error().map_err(ConnectError::Io)? {
-            return Err(ConnectError::Io(err));
-        }
-        if revents & POLLNVAL != 0 {
-            return Err(ConnectError::Io(io::ErrorKind::InvalidInput.into()));
-        }
-        if revents & (POLLERR | POLLHUP) != 0 {
-            socket.peer_addr().map_err(ConnectError::Io)?;
-        }
-        match revents & POLLOUT != 0 {
-            true => Ok(true),
-            false => Err(ConnectError::Io(io::Error::other(
-                "connection closed before ready",
-            ))),
-        }
-    }
+    socket.set_nonblocking(false).map_err(Io)?;
+    Ok(socket)
 }
-
-#[cfg(target_os = "linux")]
-use linux_connect::connect_one;
 
 #[cfg(not(target_os = "linux"))]
 fn connect_one(

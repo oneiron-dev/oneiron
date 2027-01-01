@@ -973,7 +973,7 @@ fn run_worker(
     pool: Arc<Pool>,
     generation: u64,
     entry: Arc<SocketEntry>,
-    mut wake_rx: PipeReader,
+    wake_rx: PipeReader,
     resolver: Resolver,
     server_name: String,
     port: u16,
@@ -1012,7 +1012,7 @@ fn run_worker(
         let socket = connect_to(
             &addresses,
             upgrade_deadline,
-            &mut wake_rx,
+            &wake_rx,
             &entry.wake_pending,
             &entry.cancelled,
         )?;
@@ -1177,7 +1177,7 @@ fn run_worker(
                 continue;
             };
             let wait = remaining.min(Duration::from_millis(250));
-            match poll_socket_or_wake(tcp, &mut wake_rx, &entry.wake_pending, wait) {
+            match poll_socket_or_wake(tcp, &wake_rx, &entry.wake_pending, wait) {
                 Ok(PollReady::WakeOnly) => continue,
                 Ok(PollReady::Timeout) => continue,
                 Ok(PollReady::Socket) => {
@@ -1242,397 +1242,127 @@ enum PollReady {
     Timeout,
 }
 
+fn connect_to(
+    addresses: &[SocketAddr],
+    until: Instant,
+    wake_rx: &PipeReader,
+    wake_pending: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> Result<TcpStream, String> {
+    let mut why = String::from("no connection");
+    for (tried, &address) in addresses.iter().enumerate() {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled before connect".to_string());
+        }
+        let attempt_until = super::connect::attempt_until(until, addresses.len() - tried)
+            .ok_or_else(|| "the deadline ran out before connecting".to_string())?;
+        match connect_one(address, attempt_until, wake_rx, wake_pending, cancelled) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if cancelled.load(Ordering::Acquire) => {
+                return Err(format!("cancelled before connect ({})", e.kind()));
+            }
+            Err(e) => why = format!("no connection: {}", e.kind()),
+        }
+    }
+    Err(why)
+}
+
 #[cfg(target_os = "linux")]
-mod linux_poll {
-    use super::{PollReady, left};
-    use std::io::{self, PipeReader, Read};
-    use std::net::{SocketAddr, TcpStream};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
-
-    const AF_INET: i32 = 2;
-    const AF_INET6: i32 = 10;
-    const SOCK_STREAM: i32 = 1;
-    const SOCK_NONBLOCK: i32 = 0o4000;
-    const SOCK_CLOEXEC: i32 = 0o2_000_000;
-    const POLLIN: i16 = 0x0001;
-    const POLLOUT: i16 = 0x0004;
-    const POLLERR: i16 = 0x0008;
-    const POLLHUP: i16 = 0x0010;
-    const POLLNVAL: i16 = 0x0020;
-    const EINPROGRESS: i32 = 115;
-
-    #[repr(C)]
-    struct SockAddrIn {
-        sin_family: u16,
-        sin_port: u16,
-        sin_addr: [u8; 4],
-        sin_zero: [u8; 8],
-    }
-
-    #[repr(C)]
-    struct SockAddrIn6 {
-        sin6_family: u16,
-        sin6_port: u16,
-        sin6_flowinfo: u32,
-        sin6_addr: [u8; 16],
-        sin6_scope_id: u32,
-    }
-
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-
-    #[allow(unsafe_code)] // C library socket, connect, and poll calls (workspace keeps no libc)
-    unsafe extern "C" {
-        fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
-        fn connect(fd: i32, addr: *const u8, len: u32) -> i32;
-        fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
-    }
-
-    pub(super) fn connect_to(
-        addresses: &[SocketAddr],
-        until: Instant,
-        wake_rx: &mut PipeReader,
-        wake_pending: &AtomicBool,
-        cancelled: &AtomicBool,
-    ) -> Result<TcpStream, String> {
-        let mut why = String::from("no connection");
-        for (tried, &address) in addresses.iter().enumerate() {
-            if cancelled.load(Ordering::Acquire) {
-                return Err("cancelled before connect".to_string());
-            }
-            let remaining =
-                left(until).ok_or_else(|| "the deadline ran out before connecting".to_string())?;
-            let left_count = u32::try_from(addresses.len() - tried).unwrap_or(u32::MAX);
-            let attempt_until = (Instant::now() + remaining / left_count).min(until);
-            match connect_one(address, attempt_until, wake_rx, wake_pending, cancelled) {
-                Ok(stream) => return Ok(stream),
-                Err(e) if cancelled.load(Ordering::Acquire) => {
-                    return Err(format!("cancelled before connect ({})", e.kind()));
-                }
-                Err(e) => why = format!("no connection: {}", e.kind()),
-            }
-        }
-        Err(why)
-    }
-
-    fn connect_one(
-        address: SocketAddr,
-        until: Instant,
-        wake_rx: &mut PipeReader,
-        wake_pending: &AtomicBool,
-        cancelled: &AtomicBool,
-    ) -> io::Result<TcpStream> {
-        let domain = match address {
-            SocketAddr::V4(_) => AF_INET,
-            SocketAddr::V6(_) => AF_INET6,
-        };
-        let stream = nonblocking_tcp_socket(domain)?;
-        let failure = super::super::at_socket(|| {
-            (connect_raw(stream.as_raw_fd(), address) != 0).then(io::Error::last_os_error)
-        })?;
-        if let Some(err) = failure {
-            if err.raw_os_error() != Some(EINPROGRESS) && err.kind() != io::ErrorKind::Interrupted {
-                return Err(err);
-            }
-            loop {
-                if cancelled.load(Ordering::Acquire) {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                let Some(wait) = left(until) else {
-                    return Err(io::ErrorKind::TimedOut.into());
-                };
-                let mut fds = [
-                    PollFd {
-                        fd: stream.as_raw_fd(),
-                        events: POLLOUT,
-                        revents: 0,
-                    },
-                    PollFd {
-                        fd: wake_rx.as_raw_fd(),
-                        events: POLLIN,
-                        revents: 0,
-                    },
-                ];
-                let ready = poll_once(&mut fds, timeout_ms(wait))?;
-                if fds[1].revents & POLLIN != 0 {
-                    let mut drain = [0u8; 64];
-                    let _ = wake_rx.read(&mut drain);
-                    wake_pending.store(false, Ordering::SeqCst);
-                }
-                if cancelled.load(Ordering::Acquire) || (fds[1].revents & POLLHUP != 0) {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                if ready > 0 && fds[0].revents != 0 {
-                    if fds[0].revents & POLLNVAL != 0 {
-                        return Err(io::ErrorKind::InvalidInput.into());
-                    }
-                    if let Some(err) = stream.take_error()? {
-                        return Err(err);
-                    }
-                    if fds[0].revents & (POLLERR | POLLHUP) != 0 && fds[0].revents & POLLOUT == 0 {
-                        return Err(io::ErrorKind::ConnectionRefused.into());
-                    }
-                    break;
-                }
-            }
-        }
-        stream.set_nonblocking(false)?;
-        Ok(stream)
-    }
-
-    #[allow(unsafe_code)]
-    fn nonblocking_tcp_socket(domain: i32) -> io::Result<TcpStream> {
-        // SAFETY: scalar integer arguments; fd transferred directly to OwnedFd.
-        let fd = unsafe { socket(domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: newly created unique fd.
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        Ok(TcpStream::from(owned))
-    }
-
-    #[allow(unsafe_code)]
-    fn connect_raw(fd: RawFd, address: SocketAddr) -> i32 {
-        match address {
-            SocketAddr::V4(v4) => {
-                let raw = SockAddrIn {
-                    sin_family: AF_INET as u16,
-                    sin_port: v4.port().to_be(),
-                    sin_addr: v4.ip().octets(),
-                    sin_zero: [0; 8],
-                };
-                // SAFETY: valid stack sockaddr_in for duration of syscall.
-                unsafe { connect(fd, (&raw const raw).cast(), size_of::<SockAddrIn>() as u32) }
-            }
-            SocketAddr::V6(v6) => {
-                let raw = SockAddrIn6 {
-                    sin6_family: AF_INET6 as u16,
-                    sin6_port: v6.port().to_be(),
-                    sin6_flowinfo: v6.flowinfo().to_be(),
-                    sin6_addr: v6.ip().octets(),
-                    sin6_scope_id: v6.scope_id(),
-                };
-                // SAFETY: valid stack sockaddr_in6 for duration of syscall.
-                unsafe { connect(fd, (&raw const raw).cast(), size_of::<SockAddrIn6>() as u32) }
-            }
-        }
-    }
-
-    pub(super) fn poll_socket_or_wake(
-        socket: &TcpStream,
-        wake_rx: &mut PipeReader,
-        wake_pending: &AtomicBool,
-        wait: Duration,
-    ) -> io::Result<PollReady> {
-        let mut fds = [
-            PollFd {
-                fd: socket.as_raw_fd(),
-                events: POLLIN,
-                revents: 0,
-            },
-            PollFd {
-                fd: wake_rx.as_raw_fd(),
-                events: POLLIN,
-                revents: 0,
-            },
-        ];
-        let ready = poll_once(&mut fds, timeout_ms(wait))?;
-        if ready == 0 {
-            return Ok(PollReady::Timeout);
-        }
-        if fds[1].revents & POLLIN != 0 {
-            let mut drain = [0u8; 64];
-            let _ = wake_rx.read(&mut drain);
-            wake_pending.store(false, Ordering::SeqCst);
-        }
-        if fds[1].revents & POLLHUP != 0 {
-            return Ok(PollReady::WakeOnly);
-        }
-        if fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) != 0 {
-            Ok(PollReady::Socket)
-        } else {
-            Ok(PollReady::WakeOnly)
-        }
-    }
-
-    #[allow(unsafe_code)]
-    fn poll_once(fds: &mut [PollFd], timeout: i32) -> io::Result<i32> {
+fn connect_one(
+    address: SocketAddr,
+    until: Instant,
+    wake_rx: &PipeReader,
+    wake_pending: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> io::Result<TcpStream> {
+    let (stream, ready) = super::connect::begin(address)?;
+    if !ready {
         loop {
-            // SAFETY: `fds` slice is valid for `fds.len()` elements during the poll(2) call.
-            let rc = unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout) };
-            if rc >= 0 {
-                return Ok(rc);
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                return Err(err);
-            }
-        }
-    }
-
-    fn timeout_ms(wait: Duration) -> i32 {
-        let ms = wait.as_millis();
-        if ms == 0 {
-            1
-        } else {
-            i32::try_from(ms).unwrap_or(i32::MAX)
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-use linux_poll::{connect_to, poll_socket_or_wake};
-
-#[cfg(not(target_os = "linux"))]
-mod fallback_poll {
-    use super::super::connect::connect_one;
-    use super::{PollReady, left};
-    use std::io::{self, PipeReader, Read};
-    use std::net::{SocketAddr, TcpStream};
-    use std::os::fd::AsFd;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
-
-    pub(super) fn connect_to(
-        addresses: &[SocketAddr],
-        until: Instant,
-        wake_rx: &mut PipeReader,
-        wake_pending: &AtomicBool,
-        cancelled: &AtomicBool,
-    ) -> Result<TcpStream, String> {
-        let wake_rx = &*wake_rx;
-        // A wake for a queued message is taken, and the connect goes on.
-        let stopped = || {
-            let _ = (&*wake_rx).read(&mut [0; 64]);
-            wake_pending.store(false, Ordering::SeqCst);
-            cancelled.load(Ordering::Acquire)
-        };
-        let mut why = String::from("no connection");
-        for (tried, &address) in addresses.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
-                return Err("cancelled before connect".to_string());
+                return Err(io::ErrorKind::Interrupted.into());
             }
-            let remaining =
-                left(until).ok_or_else(|| "the deadline ran out before connecting".to_string())?;
-            let left_count = u32::try_from(addresses.len() - tried).unwrap_or(u32::MAX);
-            let attempt_until = (Instant::now() + remaining / left_count).min(until);
-            match connect_one(address, attempt_until, wake_rx.as_fd(), stopped) {
-                Ok(stream) => return Ok(stream),
-                Err(e) if cancelled.load(Ordering::Acquire) => {
-                    return Err(format!("cancelled before connect ({})", e.kind()));
-                }
-                Err(e) => why = format!("no connection: {}", e.kind()),
+            let wait = left(until).ok_or(io::ErrorKind::TimedOut)?;
+            let [events, wake] = poll_worker(&stream, wake_rx, wake_pending, libc::POLLOUT, wait)?;
+            if cancelled.load(Ordering::Acquire) || wake & libc::POLLHUP != 0 {
+                return Err(io::ErrorKind::Interrupted.into());
             }
-        }
-        Err(why)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn poll_socket_or_wake(
-        socket: &TcpStream,
-        wake_rx: &mut PipeReader,
-        wake_pending: &AtomicBool,
-        wait: Duration,
-    ) -> io::Result<PollReady> {
-        use std::os::fd::AsRawFd;
-
-        const POLLIN: i16 = 0x0001;
-        const POLLERR: i16 = 0x0008;
-        const POLLHUP: i16 = 0x0010;
-        const POLLNVAL: i16 = 0x0020;
-
-        #[repr(C)]
-        struct PollFd {
-            fd: i32,
-            events: i16,
-            revents: i16,
-        }
-
-        #[allow(unsafe_code)]
-        unsafe extern "C" {
-            fn poll(fds: *mut PollFd, nfds: u32, timeout: i32) -> i32;
-        }
-
-        let mut fds = [
-            PollFd {
-                fd: socket.as_raw_fd(),
-                events: POLLIN,
-                revents: 0,
-            },
-            PollFd {
-                fd: wake_rx.as_raw_fd(),
-                events: POLLIN,
-                revents: 0,
-            },
-        ];
-        let timeout = i32::try_from(wait.as_millis().max(1)).unwrap_or(i32::MAX);
-        #[allow(unsafe_code)]
-        let ready = loop {
-            // SAFETY: fds holds two initialized, writable C poll descriptors for the full call.
-            let rc = unsafe { poll(fds.as_mut_ptr(), 2, timeout) };
-            if rc >= 0 {
-                break rc;
+            if events == 0 {
+                continue;
             }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
+            if events & libc::POLLNVAL != 0 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            if let Some(err) = stream.take_error()? {
                 return Err(err);
             }
-        };
-        if ready == 0 {
-            return Ok(PollReady::Timeout);
-        }
-        if fds[1].revents & POLLIN != 0 {
-            let mut drain = [0u8; 64];
-            let _ = wake_rx.read(&mut drain);
-            wake_pending.store(false, Ordering::SeqCst);
-        }
-        if fds[1].revents & POLLHUP != 0 {
-            return Ok(PollReady::WakeOnly);
-        }
-        if fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) != 0 {
-            Ok(PollReady::Socket)
-        } else {
-            Ok(PollReady::WakeOnly)
-        }
-    }
-
-    #[cfg(not(unix))]
-    pub(super) fn poll_socket_or_wake(
-        socket: &TcpStream,
-        _wake_rx: &mut PipeReader,
-        wake_pending: &AtomicBool,
-        wait: Duration,
-    ) -> io::Result<PollReady> {
-        let mut byte = [0u8; 1];
-        socket.set_read_timeout(Some(wait.min(Duration::from_millis(10))))?;
-        match socket.peek(&mut byte) {
-            Ok(_) => Ok(PollReady::Socket),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                if wake_pending.swap(false, Ordering::SeqCst) {
-                    Ok(PollReady::WakeOnly)
-                } else {
-                    Ok(PollReady::Timeout)
-                }
+            if events & (libc::POLLERR | libc::POLLHUP) != 0 && events & libc::POLLOUT == 0 {
+                return Err(io::ErrorKind::ConnectionRefused.into());
             }
-            Err(e) => Err(e),
+            break;
         }
     }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 #[cfg(not(target_os = "linux"))]
-use fallback_poll::{connect_to, poll_socket_or_wake};
+fn connect_one(
+    address: SocketAddr,
+    until: Instant,
+    wake_rx: &PipeReader,
+    wake_pending: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> io::Result<TcpStream> {
+    use std::os::fd::AsFd;
+    super::connect::connect_one(address, until, wake_rx.as_fd(), || {
+        drain_wake(wake_rx, wake_pending);
+        cancelled.load(Ordering::Acquire)
+    })
+}
+
+fn drain_wake(mut wake_rx: &PipeReader, wake_pending: &AtomicBool) {
+    let _ = wake_rx.read(&mut [0; 64]);
+    wake_pending.store(false, Ordering::SeqCst);
+}
+
+fn poll_worker(
+    socket: &TcpStream,
+    wake_rx: &PipeReader,
+    wake_pending: &AtomicBool,
+    events: libc::c_short,
+    wait: Duration,
+) -> io::Result<[libc::c_short; 2]> {
+    use std::os::fd::AsFd;
+    let timeout = super::connect::timeout_ms(wait);
+    let ready = loop {
+        match super::connect::poll(socket, wake_rx.as_fd(), events, timeout) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            ready => break ready?,
+        }
+    };
+    if ready[1] & libc::POLLIN != 0 {
+        drain_wake(wake_rx, wake_pending);
+    }
+    Ok(ready)
+}
+
+fn poll_socket_or_wake(
+    socket: &TcpStream,
+    wake_rx: &PipeReader,
+    wake_pending: &AtomicBool,
+    wait: Duration,
+) -> io::Result<PollReady> {
+    let [socket, wake] = poll_worker(socket, wake_rx, wake_pending, libc::POLLIN, wait)?;
+    if socket == 0 && wake == 0 {
+        return Ok(PollReady::Timeout);
+    }
+    let readable = libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL;
+    if wake & libc::POLLHUP != 0 || socket & readable == 0 {
+        Ok(PollReady::WakeOnly)
+    } else {
+        Ok(PollReady::Socket)
+    }
+}
 
 #[cfg(test)]
 mod tests {

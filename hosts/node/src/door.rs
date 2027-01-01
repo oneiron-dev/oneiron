@@ -118,6 +118,7 @@ mod consent;
 pub mod inherited;
 pub mod read_pool;
 mod vault_ids;
+use vault_ids::{Answers, declared_refusal};
 mod whole_count;
 mod ws_invitee;
 pub(crate) mod ws_listener;
@@ -882,9 +883,7 @@ impl Host {
         let peer_wake_pending = Arc::new(AtomicBool::new(false));
         let mut read_pool = read_pool::ReadPool::start(
             read_pool::active_config(),
-            self.gate.read_view(),
-            &*self,
-            self.linked.clone(),
+            self,
             send.clone(),
             waiting.clone(),
             Arc::clone(&peer_wake_pending),
@@ -900,13 +899,8 @@ impl Host {
         // Bind the WebSocket door and publish `<keys>/ws-door` BEFORE binding the Unix door
         // sockets, so any client observing `<keys>/door` / `<keys>/seats` already sees
         // `<keys>/ws-door` and `status["ws_door"]` ready (order owned by construction).
-        let mut ws_manager = ws_listener::Manager::new(
-            owner_door,
-            route.clone(),
-            send.clone(),
-            waiting.clone(),
-            self.given.clone(),
-        )?;
+        let mut ws_manager =
+            ws_listener::Manager::new(owner_door, route.clone(), self.given.clone())?;
         let mut ws_sync: Option<WsListenerSync> = None;
         self.lend_peer_proof();
         if let Some(given) = self.given.clone() {
@@ -2545,19 +2539,7 @@ impl Host {
                 .map(|offer| offer.offer)
                 .collect();
             let pins = crate::detached::live_pins_from_view(&snapshot, place, &able);
-            type OfferWire = (
-                String,
-                String,
-                Id,
-                bool,
-                Vec<String>,
-                u64,
-                u32,
-                String,
-                Option<String>,
-                Option<(u64, u32, u32)>,
-                u64,
-            );
+            use crate::detached::catalogue::OfferWire;
             let offers_wire: Vec<OfferWire> = offers
                 .into_iter()
                 .map(|(k, f)| {
@@ -2909,7 +2891,9 @@ impl Host {
                     {
                         verbs.push(log_name(Some(req.verb.as_str())));
                         trace_call(began, before, req.verb.as_str());
-                        answers.push(wrap(self.answer_in_view(req.verb, answer, model, omit_raw)));
+                        answers.push(wrap(
+                            Answers::Live(self).line(&req.verb, answer, model, omit_raw),
+                        ));
                     }
                     continue;
                 }
@@ -3233,7 +3217,7 @@ impl Host {
             _ => None,
         };
         let told = told.filter(|_| called == pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT);
-        let mut answered = self.answer_in_view(called, answer, model, omit_raw);
+        let mut answered = Answers::Live(self).line(&called, answer, model, omit_raw);
         if let (Ok(value), Some((call, ended)), Some(native)) = (&mut answered, told, &self.native)
         {
             if taken {
@@ -3250,7 +3234,7 @@ impl Host {
         called: Name,
         answer: CallAnswer,
     ) -> Result<Value, (i64, String, Option<Value>)> {
-        self.call_answer_with(called, answer, Forms::output)
+        Answers::Live(self).line(&called, answer, false, false)
     }
 
     /// Lists live pairing answers waiting on this machine for one press of the Owner.
@@ -3258,129 +3242,6 @@ impl Host {
         let snap = self.gate.store_snapshot();
         let waiting = ws_machine::list_live_waiting(&self.keys_dir, &snap);
         json!({ "waiting": waiting })
-    }
-
-    /// WebSocket calls include the original bytes beside the JSON output.
-    fn call_answer_with(
-        &self,
-        called: Name,
-        answer: CallAnswer,
-        output_of: impl FnOnce(&Forms, &Name, &[u8]) -> Option<Value>,
-    ) -> Result<Value, (i64, String, Option<Value>)> {
-        self.call_answer_with_raw(called, answer, output_of, false)
-    }
-
-    /// The one construction of a call's answer, on a line and on a WebSocket. `output_of` reads a done call's bytes as
-    /// the JSON of the verb's output form. Compact replies need only that form, never a hex copy of the bytes.
-    fn call_answer_with_raw(
-        &self,
-        called: Name,
-        answer: CallAnswer,
-        output_of: impl FnOnce(&Forms, &Name, &[u8]) -> Option<Value>,
-        omit_raw: bool,
-    ) -> Result<Value, (i64, String, Option<Value>)> {
-        match answer {
-            CallAnswer::Done { output, receipt } => {
-                let partial = receipt.partial;
-                let mut map = serde_json::Map::new();
-                map.insert("answer".into(), "done".into());
-                if called == core_gate::core_body::part_b::people::INVITE
-                    && let Some((invited_bytes, invited, secret)) =
-                        decode_invite_link_output(&output)
-                {
-                    map.insert(
-                        "output".into(),
-                        output_of(&self.forms, &called, &invited_bytes).unwrap_or(Value::Null),
-                    );
-                    let address = self.ws_address_setting();
-                    let line = InviteLine::new(
-                        address.clone(),
-                        self.gate.standing().vault,
-                        self.gate.machine(),
-                        invited.invitation,
-                        *secret,
-                    )
-                    .encode();
-                    map.insert("invite_line".into(), Value::String(line));
-                    if address.is_none() {
-                        map.insert(
-                            "invite_address_missing".into(),
-                            Value::String(INVITE_ADDRESS_MISSING.into()),
-                        );
-                    }
-                } else if called == core_gate::core_body::part_b::machine::SHOW_LINK
-                    && let Ok(offer) =
-                        postcard::from_bytes::<core_machine::pairing::ChallengeBoundPin>(&output)
-                {
-                    map.insert(
-                        "output".into(),
-                        output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
-                    );
-                    let address = self.ws_address_setting();
-                    // This field has no WS target, even when a WS address is also configured.
-                    #[cfg(feature = "iroh")]
-                    if let Some(ticket) = self
-                        .iroh_join
-                        .as_ref()
-                        .and_then(|desk| desk.ticket(offer.shown_on))
-                    {
-                        let direct = MachineLine::new(Some(ticket), offer.clone()).encode();
-                        map.insert("iroh_machine_line".into(), Value::String(direct));
-                    }
-                    let line = MachineLine::new(address.clone(), offer).encode();
-                    map.insert("machine_line".into(), Value::String(line));
-                    if address.is_none() {
-                        map.insert(
-                            "machine_address_missing".into(),
-                            Value::String(MACHINE_ADDRESS_MISSING.into()),
-                        );
-                    }
-                } else {
-                    map.insert(
-                        "output".into(),
-                        output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
-                    );
-                }
-                if !omit_raw {
-                    map.insert("output_raw".into(), core_base::hex::encode(&output).into());
-                }
-                if partial {
-                    map.insert("partial".into(), Value::Bool(true));
-                }
-                map.insert(
-                    "receipt".into(),
-                    serde_json::to_value(receipt).unwrap_or(Value::Null),
-                );
-                Ok(Value::Object(map))
-            }
-            CallAnswer::Held { held, receipt } => Ok(json!({
-                "answer": "held",
-                "held": serde_json::to_value(held).unwrap_or(Value::Null),
-                "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
-            })),
-            CallAnswer::Refused { refusal, receipt } => Err(refused_call_for_declared(
-                &called,
-                refusal,
-                receipt,
-                |key| self.key_admitted_by_known_decl(&called, key),
-            )),
-        }
-    }
-
-    fn key_admitted_by_known_decl(&self, called: &Name, key: &Name) -> bool {
-        if let Some(decl) = self
-            .linked
-            .iter()
-            .find(|d| d.verbs.iter().any(|v| v.name == *called))
-        {
-            return decl.keys.iter().any(|k| k.name == *key);
-        }
-        if let Ok(core) = core_gate::tables::core_decl()
-            && core.verbs.iter().any(|v| v.name == *called)
-        {
-            return core.keys.iter().any(|k| k.name == *key);
-        }
-        true
     }
 }
 
@@ -3496,23 +3357,17 @@ pub(super) fn decode_invite_link_output(
     core_gate::core_body::part_b::people::Invited,
     zeroize::Zeroizing<[u8; 32]>,
 )> {
-    let (mut handed, rest) =
-        postcard::take_from_bytes::<core_gate::call::HandedValue>(bytes).ok()?;
-    if !rest.is_empty() || handed.value.len() != 32 {
-        zeroize::Zeroize::zeroize(&mut handed.value);
+    let (handed, rest) = postcard::take_from_bytes::<core_gate::call::HandedValue>(bytes).ok()?;
+    let value = zeroize::Zeroizing::new(handed.value);
+    if !rest.is_empty() || value.len() != 32 {
         return None;
     }
-    let (invited, inv_rest) = postcard::take_from_bytes::<
-        core_gate::core_body::part_b::people::Invited,
-    >(&handed.answer)
-    .ok()?;
-    if !inv_rest.is_empty() {
-        zeroize::Zeroize::zeroize(&mut handed.value);
+    let (invited, rest) = postcard::take_from_bytes(&handed.answer).ok()?;
+    if !rest.is_empty() {
         return None;
     }
     let mut secret = zeroize::Zeroizing::new([0u8; 32]);
-    secret.copy_from_slice(&handed.value);
-    zeroize::Zeroize::zeroize(&mut handed.value);
+    secret.copy_from_slice(&value);
     Some((handed.answer, invited, secret))
 }
 

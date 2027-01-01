@@ -6,6 +6,10 @@
 mod beside;
 pub mod cache;
 pub mod confine;
+#[cfg(any(target_os = "macos", test))]
+mod darwin_proc_info;
+#[cfg(target_os = "macos")]
+pub(crate) use darwin_proc_info::unix_listener;
 pub(crate) mod door_path;
 pub mod home_embedder;
 #[cfg(feature = "iroh")]

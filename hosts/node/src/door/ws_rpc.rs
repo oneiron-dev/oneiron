@@ -28,8 +28,8 @@ use super::ws_sub::{
     SubCloseBatch, SubOpen, SubOpenBatch, SubOpenItem, sub_line, sub_value,
 };
 use super::{
-    Asked, Ends, Reply, What, call_named, error, not_the_form, place_of, refused,
-    refused_call_for_declared, result, signed_acts, unquoted_text,
+    Answers, Asked, Ends, Reply, What, call_named, declared_refusal, error, not_the_form, place_of,
+    refused, result, signed_acts, unquoted_text,
 };
 use crate::Host;
 use crate::forms::{DOOR_FRAME, Forms};
@@ -174,14 +174,30 @@ fn rpc_text(payload: &[u8]) -> Result<&str, NotDone> {
     Ok(text)
 }
 
-pub(super) fn parse_rpc_object(payload: &[u8]) -> Result<Map<String, Value>, NotDone> {
-    match serde_json::from_str::<Value>(rpc_text(payload)?) {
-        Ok(Value::Object(map)) => Ok(map),
-        _ => Err(bad_request("the call does not read as a JSON object")),
+/// An unbound connection is restricted to its one admission verb even before binding
+/// its arguments. A method envelope cannot be interpreted as that verb.
+pub(super) fn unbound_request(
+    payload: &[u8],
+    allowed: Name,
+    denied: fn() -> NotDone,
+) -> Result<Map<String, Value>, NotDone> {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(rpc_text(payload)?) else {
+        return Err(bad_request("the call does not read as a JSON object"));
+    };
+    if map.contains_key("method") {
+        return Err(denied());
     }
+    let verb = map
+        .get("verb")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad_request("the call names no verb"))?;
+    if parse_verb(verb)? != allowed {
+        return Err(denied());
+    }
+    Ok(map)
 }
 
-fn read_request(payload: &[u8]) -> Result<Request, NotDone> {
+fn read_request<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, NotDone> {
     let text = rpc_text(payload)?;
     serde_json::from_str(text).map_err(|e| {
         let why = unquoted_text(&e, text);
@@ -189,9 +205,13 @@ fn read_request(payload: &[u8]) -> Result<Request, NotDone> {
     })
 }
 
+fn parse_verb(verb: &str) -> Result<Name, NotDone> {
+    // The parse error contains untrusted input.
+    Name::parse(verb).map_err(|_| bad_request("the call's verb is no name"))
+}
+
 fn typed_args(forms: &Forms, verb: &str, args: Value) -> Result<(Name, Vec<u8>), NotDone> {
-    // The error of a text that is no name holds the text.
-    let verb = Name::parse(verb).map_err(|_| bad_request("the call's verb is no name"))?;
+    let verb = parse_verb(verb)?;
     match forms.rpc_request_bytes(&verb, args) {
         Some(Ok(bytes)) => Ok((verb, bytes)),
         Some(Err(not)) => Err(not_the_form(&not)),
@@ -242,7 +262,7 @@ impl Call {
     }
 
     fn read(key: &BoundKey, forms: &Forms, payload: &[u8]) -> Result<Call, NotDone> {
-        let request = read_request(payload)?;
+        let request: Request = read_request(payload)?;
         let (verb, args) = typed_args(forms, &request.verb, request.args)?;
         Ok(Call {
             conn: None,
@@ -277,25 +297,11 @@ impl RpcBatch {
     }
 
     pub(super) fn verbs(&self) -> String {
-        let mut out = Vec::with_capacity(self.calls.len() + self.subs.len());
-        for item in &self.calls {
-            match item {
-                ParsedBatchCall::Ready(call) => out.push(call.verb.as_str().to_owned()),
-                ParsedBatchCall::Rejected(_) => out.push("-".into()),
-            }
-        }
-        for item in &self.subs {
-            out.push(
-                item.verb()
-                    .map(|v| v.as_str().to_owned())
-                    .unwrap_or_else(|| "-".into()),
-            );
-        }
-        if out.is_empty() {
-            "-".into()
-        } else {
-            out.join("+")
-        }
+        let calls = self.calls.iter().map(|item| match item {
+            ParsedBatchCall::Ready(call) => Some(call.verb()),
+            ParsedBatchCall::Rejected(_) => None,
+        });
+        batch_verbs(calls.chain(self.subs.iter().map(SubOpenItem::verb)))
     }
 
     pub(super) fn any_call_verb(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
@@ -325,41 +331,48 @@ pub(super) fn line(answered: Result<Value, NotDone>) -> String {
     line
 }
 
-fn read_sub_open_request(payload: &[u8]) -> Result<SubOpenRequest, NotDone> {
-    let text = rpc_text(payload)?;
-    serde_json::from_str(text).map_err(|e| {
-        let why = unquoted_text(&e, text);
-        bad_request(&format!("the call does not read: {why}"))
-    })
+pub(super) fn batch_verbs<'a>(verbs: impl Iterator<Item = Option<&'a Name>>) -> String {
+    let mut out = String::new();
+    for verb in verbs {
+        if !out.is_empty() {
+            out.push('+');
+        }
+        out.push_str(verb.map_or("-", Name::as_str));
+    }
+    if out.is_empty() {
+        out.push('-');
+    }
+    out
 }
 
-fn read_sub_open(
-    conn: ConnId,
-    id: u64,
-    generation: u64,
-    key: &BoundKey,
-    forms: &Forms,
-    payload: &[u8],
-    sink: Sink,
-) -> Result<SubOpen, NotDone> {
-    let request = read_sub_open_request(payload)?;
-    if !request.acts_raw.is_empty() {
-        return Err(bad_request("a subscription takes no signed acts"));
+impl SubOpenRequest {
+    fn open(
+        self,
+        conn: ConnId,
+        id: u64,
+        generation: u64,
+        key: &BoundKey,
+        forms: &Forms,
+        sink: &Sink,
+    ) -> Result<SubOpen, NotDone> {
+        if !self.acts_raw.is_empty() {
+            return Err(bad_request("a subscription takes no signed acts"));
+        }
+        let policy = CoalescePolicy::from_options(self.coalesce_ms, self.max_wait_ms)?;
+        let (verb, args) = typed_args(forms, &self.verb, self.args)?;
+        Ok(SubOpen {
+            conn,
+            id,
+            generation,
+            key: key.clone(),
+            verb,
+            args,
+            place: place_of(forms, self.place)?,
+            policy,
+            omit_raw: omits_raw(self.omit_raw, self.wire.as_deref()),
+            sink: sink.clone(),
+        })
     }
-    let policy = CoalescePolicy::from_options(request.coalesce_ms, request.max_wait_ms)?;
-    let (verb, args) = typed_args(forms, &request.verb, request.args)?;
-    Ok(SubOpen {
-        conn,
-        id,
-        generation,
-        key: key.clone(),
-        verb,
-        args,
-        place: place_of(forms, request.place)?,
-        policy,
-        omit_raw: omits_raw(request.omit_raw, request.wire.as_deref()),
-        sink,
-    })
 }
 
 fn parse_batch_sub_items(
@@ -386,59 +399,27 @@ fn parse_batch_sub_items(
                 "subscription id already open or duplicated in batch",
             ));
         };
-        if !req.acts_raw.is_empty() {
-            items.push(SubOpenItem::Rejected {
-                id: req.id,
+        // Keep the two strict wire shapes separate: a standalone open cannot name its own id.
+        let id = req.id;
+        let request = SubOpenRequest {
+            verb: req.verb,
+            args: req.args,
+            place: req.place,
+            call: req.call,
+            acts_raw: req.acts_raw,
+            coalesce_ms: req.coalesce_ms,
+            max_wait_ms: req.max_wait_ms,
+            omit_raw: env_omit_raw || req.omit_raw,
+            wire: req.wire,
+        };
+        items.push(match request.open(conn, id, generation, key, forms, sink) {
+            Ok(open) => SubOpenItem::Ready(open),
+            Err(error) => SubOpenItem::Rejected {
+                id,
                 generation,
-                error: bad_request("a subscription takes no signed acts"),
-            });
-            continue;
-        }
-        let policy = match CoalescePolicy::from_options(req.coalesce_ms, req.max_wait_ms) {
-            Ok(policy) => policy,
-            Err(error) => {
-                items.push(SubOpenItem::Rejected {
-                    id: req.id,
-                    generation,
-                    error,
-                });
-                continue;
-            }
-        };
-        let (verb, args) = match typed_args(forms, &req.verb, req.args) {
-            Ok(pair) => pair,
-            Err(error) => {
-                items.push(SubOpenItem::Rejected {
-                    id: req.id,
-                    generation,
-                    error,
-                });
-                continue;
-            }
-        };
-        let place = match place_of(forms, req.place) {
-            Ok(place) => place,
-            Err(error) => {
-                items.push(SubOpenItem::Rejected {
-                    id: req.id,
-                    generation,
-                    error,
-                });
-                continue;
-            }
-        };
-        items.push(SubOpenItem::Ready(SubOpen {
-            conn,
-            id: req.id,
-            generation,
-            key: key.clone(),
-            verb,
-            args,
-            place,
-            policy,
-            omit_raw: env_omit_raw || omits_raw(req.omit_raw, req.wire.as_deref()),
-            sink: sink.clone(),
-        }));
+                error,
+            },
+        });
     }
     Ok(items)
 }
@@ -482,7 +463,7 @@ fn batch_limit_not_done(message: &str, data: Value) -> NotDone {
 pub struct Route {
     pub(super) queue: mpsc::Sender<Asked>,
     /// Raised with each call, as with each line: a tick of the loop yields to it.
-    pub(super) waiting: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
     forms: Arc<Forms>,
     pub(super) commit: Arc<AtomicU64>,
     next_conn: Arc<AtomicU64>,
@@ -536,96 +517,25 @@ impl Route {
         wire.pump_door(&mut handler)
     }
 
-    /// Hands the loop one call, and the way back for its answer.
     fn submit(&self, call: Call, complete: Complete<Answer>) -> io::Result<()> {
-        let asked = Asked::rpc(What::Rpc(Box::new(call)), complete, Instant::now());
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
+        self.dispatch(What::Rpc(Box::new(call)), Reply::Rpc(complete))
     }
 
-    fn submit_rpc_batch(&self, batch: RpcBatch, complete: Complete<Answer>) -> io::Result<()> {
-        let asked = Asked::rpc(What::RpcBatch(Box::new(batch)), complete, Instant::now());
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_open(&self, open: SubOpen) -> io::Result<()> {
+    pub(super) fn dispatch(&self, what: What, reply: Reply) -> io::Result<()> {
         let asked = Asked {
-            what: What::SubOpen(Box::new(open)),
-            reply: Reply::None,
+            what,
+            reply,
             came: Instant::now(),
             steps: None,
             items: Vec::new(),
         };
-        self.queue.send(asked).map_err(|_| stopped())?;
+        if let Err(mpsc::SendError(failed)) = self.queue.send(asked)
+            && !matches!(failed.what, What::WsConnClosed(_))
+        {
+            return Err(stopped());
+        }
         self.waiting.store(true, Ordering::SeqCst);
         Ok(())
-    }
-
-    fn submit_sub_open_batch(&self, batch: SubOpenBatch) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubOpenBatch(Box::new(batch)),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_close(&self, close: SubClose) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubClose(close),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_close_batch(&self, batch: SubCloseBatch) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubCloseBatch(batch),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_flush(&self, conn: ConnId) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubFlush(conn),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_conn_closed(&self, conn: ConnId) {
-        let asked = Asked {
-            what: What::WsConnClosed(conn),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        let _ = self.queue.send(asked);
-        self.waiting.store(true, Ordering::SeqCst);
     }
 }
 
@@ -672,8 +582,10 @@ impl ConnHandler<'_> {
         } else {
             (batch, complete)
         };
-        self.route
-            .submit_rpc_batch(batch, self.writer_reply(complete))
+        self.route.dispatch(
+            What::RpcBatch(Box::new(batch)),
+            Reply::Rpc(self.writer_reply(complete)),
+        )
     }
 }
 
@@ -819,18 +731,21 @@ impl DoorHandler for ConnHandler<'_> {
         request: Vec<u8>,
         sink: Sink,
     ) -> io::Result<()> {
-        match read_sub_open(
-            self.conn,
-            id,
-            generation,
-            &self.key,
-            &self.route.forms,
-            &request,
-            sink.clone(),
-        ) {
+        let open = read_request::<SubOpenRequest>(&request).and_then(|request| {
+            request.open(
+                self.conn,
+                id,
+                generation,
+                &self.key,
+                &self.route.forms,
+                &sink,
+            )
+        });
+        match open {
             Ok(open) => {
                 self.opened_any_sub = true;
-                self.route.submit_sub_open(open)
+                self.route
+                    .dispatch(What::SubOpen(Box::new(open)), Reply::None)
             }
             Err(not) => {
                 let commit = self.route.commit.load(Ordering::Relaxed);
@@ -914,18 +829,20 @@ impl DoorHandler for ConnHandler<'_> {
             sink,
             items,
         };
-        self.route.submit_sub_open_batch(batch)?;
+        self.route
+            .dispatch(What::SubOpenBatch(Box::new(batch)), Reply::None)?;
         subs.commit();
         Ok(())
     }
 
     fn on_sub_close(&mut self, id: u64, generation: u64) -> io::Result<()> {
         if self.opened_any_sub {
-            self.route.submit_sub_close(SubClose {
+            let close = SubClose {
                 conn: self.conn,
                 id,
                 generation,
-            })
+            };
+            self.route.dispatch(What::SubClose(close), Reply::None)
         } else {
             Ok(())
         }
@@ -933,10 +850,11 @@ impl DoorHandler for ConnHandler<'_> {
 
     fn on_sub_close_batch(&mut self, closed: Vec<(u64, u64)>) -> io::Result<()> {
         if self.opened_any_sub && !closed.is_empty() {
-            self.route.submit_sub_close_batch(SubCloseBatch {
+            let batch = SubCloseBatch {
                 conn: self.conn,
                 items: closed,
-            })
+            };
+            self.route.dispatch(What::SubCloseBatch(batch), Reply::None)
         } else {
             Ok(())
         }
@@ -944,7 +862,7 @@ impl DoorHandler for ConnHandler<'_> {
 
     fn on_sub_flush(&mut self) -> io::Result<()> {
         if self.opened_any_sub {
-            self.route.submit_sub_flush(self.conn)
+            self.route.dispatch(What::SubFlush(self.conn), Reply::None)
         } else {
             Ok(())
         }
@@ -952,7 +870,9 @@ impl DoorHandler for ConnHandler<'_> {
 
     fn on_close(&mut self) {
         if self.opened_any_sub {
-            self.route.submit_conn_closed(self.conn);
+            let _ = self
+                .route
+                .dispatch(What::WsConnClosed(self.conn), Reply::None);
         }
     }
 }
@@ -981,12 +901,7 @@ impl Host {
     }
 
     fn rpc_line(&self, call: &Call, answer: CallAnswer) -> String {
-        line(self.call_answer_with_raw(
-            call.verb.clone(),
-            answer,
-            Forms::rpc_result_value,
-            call.omit_raw,
-        ))
+        line(Answers::Live(self).rpc(call.verb(), answer, call.omit_raw))
     }
 
     fn rpc_value(&self, item: &ParsedBatchCall, answer: CallAnswer) -> Value {
@@ -994,7 +909,7 @@ impl Host {
             ParsedBatchCall::Ready(call) => (call.verb.clone(), call.omit_raw),
             ParsedBatchCall::Rejected(_) => (Name::new("rpc.batch"), false),
         };
-        rpc_item_value(self.call_answer_with_raw(verb, answer, Forms::rpc_result_value, omit_raw))
+        rpc_item_value(Answers::Live(self).rpc(&verb, answer, omit_raw))
     }
 
     /// Answers one `rpc.batch` frame on the door's main loop: executes ordered calls (grouping
@@ -1075,9 +990,7 @@ impl Host {
                             .verb()
                             .cloned()
                             .unwrap_or_else(|| Name::new("sub.open"));
-                        let not = refused_call_for_declared(&verb, refusal, None, |k| {
-                            self.key_admitted_by_known_decl(&verb, k)
-                        });
+                        let not = declared_refusal(&self.linked, &verb, refusal, None);
                         let commit = self.gate.seq();
                         sub_snapshots.push(json!({
                             "id": id,

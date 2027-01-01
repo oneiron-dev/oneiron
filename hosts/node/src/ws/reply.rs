@@ -45,7 +45,7 @@ impl<S: Read + Write> Wire<S> {
         self.send_parts_buffered(SUB_BATCH, id, bytes)
     }
 
-    fn send_parts_buffered(&mut self, kind: &str, id: u64, bytes: &[u8]) -> io::Result<()> {
+    fn send_parts_buffered(&mut self, kind: &'static str, id: u64, bytes: &[u8]) -> io::Result<()> {
         let mut parts = bytes.chunks(self.limits.chunk.get()).peekable();
         let mut seq = 0;
         loop {

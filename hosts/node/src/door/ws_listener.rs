@@ -10,7 +10,7 @@
 
 use super::ws_invitee::AdmittedInvitee;
 use super::ws_machine::AdmittedMachineJoin;
-use super::{Asked, Reply, What, bind, ws_rpc};
+use super::{Reply, What, bind, ws_rpc};
 use crate::outside::Given;
 use crate::ws::upgrade::{AuthDenied, UpgradeRequest};
 use crate::ws::{self, Limits, Socket};
@@ -167,147 +167,51 @@ pub(super) enum WsAuth {
     },
 }
 
-/// Handle used by connection threads to ask the door loop for challenges and key bindings.
-#[derive(Clone)]
-struct WsAuthClient {
-    send: mpsc::Sender<Asked>,
-    waiting: Arc<AtomicBool>,
-}
-
-impl WsAuthClient {
-    fn submit(&self, auth: WsAuth) -> io::Result<()> {
-        let asked = Asked {
-            what: What::WsAuth(auth),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.send
-            .send(asked)
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the door has stopped"))?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn challenge(&self, call: CallId) -> io::Result<Challenge> {
-        let (reply, rx) = mpsc::channel();
-        self.submit(WsAuth::Challenge { call, reply })?;
-        rx.recv()
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the door has stopped"))
-    }
-
-    fn bind(&self, call: CallId, presented: Presented) -> Result<BoundKey, AuthDenied> {
-        let (reply, rx) = mpsc::channel();
-        self.submit(WsAuth::Bind {
-            call,
-            presented,
-            reply,
-        })
-        .map_err(|_| AuthDenied::new("the door has stopped"))?;
-        match rx.recv() {
-            Ok(Ok(bound)) => Ok(bound),
-            Ok(Err(refusal)) => Err(AuthDenied::from(refusal)),
-            Err(_) => Err(AuthDenied::new("the door has stopped")),
-        }
-    }
-
-    fn bind_invitee(
-        &self,
-        call: CallId,
-        proof: InviteeProof,
-        channel_binding: Option<[u8; 32]>,
-    ) -> Result<AdmittedInvitee, AuthDenied> {
-        let (reply, rx) = mpsc::channel();
-        self.submit(WsAuth::BindInvitee {
-            call,
-            proof,
-            channel_binding,
-            reply,
-        })
-        .map_err(|_| AuthDenied::new("the door has stopped"))?;
-        match rx.recv() {
-            Ok(Ok(admitted)) => Ok(admitted),
-            Ok(Err(refusal)) => Err(AuthDenied::with_refusal_word(refusal)),
-            Err(_) => Err(AuthDenied::new("the door has stopped")),
-        }
-    }
-
-    fn bind_peer(
-        &self,
-        call: CallId,
-        binding: ChannelBinding,
-        salt: [u8; 32],
-        proof: PeerLinkProof,
-    ) -> Result<AdmittedPeer, AuthDenied> {
-        let (reply, rx) = mpsc::channel();
-        self.submit(WsAuth::BindPeer {
-            call,
-            binding,
-            salt,
-            proof,
-            reply,
-        })
-        .map_err(|_| AuthDenied::new("the door has stopped"))?;
-        match rx.recv() {
-            Ok(Ok(admitted)) => Ok(admitted),
-            Ok(Err(refusal)) => Err(AuthDenied::with_refusal_word(refusal)),
-            Err(_) => Err(AuthDenied::new("the door has stopped")),
-        }
-    }
-
-    fn bind_machine_join(
-        &self,
-        call: CallId,
-        proof: MachineJoinProof,
-        channel_binding: Option<[u8; 32]>,
-    ) -> Result<AdmittedMachineJoin, AuthDenied> {
-        let (reply, rx) = mpsc::channel();
-        self.submit(WsAuth::BindMachineJoin {
-            call,
-            proof,
-            channel_binding,
-            reply,
-        })
-        .map_err(|_| AuthDenied::new("the door has stopped"))?;
-        match rx.recv() {
-            Ok(Ok(admitted)) => Ok(admitted),
-            Ok(Err(refusal)) => Err(AuthDenied::with_refusal_word(refusal)),
-            Err(_) => Err(AuthDenied::new("the door has stopped")),
-        }
-    }
-
-    fn drop_challenge(&self, call: CallId) {
-        let _ = self.submit(WsAuth::DropChallenge { call });
-    }
-}
-
-/// Ensures an issued challenge that never reached [`WsAuthClient::bind`] is cleaned from
-/// `host.asked`.
+/// A challenge is spent by binding it or removed when the upgrade ends early.
+/// The same door must issue the challenge, bind it and serve the admitted connection.
 struct ChallengeGuard<'a> {
-    auth: &'a WsAuthClient,
+    route: &'a ws_rpc::Route,
     call: CallId,
     armed: bool,
 }
 
 impl<'a> ChallengeGuard<'a> {
-    fn new(auth: &'a WsAuthClient, call: CallId) -> Self {
-        Self {
-            auth,
-            call,
-            armed: true,
-        }
+    fn issue(route: &'a ws_rpc::Route, call: CallId) -> io::Result<(Self, Challenge)> {
+        let (reply, rx) = mpsc::channel();
+        route.dispatch(What::WsAuth(WsAuth::Challenge { call, reply }), Reply::None)?;
+        let challenge = rx.recv().map_err(|_| ws_rpc::stopped())?;
+        Ok((
+            Self {
+                route,
+                call,
+                armed: true,
+            },
+            challenge,
+        ))
     }
 
-    fn disarm(&mut self) {
+    fn bind<T>(
+        &mut self,
+        request: impl FnOnce(CallId, mpsc::Sender<Result<T, Refusal>>) -> WsAuth,
+        denied: fn(Refusal) -> AuthDenied,
+    ) -> Result<T, AuthDenied> {
         self.armed = false;
+        let (reply, rx) = mpsc::channel();
+        let auth = request(self.call, reply);
+        self.route
+            .dispatch(What::WsAuth(auth), Reply::None)
+            .map_err(|_| AuthDenied::new("the door has stopped"))?;
+        rx.recv()
+            .map_err(|_| AuthDenied::new("the door has stopped"))?
+            .map_err(denied)
     }
 }
 
 impl Drop for ChallengeGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.auth.drop_challenge(self.call);
+            let drop = WsAuth::DropChallenge { call: self.call };
+            let _ = self.route.dispatch(What::WsAuth(drop), Reply::None);
         }
     }
 }
@@ -499,7 +403,6 @@ impl RunningAcceptor {
 pub(super) struct Manager {
     addr_file: Option<PathBuf>,
     route: ws_rpc::Route,
-    auth: WsAuthClient,
     given: Option<Given>,
     tls_config: Arc<ServerConfig>,
     door_signer: Arc<Mutex<Option<Arc<PurposeSigner>>>>,
@@ -514,15 +417,12 @@ impl Manager {
     pub(super) fn new(
         owner_door: &Path,
         route: ws_rpc::Route,
-        send: mpsc::Sender<Asked>,
-        waiting: Arc<AtomicBool>,
         given: Option<Given>,
     ) -> io::Result<Self> {
         let tls_config = build_tls_server_config()?;
         Ok(Self {
             addr_file: owner_door.parent().map(ws_door_in),
             route,
-            auth: WsAuthClient { send, waiting },
             given,
             tls_config,
             door_signer: Arc::new(Mutex::new(None)),
@@ -617,7 +517,6 @@ impl Manager {
         waker.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
-        let auth = self.auth.clone();
         let route = self.route.clone();
         let given = self.given.clone();
         let active = Arc::clone(&self.active);
@@ -629,7 +528,6 @@ impl Manager {
                 listener,
                 wake,
                 stop_thread,
-                auth,
                 route,
                 given,
                 active,
@@ -691,7 +589,6 @@ fn accept_loop(
     listener: RawListener,
     mut wake: UnixStream,
     stop: Arc<AtomicBool>,
-    auth: WsAuthClient,
     route: ws_rpc::Route,
     given: Option<Given>,
     active: Arc<ActiveConns>,
@@ -720,12 +617,8 @@ fn accept_loop(
                             if stream.set_nonblocking(false).is_err() {
                                 continue;
                             }
-                            let (auth, route, given, active) = (
-                                auth.clone(),
-                                route.clone(),
-                                given.clone(),
-                                Arc::clone(&active),
-                            );
+                            let (route, given, active) =
+                                (route.clone(), given.clone(), Arc::clone(&active));
                             let (tls_config, door_signer, plain_beyond_loopback) = (
                                 Arc::clone(&tls_config),
                                 Arc::clone(&door_signer),
@@ -739,7 +632,6 @@ fn accept_loop(
                                     tls_config,
                                     door_signer,
                                     plain_beyond_loopback,
-                                    auth,
                                     route,
                                     given,
                                     active,
@@ -759,10 +651,9 @@ fn accept_loop(
                             continue;
                         }
                         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-                        let (auth, route, active) =
-                            (auth.clone(), route.clone(), Arc::clone(&active));
+                        let (route, active) = (route.clone(), Arc::clone(&active));
                         thread::spawn(move || {
-                            handle_unix_connection(stream, peer, auth, route, active);
+                            handle_unix_connection(stream, peer, route, active);
                         });
                     }
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -900,7 +791,6 @@ fn handle_tcp_connection(
     tls_config: Arc<ServerConfig>,
     door_signer: Arc<Mutex<Option<Arc<PurposeSigner>>>>,
     plain_beyond_loopback: Arc<AtomicBool>,
-    auth: WsAuthClient,
     route: ws_rpc::Route,
     given: Option<Given>,
     active: Arc<ActiveConns>,
@@ -927,15 +817,7 @@ fn handle_tcp_connection(
             let mut first = [0u8; 1];
             match stream.peek(&mut first) {
                 Ok(1) if first[0] == TLS_RECORD_HANDSHAKE => {
-                    handle_sealed_connection(
-                        stream,
-                        peer,
-                        tls_config,
-                        door_signer,
-                        auth,
-                        route,
-                        given,
-                    );
+                    handle_sealed_connection(stream, peer, tls_config, door_signer, route, given);
                     return;
                 }
                 Ok(0) | Err(_) => return,
@@ -962,13 +844,12 @@ fn handle_tcp_connection(
         }
     }
 
-    serve_plain_challenge_and_upgrade(stream, peer, auth, route);
+    serve_plain_challenge_and_upgrade(stream, peer, route);
 }
 
 fn handle_unix_connection(
     stream: UnixStream,
     peer: SocketAddr,
-    auth: WsAuthClient,
     route: ws_rpc::Route,
     active: Arc<ActiveConns>,
 ) {
@@ -995,7 +876,7 @@ fn handle_unix_connection(
         Ok(false) => {}
     }
 
-    serve_plain_challenge_and_upgrade(stream, peer, auth, route);
+    serve_plain_challenge_and_upgrade(stream, peer, route);
 }
 
 fn write_line_plain_refused(stream: &mut TcpStream) {
@@ -1050,7 +931,6 @@ fn handle_sealed_connection(
     peer: SocketAddr,
     tls_config: Arc<ServerConfig>,
     door_signer: Arc<Mutex<Option<Arc<PurposeSigner>>>>,
-    auth: WsAuthClient,
     route: ws_rpc::Route,
     given: Option<Given>,
 ) {
@@ -1080,10 +960,9 @@ fn handle_sealed_connection(
 
     let salt = fresh_bytes();
     let call = CallId(binding.upgrade_call_id(&salt));
-    let Ok(challenge) = auth.challenge(call) else {
+    let Ok((guard, challenge)) = ChallengeGuard::issue(&route, call) else {
         return;
     };
-    let mut challenge_guard = ChallengeGuard::new(&auth, call);
     let door_key = signer.public();
     if MachineId::of_key(&door_key).0 != challenge.machine {
         write_sealed_cannot_prove(&mut tls);
@@ -1117,11 +996,8 @@ fn handle_sealed_connection(
     finish_upgrade_and_serve(
         tls,
         peer,
-        call,
         ChannelProofKind::Sealed(&binding, salt),
-        &mut challenge_guard,
-        &auth,
-        &route,
+        guard,
         given.as_ref(),
     );
 }
@@ -1129,14 +1005,12 @@ fn handle_sealed_connection(
 fn serve_plain_challenge_and_upgrade<S: WsStream>(
     mut stream: S,
     peer: SocketAddr,
-    auth: WsAuthClient,
     route: ws_rpc::Route,
 ) {
     let call = CallId::of(&[b"ws.upgrade", &fresh_bytes()]);
-    let Ok(challenge) = auth.challenge(call) else {
+    let Ok((guard, challenge)) = ChallengeGuard::issue(&route, call) else {
         return;
     };
-    let mut challenge_guard = ChallengeGuard::new(&auth, call);
     let Ok(challenge_line) = serde_json::to_string(&challenge) else {
         return;
     };
@@ -1144,16 +1018,7 @@ fn serve_plain_challenge_and_upgrade<S: WsStream>(
         return;
     }
 
-    finish_upgrade_and_serve(
-        stream,
-        peer,
-        call,
-        ChannelProofKind::Plain,
-        &mut challenge_guard,
-        &auth,
-        &route,
-        None,
-    );
+    finish_upgrade_and_serve(stream, peer, ChannelProofKind::Plain, guard, None);
 }
 
 #[derive(Clone, Copy)]
@@ -1162,47 +1027,37 @@ enum ChannelProofKind<'a> {
     Sealed(&'a ChannelBinding, [u8; 32]),
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finish_upgrade_and_serve<S: WsStream>(
     stream: S,
     peer: SocketAddr,
-    call: CallId,
     channel: ChannelProofKind<'_>,
-    challenge_guard: &mut ChallengeGuard<'_>,
-    auth: &WsAuthClient,
-    route: &ws_rpc::Route,
+    mut guard: ChallengeGuard<'_>,
     given: Option<&Given>,
 ) {
     let admitted = ws::upgrade::accept(stream, peer, Limits::default(), |req| {
-        verify_upgrade_request(req, call, channel, challenge_guard, auth)
+        verify_upgrade_request(req, channel, &mut guard)
     });
-    let Ok(admitted) = admitted else {
-        return;
-    };
+    let Ok(admitted) = admitted else { return };
     let (mut wire, actor) = admitted.into_parts();
+    if !matches!(actor, DoorActor::Peer(_))
+        && (wire.handshake_hello().is_err() || wire.stream().set_timeouts(None).is_err())
+    {
+        return;
+    }
     match actor {
-        DoorActor::Bound(bound_key) => {
-            if wire.handshake_hello().is_err() || wire.stream().set_timeouts(None).is_err() {
-                return;
-            }
-            let _ = route.serve(wire, bound_key);
+        DoorActor::Bound(key) => {
+            let _ = guard.route.serve(wire, key);
         }
-        DoorActor::Invitee(admitted_invitee) => {
-            if wire.handshake_hello().is_err() || wire.stream().set_timeouts(None).is_err() {
-                return;
-            }
-            let _ = route.serve_invitee(wire, admitted_invitee);
+        DoorActor::Invitee(invitee) => {
+            let _ = guard.route.serve_invitee(wire, invitee);
         }
-        DoorActor::Peer(admitted_peer) => {
+        DoorActor::MachineJoin(machine) => {
+            let _ = guard.route.serve_machine_join(wire, machine);
+        }
+        DoorActor::Peer(peer) => {
             if let Some(given) = given {
-                S::serve_peer_link(wire, admitted_peer.peer(), admitted_peer.key(), given);
+                S::serve_peer_link(wire, peer.peer(), peer.key(), given);
             }
-        }
-        DoorActor::MachineJoin(admitted_machine) => {
-            if wire.handshake_hello().is_err() || wire.stream().set_timeouts(None).is_err() {
-                return;
-            }
-            let _ = route.serve_machine_join(wire, admitted_machine);
         }
     }
 }
@@ -1216,26 +1071,26 @@ enum DoorActor {
 
 fn verify_upgrade_request(
     req: UpgradeRequest<'_>,
-    call: CallId,
     channel: ChannelProofKind<'_>,
-    challenge_guard: &mut ChallengeGuard<'_>,
-    auth: &WsAuthClient,
+    guard: &mut ChallengeGuard<'_>,
 ) -> Result<DoorActor, AuthDenied> {
-    let has_standing = req.request().headers().contains_key(PROOF_HEADER);
-    let has_invitee = req.request().headers().contains_key(INVITE_PROOF_HEADER);
-    let has_machine_join = req
-        .request()
-        .headers()
-        .contains_key(MACHINE_JOIN_PROOF_HEADER);
-    let has_peer = req.request().headers().contains_key(PEER_PROOF_HEADER);
-    if usize::from(has_standing)
-        + usize::from(has_invitee)
-        + usize::from(has_machine_join)
-        + usize::from(has_peer)
+    let headers = req.request().headers();
+    let has_standing = headers.contains_key(PROOF_HEADER);
+    let has_invitee = headers.contains_key(INVITE_PROOF_HEADER);
+    let has_machine_join = headers.contains_key(MACHINE_JOIN_PROOF_HEADER);
+    let has_peer = headers.contains_key(PEER_PROOF_HEADER);
+    if [has_standing, has_invitee, has_machine_join, has_peer]
+        .into_iter()
+        .filter(|p| *p)
+        .count()
         > 1
     {
         return Err(AuthDenied::new("conflicting proof headers"));
     }
+    let channel_binding = match channel {
+        ChannelProofKind::Plain => None,
+        ChannelProofKind::Sealed(binding, _) => Some(*binding.as_bytes()),
+    };
     if has_peer {
         let ChannelProofKind::Sealed(binding, salt) = channel else {
             return Err(AuthDenied::with_refusal_word(Refusal::new(
@@ -1243,116 +1098,86 @@ fn verify_upgrade_request(
                 "peer links require a sealed TLS 1.3 outside-door connection",
             )));
         };
-        let proof = decode_peer_proof_header(req)?;
-        challenge_guard.disarm();
-        auth.bind_peer(call, binding.clone(), salt, proof)
+        let proof = decode_proof(req, PEER_PROOF_HEADER, "peer link")?;
+        guard
+            .bind(
+                |call, reply| WsAuth::BindPeer {
+                    call,
+                    binding: binding.clone(),
+                    salt,
+                    proof,
+                    reply,
+                },
+                AuthDenied::with_refusal_word,
+            )
             .map(DoorActor::Peer)
     } else if has_machine_join {
-        let proof = decode_machine_join_proof_header(req)?;
-        let channel_binding = match channel {
-            ChannelProofKind::Plain => None,
-            ChannelProofKind::Sealed(binding, _) => Some(*binding.as_bytes()),
-        };
-        challenge_guard.disarm();
-        auth.bind_machine_join(call, proof, channel_binding)
+        let proof = decode_proof(req, MACHINE_JOIN_PROOF_HEADER, "machine join")?;
+        guard
+            .bind(
+                |call, reply| WsAuth::BindMachineJoin {
+                    call,
+                    proof,
+                    channel_binding,
+                    reply,
+                },
+                AuthDenied::with_refusal_word,
+            )
             .map(DoorActor::MachineJoin)
     } else if has_invitee {
-        let proof = decode_invite_proof_header(req)?;
-        let channel_binding = match channel {
-            ChannelProofKind::Plain => None,
-            ChannelProofKind::Sealed(binding, _) => Some(*binding.as_bytes()),
-        };
-        challenge_guard.disarm();
-        auth.bind_invitee(call, proof, channel_binding)
+        let proof = decode_proof(req, INVITE_PROOF_HEADER, "invitee")?;
+        guard
+            .bind(
+                |call, reply| WsAuth::BindInvitee {
+                    call,
+                    proof,
+                    channel_binding,
+                    reply,
+                },
+                AuthDenied::with_refusal_word,
+            )
             .map(DoorActor::Invitee)
     } else {
         let presented = decode_proof_header(req, channel)?;
-        challenge_guard.disarm();
-        auth.bind(call, presented).map(DoorActor::Bound)
+        guard
+            .bind(
+                |call, reply| WsAuth::Bind {
+                    call,
+                    presented,
+                    reply,
+                },
+                AuthDenied::from,
+            )
+            .map(DoorActor::Bound)
     }
 }
 
-fn decode_peer_proof_header(req: UpgradeRequest<'_>) -> Result<PeerLinkProof, AuthDenied> {
-    let mut headers = req.request().headers().get_all(PEER_PROOF_HEADER).iter();
-    let Some(first) = headers.next() else {
-        return Err(AuthDenied::new("missing X-Oneiron-Peer-Proof header"));
-    };
-    if headers.next().is_some() {
-        return Err(AuthDenied::new("duplicate X-Oneiron-Peer-Proof header"));
-    }
-    let raw = first
-        .to_str()
-        .map_err(|_| AuthDenied::new("non-ascii X-Oneiron-Peer-Proof header"))?;
-    let bytes = core_base::hex::decode_vec(raw)
-        .ok_or_else(|| AuthDenied::new("invalid hex in X-Oneiron-Peer-Proof"))?;
-    serde_json::from_slice::<PeerLinkProof>(&bytes)
-        .map_err(|_| AuthDenied::new("malformed peer link proof"))
-}
-
-fn decode_machine_join_proof_header(
+fn decode_proof<T: serde::de::DeserializeOwned>(
     req: UpgradeRequest<'_>,
-) -> Result<MachineJoinProof, AuthDenied> {
-    let mut headers = req
-        .request()
-        .headers()
-        .get_all(MACHINE_JOIN_PROOF_HEADER)
-        .iter();
-    let Some(first) = headers.next() else {
-        return Err(AuthDenied::new(
-            "missing X-Oneiron-Machine-Join-Proof header",
-        ));
-    };
+    name: &'static str,
+    kind: &str,
+) -> Result<T, AuthDenied> {
+    let mut headers = req.request().headers().get_all(name).iter();
+    let first = headers
+        .next()
+        .ok_or_else(|| AuthDenied::new(format!("missing {name} header")))?;
     if headers.next().is_some() {
-        return Err(AuthDenied::new(
-            "duplicate X-Oneiron-Machine-Join-Proof header",
-        ));
+        return Err(AuthDenied::new(format!("duplicate {name} header")));
     }
     let raw = first
         .to_str()
-        .map_err(|_| AuthDenied::new("non-ascii X-Oneiron-Machine-Join-Proof header"))?;
+        .map_err(|_| AuthDenied::new(format!("non-ascii {name} header")))?;
     let bytes = core_base::hex::decode_vec(raw)
-        .ok_or_else(|| AuthDenied::new("invalid hex in X-Oneiron-Machine-Join-Proof"))?;
-    serde_json::from_slice::<MachineJoinProof>(&bytes)
-        .map_err(|_| AuthDenied::new("malformed machine join proof"))
-}
-
-fn decode_invite_proof_header(req: UpgradeRequest<'_>) -> Result<InviteeProof, AuthDenied> {
-    let mut headers = req.request().headers().get_all(INVITE_PROOF_HEADER).iter();
-    let Some(first) = headers.next() else {
-        return Err(AuthDenied::new("missing X-Oneiron-Invite-Proof header"));
-    };
-    if headers.next().is_some() {
-        return Err(AuthDenied::new("duplicate X-Oneiron-Invite-Proof header"));
-    }
-    let raw = first
-        .to_str()
-        .map_err(|_| AuthDenied::new("non-ascii X-Oneiron-Invite-Proof header"))?;
-    let bytes = zeroize::Zeroizing::new(
-        core_base::hex::decode_vec(raw)
-            .ok_or_else(|| AuthDenied::new("invalid hex in X-Oneiron-Invite-Proof"))?,
-    );
-    serde_json::from_slice::<InviteeProof>(&bytes)
-        .map_err(|_| AuthDenied::new("malformed invitee proof"))
+        .ok_or_else(|| AuthDenied::new(format!("invalid hex in {name}")))?;
+    let bytes = zeroize::Zeroizing::new(bytes);
+    serde_json::from_slice(&bytes).map_err(|_| AuthDenied::new(format!("malformed {kind} proof")))
 }
 
 fn decode_proof_header(
     req: UpgradeRequest<'_>,
     channel: ChannelProofKind<'_>,
 ) -> Result<Presented, AuthDenied> {
-    let mut headers = req.request().headers().get_all(PROOF_HEADER).iter();
-    let Some(first) = headers.next() else {
-        return Err(AuthDenied::new("missing X-Oneiron-Proof header"));
-    };
-    if headers.next().is_some() {
-        return Err(AuthDenied::new("duplicate X-Oneiron-Proof header"));
-    }
-    let raw = first
-        .to_str()
-        .map_err(|_| AuthDenied::new("non-ascii X-Oneiron-Proof header"))?;
-    let bytes = core_base::hex::decode_vec(raw)
-        .ok_or_else(|| AuthDenied::new("invalid hex in X-Oneiron-Proof"))?;
-    let caller: Caller =
-        serde_json::from_slice(&bytes).map_err(|_| AuthDenied::new("malformed caller proof"))?;
+    let caller: Caller = decode_proof(req, PROOF_HEADER, "caller")?;
     if caller.second.is_some() {
         return Err(AuthDenied::new(
             "kit proof is not accepted for WebSocket key binding",

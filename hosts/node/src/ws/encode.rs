@@ -7,25 +7,12 @@ use std::io;
 /// The codec this end writes, by the name a peer's hello gives its decoder.
 const CODEC: &str = "zstd";
 
-/// zstd's level.
 const LEVEL: i32 = 3;
 
-/// One envelope ready to be written, made by `prepare`.
-pub(super) struct Prepared {
-    /// The envelope's `type`, which a wrapper hides. Read by the tests alone so far.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) kind: String,
-    /// The size of the whole plain envelope, wrapped or not. Read by the tests alone so far.
-    #[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct Prepared<'a> {
+    pub(super) kind: &'a str,
     pub(super) raw: usize,
-    /// The body of the WebSocket message: the plain envelope, or the wrapper around it.
     pub(super) bytes: Vec<u8>,
-}
-
-impl Prepared {
-    pub(super) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
 }
 
 impl<S> Wire<S> {
@@ -33,20 +20,20 @@ impl<S> Wire<S> {
     /// goes inside the codec's wrapper only when this connection's own peer advertised the decoder,
     /// the whole map takes at least the connection's threshold and the whole wrapper takes less.
     /// A codec that fails shrinks nothing: the map goes plain.
-    pub(super) fn prepare(&self, frame: &Frame) -> io::Result<Prepared> {
+    pub(super) fn prepare<'a>(&self, frame: &'a Frame) -> io::Result<Prepared<'a>> {
         self.prepare_parts(&frame.kind, frame.id, frame.seq, frame.last, &frame.payload)
     }
 
     /// Borrowing variant of [`Self::prepare`], avoiding an intermediate `Frame` copy of `kind`
     /// and `payload` for every chunk of a reply or subscription push.
-    pub(super) fn prepare_parts(
+    pub(super) fn prepare_parts<'a>(
         &self,
-        kind: &str,
+        kind: &'a str,
         id: u64,
         seq: u64,
         last: Option<bool>,
         payload: &[u8],
-    ) -> io::Result<Prepared> {
+    ) -> io::Result<Prepared<'a>> {
         let mut fields = Vec::with_capacity(if last.is_some() { 5 } else { 4 });
         fields.push(("type".into(), kind.into()));
         fields.push(("id".into(), id.into()));
@@ -61,7 +48,7 @@ impl<S> Wire<S> {
         let wrapped = eligible.then(|| wrap(&plain).ok()).flatten();
         let smaller = wrapped.filter(|wrapped| wrapped.len() < plain.len());
         Ok(Prepared {
-            kind: kind.to_owned(),
+            kind,
             raw: plain.len(),
             bytes: smaller.unwrap_or(plain),
         })
@@ -177,8 +164,12 @@ mod tests {
         let timeout = Some(Duration::from_secs(10));
         client.set_read_timeout(timeout).unwrap();
         server.set_write_timeout(timeout).unwrap();
-        wire(server, threshold, peer).send(frame).unwrap();
-        let message = WebSocket::from_raw_socket(client, Role::Client, None).read();
+        let message = std::thread::scope(|scope| {
+            let read =
+                scope.spawn(|| WebSocket::from_raw_socket(client, Role::Client, None).read());
+            wire(server, threshold, peer).send(frame).unwrap();
+            read.join().unwrap()
+        });
         let Ok(Message::Binary(bytes)) = message else {
             panic!("expected a binary WebSocket message, got {message:?}");
         };

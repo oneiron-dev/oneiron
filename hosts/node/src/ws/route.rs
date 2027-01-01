@@ -183,6 +183,7 @@ impl Answer {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn into_parts(self) -> (Vec<u8>, bool) {
         (self.bytes, self.last)
     }

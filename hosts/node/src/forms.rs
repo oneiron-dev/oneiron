@@ -474,10 +474,10 @@ impl Forms {
         let Some(fields) = self.type_schema(form) else {
             return self.declared.read().unwrap().schema(form);
         };
-        let fields = fields.clone();
-        let fields = setting_help::annotated(form, fields);
-        let fields = unit_help::annotated(form, fields);
-        let fields = field_help::annotated(form, fields);
+        let mut fields = setting_help::annotated(form, fields.clone());
+        // Field notes append to an existing description, including a numeric unit.
+        unit_help::HELP.annotate(form, &mut fields);
+        field_help::HELP.annotate(form, &mut fields);
         Some(view_sources::annotated(form, fields))
     }
 

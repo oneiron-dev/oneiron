@@ -1,66 +1,30 @@
-//! What the served schemas of the forms say beside their numbers (row
-//! every-unit-bearing-number-says-its-unit-in-its-form): the unit of each that has one and, where `1` is easily taken
-//! for one whole, the number that is. The type alone does not say it: agents wrote 2 for a weight of 2.0.
-//!
-//! The units stand in one [`table`], in words for whoever makes or reads a call; no comment of the code goes into a
-//! form. All of it is annotation (`description`), so it turns no number away: a small one is taken as before.
-//!
-//! A note whose field was renamed or is gone would be said of nothing, and nobody would see it. [`Forms::dead_units`]
-//! finds it, and the home host's test `form_unit_notes`, which walks every linked pack's forms, holds that there is
-//! none.
-
-use super::{Forms, form_name};
+//! Units annotate the schema without restricting submitted numbers. The home host
+//! checks [`Forms::dead_units`] against the full set of linked packs.
+use super::{
+    Forms,
+    field_help::{Notes, visit},
+};
+#[cfg(test)]
 use core_base::register::Name;
 use serde_json::{Value, json};
 
 mod table;
 pub use table::UNITS;
 
-/// The numbers of one form that have a unit: the form's name, then the field of each with the words that say its unit.
-/// A field is the names on the way to the number with dots between them: of fields, of variants, and of a tuple's
-/// places, from `0`. An option, a choice, a list and the values of a map have no name, and what they hold comes next.
-pub type FormUnits = (&'static str, &'static [(&'static str, &'static str)]);
+/// Form name and numeric field descriptions. Dotted paths name fields, variants
+/// and zero-based tuple positions, skipping options, choices, lists and maps.
+pub type FormUnits = super::FormFieldDocs;
 
-/// `schema`, the fields of the form `form`, with what is said of it here; any other form's as it came.
-pub(super) fn annotated(form: &Name, mut schema: Value) -> Value {
-    if let Ok(row) = UNITS.binary_search_by_key(&form.as_str(), |(form, _)| *form) {
-        for (field, unit) in UNITS[row].1 {
-            say(&mut schema, field, unit);
-        }
-    }
-    schema
-}
+pub(super) const HELP: Notes<'static> = Notes { table: UNITS, say };
 
-/// Says `unit` beside each number that stands at `field` under `schema`, and tells beside how many that was.
 fn say(schema: &mut Value, field: &str, unit: &str) -> usize {
-    let Value::Object(words) = schema else {
-        return 0;
-    };
-    let (name, rest) = field.split_once('.').unwrap_or((field, ""));
-    let named = |found: Option<&mut Value>| match found {
-        Some(within) if !rest.is_empty() => say(within, rest, unit),
-        Some(number) if holds_numbers(number) => {
-            number["description"] = json!(unit);
-            1
+    visit(schema, field, &|node| {
+        if !holds_numbers(node) {
+            return 0;
         }
-        _ => 0,
-    };
-    words
-        .iter_mut()
-        .map(|(word, within)| match (word.as_str(), within) {
-            ("properties", Value::Object(fields)) => named(fields.get_mut(name)),
-            ("prefixItems", Value::Array(places)) => {
-                let at = name.parse::<usize>().ok();
-                named(at.and_then(|at| places.get_mut(at)))
-            }
-            ("anyOf" | "oneOf", Value::Array(kinds)) => {
-                let said = kinds.iter_mut().map(|kind| say(kind, field, unit));
-                said.sum::<usize>()
-            }
-            ("items" | "additionalProperties", within) => say(within, field, unit),
-            _ => 0,
-        })
-        .sum()
+        node["description"] = json!(unit);
+        1
+    })
 }
 
 /// Whether `node` is a number, or an option, a list or a map of numbers. One with no word at all may be: it is all that
@@ -79,20 +43,9 @@ fn holds_numbers(node: &Value) -> bool {
 }
 
 impl Forms {
-    /// The notes of `units` that are said of nothing here, each as its form and its field: this host walked no such
-    /// form, or the form has no number there. Of [`UNITS`], a host that walks every pack's forms has none.
+    /// Form and field of each note without a numeric target, in declaration order.
     pub fn dead_units(&self, units: &[FormUnits]) -> Vec<String> {
-        let mut dead = Vec::new();
-        for (form, notes) in units {
-            let own = form_name(form).and_then(|form| self.type_schema(&form).cloned());
-            let mut schema = own.unwrap_or_default();
-            for (field, unit) in *notes {
-                if say(&mut schema, field, unit) == 0 {
-                    dead.push(format!("{form} {field}"));
-                }
-            }
-        }
-        dead
+        Notes { table: units, say }.unmatched(self)
     }
 }
 

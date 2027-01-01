@@ -8,12 +8,12 @@
 //! `Gate::call_bound`, `SubOpen`, or any verb or read other than `machine.redeem` for its own
 //! link.
 
-use super::ws_rpc::{Route, bad_request, line, parse_rpc_object, stopped};
+use super::ws_rpc::{Route, bad_request, line, unbound_request};
 use super::ws_sub::sub_line;
-use super::{Asked, Ends, Reply, What, refused};
+use super::{Ends, Reply, What, refused};
 use crate::Host;
 use crate::ws::{Answer, Complete, DoorHandler, Sink, Socket, Wire};
-use core_base::register::{Name, Refusal};
+use core_base::register::Refusal;
 use core_gate::core_body::part_b::machine::REDEEM;
 use core_gate::types::{CallAnswer, CallId};
 use core_machine::acts::{KIND_PAIRED, Paired};
@@ -39,7 +39,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 /// What the loop's trace calls the joining-machine redeem step on the outside door.
 pub(super) const METHOD_REDEEM: &str = "ws.machine.redeem";
@@ -436,23 +435,6 @@ impl Route {
         };
         wire.pump_door(&mut handler)
     }
-
-    fn submit_machine_redeem(
-        &self,
-        redeem: MachineJoinRedeem,
-        complete: Complete<Answer>,
-    ) -> io::Result<()> {
-        let asked = Asked {
-            what: What::MachineJoinRedeem(Box::new(redeem)),
-            reply: Reply::Rpc(complete),
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
 }
 
 struct MachineJoinConnHandler<'a> {
@@ -539,31 +521,10 @@ fn parse_machine_redeem(
 
 impl DoorHandler for MachineJoinConnHandler<'_> {
     fn on_rpc(&mut self, request: Vec<u8>, complete: Complete<Answer>) -> io::Result<()> {
-        let map = match parse_rpc_object(&request) {
+        let map = match unbound_request(&request, REDEEM, unbound_refusal) {
             Ok(map) => map,
             Err(err) => return complete(line(Err(err)).into_bytes().into()),
         };
-        if map.contains_key("method") {
-            return complete(line(Err(unbound_refusal())).into_bytes().into());
-        }
-        let Some(verb_str) = map.get("verb").and_then(Value::as_str) else {
-            return complete(
-                line(Err(bad_request("the call names no verb")))
-                    .into_bytes()
-                    .into(),
-            );
-        };
-        let Ok(verb) = Name::parse(verb_str) else {
-            return complete(
-                line(Err(bad_request("the call's verb is no name")))
-                    .into_bytes()
-                    .into(),
-            );
-        };
-        // Every verb and read other than `machine.redeem` is refused as an unbound key.
-        if verb != REDEEM {
-            return complete(line(Err(unbound_refusal())).into_bytes().into());
-        }
         let Some(admitted) = &self.admitted else {
             let used = refused(Refusal::new(
                 core_machine::words::LINK_USED,
@@ -575,13 +536,14 @@ impl DoorHandler for MachineJoinConnHandler<'_> {
             Ok((answer, peer_door)) => {
                 // Take `self.admitted` so at most one redeem RPC is ever dispatched on this wire.
                 let admitted = self.admitted.take().expect("admitted checked above");
-                self.route.submit_machine_redeem(
-                    MachineJoinRedeem {
-                        admitted,
-                        answer,
-                        peer_door,
-                    },
-                    complete,
+                let redeem = MachineJoinRedeem {
+                    admitted,
+                    answer,
+                    peer_door,
+                };
+                self.route.dispatch(
+                    What::MachineJoinRedeem(Box::new(redeem)),
+                    Reply::Rpc(complete),
                 )
             }
             Err(err) => complete(line(Err(err)).into_bytes().into()),

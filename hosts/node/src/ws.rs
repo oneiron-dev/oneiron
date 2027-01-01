@@ -314,7 +314,7 @@ mod tests {
                 last: frame.last,
                 payload: frame.payload.clone(),
             };
-            let ours = wire.prepare(&frame).unwrap().into_bytes();
+            let ours = wire.prepare(&frame).unwrap().bytes;
             assert_eq!(ClientFrame::decode(&ours).unwrap(), theirs);
             assert_eq!(wire.decode(&theirs.encode().unwrap()).unwrap(), frame);
         }

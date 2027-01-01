@@ -2089,16 +2089,41 @@ pub(super) mod tests {
         assert_ne!(after[5], before[5]);
     }
 
+    // bubblewrap needs Linux namespaces. Exercise the same process result on
+    // other hosts through the owner's shell, never by retrying a refused seat.
+    fn command_request(mut payload: Value) -> Value {
+        if !cfg!(target_os = "linux") {
+            payload["owners"] = json!(true);
+        }
+        payload
+    }
+
+    #[test]
+    fn a_seat_with_no_bwrap_cannot_run_the_available_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        std::os::unix::fs::symlink("/bin/sh", tree.join("sh")).unwrap();
+        let request = wire(json!({
+            "worktree": tree, "command": "echo ran > out",
+            "env": [["PATH", tree]], "keep": 20,
+        }));
+        let SendOutcome::Failed { why } = ProcessPort::default().send(act(), &request) else {
+            panic!("seat command accepted without bwrap")
+        };
+        assert!(why.contains("not started") && why.contains("bwrap"), "{why}");
+        assert!(!tree.join("out").exists());
+    }
+
     #[test]
     fn a_run_answers_with_its_exit_and_its_last_lines_and_a_missing_worktree_fails() {
         let dir = tempfile::tempdir().expect("a folder for the run");
         let worktree = dir.path().to_string_lossy().into_owned();
-        let request = wire(json!({
+        let request = wire(command_request(json!({
             "worktree": worktree,
             "command": r#"printf 'a\nb\n'; echo "$M2_RUN_WORD" 1>&2; exit 3"#,
             "env": [["M2_RUN_WORD", "walnut"]],
             "keep": 20,
-        }));
+        })));
         let SendOutcome::Sent { answer } = ProcessPort::default().send(act(), &request) else { panic!("the run is sent") };
         let answer = FarAnswer::read(&answer).expect("the answer reads");
         assert_eq!(answer.status, 200);
@@ -2178,7 +2203,10 @@ pub(super) mod tests {
         let head = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(dir.path()).output().expect("git runs").stdout).expect("text");
         let worktree = dir.path().to_string_lossy().into_owned();
         let body = |command: &str| {
-            let request = wire(json!({ "worktree": worktree, "command": command, "env": [], "keep": 20, "tree": true }));
+            let request = wire(command_request(json!({
+                "worktree": worktree, "command": command,
+                "env": [], "keep": 20, "tree": true,
+            })));
             let SendOutcome::Sent { answer } = ProcessPort::default().send(act(), &request) else { panic!("the run is sent") };
             serde_json::from_slice::<Value>(&FarAnswer::read(&answer).expect("the answer reads").body).expect("JSON")
         };

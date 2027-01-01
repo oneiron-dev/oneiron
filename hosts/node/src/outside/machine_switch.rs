@@ -85,36 +85,33 @@ pub(crate) fn verified_request_with(
     ))
 }
 
-/// Verifies that `machine` has a standing `gpu.machine_switch` request backed by an applied,
-/// direct person receipt from an Owner or holder of a vault-level Owner Grant naming
-/// `setting.key.gpu.machine.execution`.
-pub(crate) fn verified_request(
+pub(super) fn may_request(
     read: &ReadState,
     owners: &[PersonId],
-    machine: Id,
-) -> Option<(Row, SwitchRequestRow, Receipt)> {
-    verified_request_with(&read.snapshot, machine, |person_id, place, at| {
-        let person = PersonId(person_id);
-        if owners.contains(&person) {
-            return true;
-        }
-        if !read.folded.people.is_in(&person) {
-            return false;
-        }
-        let Ok(chain) = judge::parent_chain_of(read, &place) else {
-            return false;
-        };
-        !core_grant::judge::owner_grants_naming(
-            &Holder::person(person),
-            &keys::MACHINE_EXECUTION,
-            &core_grant::Reach::Vault,
-            &read.folded.grant,
-            &read.folded.people,
-            &chain,
-            at,
-        )
-        .is_empty()
-    })
+    person_id: Id,
+    place: Place,
+    at: Moment,
+) -> bool {
+    let person = PersonId(person_id);
+    if owners.contains(&person) {
+        return true;
+    }
+    if !read.folded.people.is_in(&person) {
+        return false;
+    }
+    let Ok(chain) = judge::parent_chain_of(read, &place) else {
+        return false;
+    };
+    !core_grant::judge::owner_grants_naming(
+        &Holder::person(person),
+        &keys::MACHINE_EXECUTION,
+        &core_grant::Reach::Vault,
+        &read.folded.grant,
+        &read.folded.people,
+        &chain,
+        at,
+    )
+    .is_empty()
 }
 
 /// Verifies that `machine` has a standing `gpu.machine_switch` ack row matching `req`,
@@ -212,28 +209,6 @@ pub(crate) fn pending_switch_fences_with(
         return false;
     }
     if let Some(person_act) = live_person_act()
-        && Some(person_act) != req.base_setting_act
-    {
-        return false;
-    }
-    true
-}
-
-/// Returns `true` when an unacknowledged, authorized person-signed `gpu.machine.switch`
-/// request stands for `machine` and has not been superseded by a newer direct person Setting write.
-pub(crate) fn pending_switch_fences(read: &ReadState, owners: &[PersonId], machine: Id) -> bool {
-    let view: &dyn View = &read.snapshot;
-    let req_key = switch::request_key(machine);
-    if view.get(&req_key).is_none() {
-        return false;
-    }
-    let Some((_, req, _)) = verified_request(read, owners, machine) else {
-        return false;
-    };
-    if verified_ack(view, machine, &req).is_some() {
-        return false;
-    }
-    if let Some(person_act) = live_person_setting_act(read, machine)
         && Some(person_act) != req.base_setting_act
     {
         return false;

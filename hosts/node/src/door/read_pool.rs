@@ -1,27 +1,12 @@
-//! Bounded multi-threaded read-worker pool and lock-free epoch snapshot dispatch for the door.
-//!
-//! Architecture:
-//! - The single-writer door loop ([`Host::serve_on`]) remains the SOLE owner of `&mut Gate` and
-//!   serializes all state-mutating calls, ticks, subscriptions, and group commits.
-//! - After every turn or committing call, the door loop publishes an updated immutable
-//!   `Arc<ReadPoolSnapshot>` into a double-buffered, cache-line-padded [`SnapshotSlot`] when
-//!   `gate.store_snapshot_epoch()` advances. Publishing is O(1) and never blocks active readers.
-//! - Pure-read calls (`GateReadView::is_offloadable_read`) are dispatched into a bounded FIFO
-//!   queue served by a fixed pool of OS worker threads (`hosts/node` owns all thread spawning;
-//!   `core/` spawns zero threads).
-//! - Under mass agent-swarm spikes, when the bounded queue reaches capacity, the pool applies
-//!   explicit backpressure by falling back gracefully to inline execution on the main loop
-//!   (incrementing `inline_fallback` — never allocating unbounded queues or dropping requests).
-//! - If a worker encounters any post-proof refusal (requiring a GA-1 refusal receipt), repeat
-//!   call, daily Grant `last_use` update, pack `CoreCalls` escape, or snapshot fault, it routes
-//!   the untouched request back to the main loop via the fallback channel (restoring any consumed
-//!   challenge timestamp) and wakes the loop via `What::PeerWake`.
+//! The door loop is the sole writer. Read workers see immutable snapshots published at
+//! commit boundaries. A full queue leaves the call on the writer. A worker that discovers
+//! a need for a receipt, a Grant update or another mutation returns the untouched request
+//! and restores any consumed challenge timestamp before waking the writer.
 
 use super::ws_rpc::{self, Call, ParsedBatchCall, RpcBatch};
 use super::{
-    Answer, AnswerMeta, Asked, DOOR_ROWS_READ, Ends, LogReceipt, Params, Reply, Request, Side,
-    What, call_parts_with, error, log_name, needs_report_reconcile, refused_call_for_declared,
-    result, unix_ms,
+    Answer, AnswerMeta, Answers, Asked, DOOR_ROWS_READ, Ends, LogReceipt, Params, Reply, Request,
+    Side, What, call_parts_with, error, log_name, needs_report_reconcile, result, unix_ms,
 };
 use crate::challenges::Challenges;
 use crate::forms::Forms;
@@ -29,12 +14,12 @@ use crate::{Host, ws};
 use core_base::register::Name;
 use core_gate::call::BoundKey;
 use core_gate::call::read_view::PureReadOutcome;
-use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Times};
+use core_gate::types::{CallId, CallReq, Clock, Times};
 use core_gate::{Gate, GateReadView};
 use core_pack_api::Declaration;
 use core_people::Presented;
 use core_secret::Signature;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::os::unix::net::UnixStream;
@@ -383,46 +368,13 @@ struct QueueState {
     closed: bool,
 }
 
-/// The host's clock and framing rules stay the same across snapshot publications.
-pub(super) struct ReadContext<'a> {
-    // Borrowed only during pool startup, never shared with a connection or worker.
-    host: Option<&'a Host>,
-    forms: Arc<Forms>,
-    clock: Arc<dyn Clock + Send + Sync>,
-    place_from_input: BTreeSet<Name>,
-}
-
-impl<'a> From<&'a Host> for ReadContext<'a> {
-    fn from(host: &'a Host) -> Self {
-        Self {
-            host: Some(host),
-            forms: host.forms.clone(),
-            clock: host.clock.clone(),
-            place_from_input: host.place_from_input.clone(),
-        }
-    }
-}
-
-// The bound-request test supplies already-framed requests and its own clock per dispatch.
-#[cfg(test)]
-impl From<Arc<Forms>> for ReadContext<'_> {
-    fn from(forms: Arc<Forms>) -> Self {
-        Self {
-            host: None,
-            forms,
-            clock: Arc::new(crate::outside::SystemClock),
-            place_from_input: BTreeSet::new(),
-        }
-    }
-}
-
 struct PoolShared {
     config: ReadPoolConfig,
     queue: Mutex<QueueState>,
     available: Condvar,
     slot: SnapshotSlot,
     receiving: AtomicBool,
-    asked: Option<Arc<Mutex<Challenges>>>,
+    asked: Arc<Mutex<Challenges>>,
     stopping: Arc<AtomicBool>,
     forms: Arc<Forms>,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -466,11 +418,7 @@ impl PoolShared {
         })
         .ok()?;
         {
-            let mut asked = self
-                .asked
-                .as_ref()?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
             if self.stopping.load(Ordering::Acquire) {
                 return None;
             }
@@ -491,10 +439,7 @@ impl PoolShared {
         times: Times,
         pending: Option<&mpsc::Sender<()>>,
     ) -> Result<(), Asked> {
-        let Some(shared) = &self.asked else {
-            return Err(line.one);
-        };
-        let mut waiting = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         let call = line.req.call;
         if self.stopping.load(Ordering::Acquire) {
             return Err(line.one);
@@ -700,17 +645,6 @@ impl ReadPoolHandle {
         Ok(answer)
     }
 
-    #[cfg(test)]
-    fn try_offload_owner_line(
-        &self,
-        line: String,
-        side: Side,
-        stream: &Arc<UnixStream>,
-        came: Instant,
-    ) -> Result<mpsc::Receiver<Answer>, String> {
-        self.try_offload_direct_line(line, side, stream, came)
-    }
-
     #[allow(clippy::result_large_err)]
     pub(super) fn try_offload_rpc(
         &self,
@@ -806,13 +740,9 @@ pub struct ReadPool {
 }
 
 impl ReadPool {
-    /// Starts the bounded read-worker pool with `config` and initial committed `view`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn start<'a>(
+    pub(super) fn start(
         config: ReadPoolConfig,
-        view: GateReadView,
-        context: impl Into<ReadContext<'a>>,
-        linked: Vec<Declaration>,
+        host: &Host,
         wake_tx: mpsc::Sender<Asked>,
         waiting: Arc<AtomicBool>,
         peer_wake_pending: Arc<AtomicBool>,
@@ -820,19 +750,16 @@ impl ReadPool {
     ) -> Self {
         let config = ReadPoolConfig::bounded(config.workers, config.queue_capacity);
         let (fallback_tx, fallback_rx) = mpsc::channel();
-        let ReadContext {
-            host,
-            forms,
-            clock,
-            place_from_input,
-        } = context.into();
+        let view = host.gate.read_view();
         let owner = OwnerBinding {
             retry_after: AtomicU64::new(u64::MAX),
             nonce: Cell::new(0),
         };
-        let owner_bound = host
-            .filter(|_| config.is_enabled())
-            .and_then(|host| owner.bind_owner_key(&host.gate, clock.now(), 1));
+        let owner_bound = if config.is_enabled() {
+            owner.bind_owner_key(&host.gate, host.clock.now(), 1)
+        } else {
+            None
+        };
         let shared = Arc::new(PoolShared {
             config,
             queue: Mutex::new(QueueState {
@@ -842,14 +769,12 @@ impl ReadPool {
             available: Condvar::new(),
             slot: SnapshotSlot::new_with_owner(view, owner_bound),
             receiving: AtomicBool::new(false),
-            asked: host.map(|host| Arc::clone(&host.asked.shared)),
-            stopping: host
-                .map(|host| Arc::clone(&host.stopping))
-                .unwrap_or_default(),
-            forms,
-            clock,
-            place_from_input,
-            linked: Arc::new(linked),
+            asked: host.asked.shared.clone(),
+            stopping: host.stopping.clone(),
+            forms: host.forms.clone(),
+            clock: host.clock.clone(),
+            place_from_input: host.place_from_input.clone(),
+            linked: Arc::new(host.linked.clone()),
             metrics: MetricCounters::default(),
             pending_fallbacks: AtomicU64::new(0),
             fallback_tx,
@@ -1166,9 +1091,7 @@ impl ReadPool {
         Ok(reply_rx)
     }
 
-    /// Cleanly closes the queue to new submissions, drains every queued and in-flight worker job
-    /// to completion, joins all worker threads, and hands any resulting fallbacks to `on_fallback`.
-    pub(super) fn shutdown_draining(&mut self, mut on_fallback: impl FnMut(FallbackWork)) {
+    fn join_workers(&mut self) {
         {
             let mut queue = self
                 .shared
@@ -1181,6 +1104,11 @@ impl ReadPool {
         for handle in self.threads.drain(..) {
             let _ = handle.join();
         }
+    }
+
+    /// Workers can still return calls to the writer until the last thread has joined.
+    pub(super) fn shutdown_draining(&mut self, mut on_fallback: impl FnMut(FallbackWork)) {
+        self.join_workers();
         while let Some(fallback) = self.try_recv_fallback() {
             on_fallback(fallback);
         }
@@ -1191,18 +1119,7 @@ impl ReadPool {
 impl Drop for ReadPool {
     fn drop(&mut self) {
         if !self.threads.is_empty() {
-            {
-                let mut queue = self
-                    .shared
-                    .queue
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                queue.closed = true;
-                self.shared.available.notify_all();
-            }
-            for handle in self.threads.drain(..) {
-                let _ = handle.join();
-            }
+            self.join_workers();
         }
     }
 }
@@ -1292,15 +1209,8 @@ fn run_line_read(
         }
     };
 
-    let formatted = format_call_answer(
-        &shared.forms,
-        &shared.linked,
-        called.clone(),
-        answer,
-        job.model,
-        job.omit_raw,
-        Forms::output,
-    );
+    let formatted =
+        Answers::Read(&shared.forms, &shared.linked).line(&called, answer, job.model, job.omit_raw);
 
     if let What::Line { ref mut meta, .. } = job.one.what {
         *meta = AnswerMeta {
@@ -1357,15 +1267,8 @@ fn eval_rpc(
         PureReadOutcome::Refused { answer, disconnect } => (answer, disconnect),
         PureReadOutcome::Fallback => return None,
     };
-    let value = format_call_answer(
-        &shared.forms,
-        &shared.linked,
-        call.verb().clone(),
-        answer,
-        false,
-        call.omit_raw,
-        Forms::rpc_result_value,
-    );
+    let value =
+        Answers::Read(&shared.forms, &shared.linked).rpc(call.verb(), answer, call.omit_raw);
     Some((value, disconnect))
 }
 
@@ -1455,73 +1358,6 @@ fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob) {
     });
 }
 
-fn format_call_answer(
-    forms: &Forms,
-    linked: &[Declaration],
-    called: Name,
-    answer: CallAnswer,
-    model: bool,
-    omit_raw: bool,
-    output_of: fn(&Forms, &Name, &[u8]) -> Option<Value>,
-) -> Result<Value, (i64, String, Option<Value>)> {
-    let projected = match &answer {
-        CallAnswer::Done { output, .. } if model => forms.typed_model_output(&called, output),
-        _ => None,
-    };
-    let mut result = match answer {
-        CallAnswer::Done { output, receipt } => {
-            let partial = receipt.partial;
-            let mut map = serde_json::Map::new();
-            map.insert("answer".into(), "done".into());
-            map.insert(
-                "output".into(),
-                output_of(forms, &called, &output).unwrap_or(Value::Null),
-            );
-            if !omit_raw {
-                map.insert("output_raw".into(), core_base::hex::encode(&output).into());
-            }
-            if partial {
-                map.insert("partial".into(), Value::Bool(true));
-            }
-            map.insert(
-                "receipt".into(),
-                serde_json::to_value(receipt).unwrap_or(Value::Null),
-            );
-            Ok(Value::Object(map))
-        }
-        CallAnswer::Held { held, receipt } => Ok(json!({
-            "answer": "held",
-            "held": serde_json::to_value(held).unwrap_or(Value::Null),
-            "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
-        })),
-        CallAnswer::Refused { refusal, receipt } => Err(refused_call_for_declared(
-            &called,
-            refusal,
-            receipt,
-            |key| key_admitted_by_known_decl(linked, &called, key),
-        )),
-    }?;
-    if let Some(value) = projected {
-        result["model_output"] = value;
-    }
-    Ok(result)
-}
-
-fn key_admitted_by_known_decl(linked: &[Declaration], called: &Name, key: &Name) -> bool {
-    if let Some(decl) = linked
-        .iter()
-        .find(|d| d.verbs.iter().any(|v| v.name == *called))
-    {
-        return decl.keys.iter().any(|k| k.name == *key);
-    }
-    if let Ok(core) = core_gate::tables::core_decl()
-        && core.verbs.iter().any(|v| v.name == *called)
-    {
-        return core.keys.iter().any(|k| k.name == *key);
-    }
-    true
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -1530,6 +1366,7 @@ pub(super) mod tests {
         KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND, SeenRow,
     };
     use core_gate::core_body::part_b::vault as vault_verbs;
+    use core_gate::types::CallAnswer;
     use core_pack_api::ActInput;
     use core_people::Presented;
     use core_rows::scope::Moment;
@@ -1538,6 +1375,7 @@ pub(super) mod tests {
     use core_secret::Signature;
     use proofs_host::Machine;
     use proofs_host::program::wait_for;
+    use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
     use std::path::Path;
@@ -1577,9 +1415,7 @@ pub(super) mod tests {
         let waiting = Arc::default();
         let pool = ReadPool::start(
             ReadPoolConfig::bounded(2, capacity),
-            host.gate.read_view(),
             host,
-            host.linked.clone(),
             send.clone(),
             Arc::clone(&waiting),
             Arc::default(),
@@ -1942,7 +1778,7 @@ pub(super) mod tests {
         let stream = Arc::new(wire);
         let handle = pool.handle();
         let submit =
-            |line| handle.try_offload_owner_line(line, Side::Owners, &stream, Instant::now());
+            |line| handle.try_offload_direct_line(line, Side::Owners, &stream, Instant::now());
         let line = call_line(records("during receive"));
         let written = pool.publish_receive(&mut host, |host| {
             assert_eq!(submit(line.clone()).unwrap_err(), line);
@@ -2253,9 +2089,7 @@ pub(super) mod tests {
         let (wake_tx, _wake_rx) = mpsc::channel();
         let mut pool = ReadPool::start(
             ReadPoolConfig::bounded(4, 20),
-            host.gate.read_view(),
-            host.forms.clone(),
-            host.linked.clone(),
+            &host,
             wake_tx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),

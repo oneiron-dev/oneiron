@@ -21,6 +21,7 @@ use crate::outside::job_journal::{
     self, Environment, Facts, Journal, Probe, Record, Request as JournalRequest, Resource,
     State as JournalState, UnitManager,
 };
+use crate::outside::machine_switch;
 use crate::outside::peaks::CardWatch;
 use core_base::fingerprint::{FileHasher, Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -42,8 +43,7 @@ use core_memory::shapes::{TABLE_ARCHIVED, TABLE_MARK};
 use core_pack_api::decls::grant::{GrantBasis, Holder, HolderKind};
 use core_pack_api::decls::setting::{AtPlace, SetBy, SettingPlace, SlotStanding, Value};
 use core_pack_api::{
-    ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, RequestKey, ScopeRoster,
-    ScopeRosterQuery,
+    ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
 };
 use core_people::PersonId;
 use core_rows::memory::{EntityBody, TABLE_ENTITY};
@@ -51,6 +51,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{BlobHash, Row, RowKey, View};
 use core_schedule::{DueKey, DueRow};
 use core_secret::{KeyHandle, Keystore, PublicKey, PurposeSigner};
+use core_setting::{RowValue, ValueRow};
 use host_job_unit::{
     Backend, Bounds, Cause, End as UnitEnd, Error as UnitError, JobControl, Request as UnitRequest,
 };
@@ -1452,11 +1453,23 @@ impl LocalScopePort {
         Ok((card, Some(ran_on)))
     }
 
+    /// Store both lookup keys together. A failure to publish cannot undo a job action.
+    fn record_state(
+        &self,
+        rt: &mut Runtime,
+        receipt: (Id, String, Id),
+        number: u32,
+        state: ScopeState,
+    ) -> SendOutcome {
+        let answer = far_answer(200, encode(&state));
+        let (_, _, act) = receipt;
+        rt.durable.by_request.insert((act, number), answer.clone());
+        rt.durable.receipts.insert(receipt, answer.clone());
+        let _ = rt.durable.save(&self.scope.state);
+        SendOutcome::Sent { answer }
+    }
+
     fn handle_launch(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
         let Some(ask) = decode_exact::<ScopeLaunch>(&wire.payload) else {
             return SendOutcome::Failed {
                 why: "malformed ScopeLaunch payload".into(),
@@ -1468,7 +1481,11 @@ impl LocalScopePort {
                 why: "local scope is not bound".into(),
             };
         };
-        if let Some(saved) = rt.durable.by_request.get(&(req_key.act, req_key.number)) {
+        if let Some(saved) = rt
+            .durable
+            .by_request
+            .get(&(wire.act, u32::from(wire.number)))
+        {
             return SendOutcome::Sent {
                 answer: saved.clone(),
             };
@@ -1484,22 +1501,8 @@ impl LocalScopePort {
         // second unit; observe and answer its real state.
         if let Ok(Some(existing)) = job_journal::committed(&rt.journal_dir, ask.key) {
             let _ = recover_missing_attempt(rt, ask.key);
-            let state = observe_scope_state(
-                rt,
-                self.backend.as_ref(),
-                &self.scope.state,
-                &self.scope.mirror,
-                &self.scope.scratch,
-                ask.key,
-                Some(&existing),
-            );
-            let ans = far_answer(200, encode(&state));
-            rt.durable.receipts.insert(receipt_key, ans.clone());
-            rt.durable
-                .by_request
-                .insert((req_key.act, req_key.number), ans.clone());
-            let _ = rt.durable.save(&self.scope.state);
-            return SendOutcome::Sent { answer: ans };
+            let state = self.observe_scope_state(rt, ask.key, Some(&existing));
+            return self.record_state(rt, receipt_key, u32::from(wire.number), state);
         }
 
         let now = self.clock.now().authority;
@@ -1691,22 +1694,20 @@ impl LocalScopePort {
                 .receipts
                 .insert(ran_on_key(ask.key), encode(&ran_on));
         }
+        let meta = AttemptMeta {
+            order: validated.order,
+            attempt: validated.attempt,
+            cutoff_at: validated.effective_cutoff,
+            outputs: ask.outputs,
+            observed_end: None,
+            settlement_receipt: None,
+            forgotten: false,
+            detached: detached_exp,
+            verified_outcome: None,
+        };
         match started {
             Ok(_) | Err(job_journal::Error::Barred) => {
-                rt.durable.attempts.insert(
-                    ask.key,
-                    AttemptMeta {
-                        order: validated.order,
-                        attempt: validated.attempt,
-                        cutoff_at: validated.effective_cutoff,
-                        outputs: ask.outputs.clone(),
-                        observed_end: None,
-                        settlement_receipt: None,
-                        forgotten: false,
-                        detached: detached_exp.clone(),
-                        verified_outcome: None,
-                    },
-                );
+                rt.durable.attempts.insert(ask.key, meta);
                 let state = if started.is_ok() {
                     ScopeState::Running {
                         cutoff_at: Some(validated.effective_cutoff),
@@ -1714,36 +1715,12 @@ impl LocalScopePort {
                 } else {
                     // Barred, or failed by the host: its end is recorded, at no length, with the
                     // word or with what the host said.
-                    observe_scope_state(
-                        rt,
-                        self.backend.as_ref(),
-                        &self.scope.state,
-                        &self.scope.mirror,
-                        &self.scope.scratch,
-                        ask.key,
-                        None,
-                    )
+                    self.observe_scope_state(rt, ask.key, None)
                 };
-                let ans = far_answer(200, encode(&state));
-                rt.durable.receipts.insert(receipt_key, ans.clone());
-                rt.durable
-                    .by_request
-                    .insert((req_key.act, req_key.number), ans.clone());
-                let _ = rt.durable.save(&self.scope.state);
-                SendOutcome::Sent { answer: ans }
+                self.record_state(rt, receipt_key, u32::from(wire.number), state)
             }
             Err(job_journal::Error::Uncertain) => {
-                rt.durable.attempts.entry(ask.key).or_insert(AttemptMeta {
-                    order: validated.order,
-                    attempt: validated.attempt,
-                    cutoff_at: validated.effective_cutoff,
-                    outputs: ask.outputs.clone(),
-                    observed_end: None,
-                    settlement_receipt: None,
-                    forgotten: false,
-                    detached: detached_exp,
-                    verified_outcome: None,
-                });
+                rt.durable.attempts.entry(ask.key).or_insert(meta);
                 let _ = rt.durable.save(&self.scope.state);
                 SendOutcome::Unknown
             }
@@ -1766,15 +1743,7 @@ impl LocalScopePort {
             };
         };
         let _ = recover_missing_attempt(rt, key);
-        let state = observe_scope_state(
-            rt,
-            self.backend.as_ref(),
-            &self.scope.state,
-            &self.scope.mirror,
-            &self.scope.scratch,
-            key,
-            None,
-        );
+        let state = self.observe_scope_state(rt, key, None);
         let _ = rt.durable.save(&self.scope.state);
         // While a trainer's attempt runs, each whole checkpoint it wrote is kept here by its hash, and the scope looks
         // whether the attempt holds its card alone.
@@ -1809,10 +1778,6 @@ impl LocalScopePort {
     }
 
     fn handle_stop(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
         let Some(ScopeStop { key, kind }) = decode_exact::<ScopeStop>(&wire.payload) else {
             return SendOutcome::Failed {
                 why: "malformed ScopeStop payload".into(),
@@ -1833,15 +1798,9 @@ impl LocalScopePort {
         }
         let _ = recover_missing_attempt(rt, key);
         let state = match job_journal::committed(&rt.journal_dir, key) {
-            Ok(Some(record)) if record.state == JournalState::Closed => observe_scope_state(
-                rt,
-                self.backend.as_ref(),
-                &self.scope.state,
-                &self.scope.mirror,
-                &self.scope.scratch,
-                key,
-                Some(&record),
-            ),
+            Ok(Some(record)) if record.state == JournalState::Closed => {
+                self.observe_scope_state(rt, key, Some(&record))
+            }
             Ok(Some(record)) => {
                 let (backend, clock) = (self.backend.as_ref(), self.clock.as_ref());
                 match put_stop(rt, backend, clock, &record, kind) {
@@ -1852,20 +1811,10 @@ impl LocalScopePort {
             Ok(None) => ScopeState::NotKnown,
             Err(_) => ScopeState::CannotTell,
         };
-        let ans = far_answer(200, encode(&state));
-        rt.durable.receipts.insert(receipt_key, ans.clone());
-        rt.durable
-            .by_request
-            .insert((req_key.act, req_key.number), ans.clone());
-        let _ = rt.durable.save(&self.scope.state);
-        SendOutcome::Sent { answer: ans }
+        self.record_state(rt, receipt_key, u32::from(wire.number), state)
     }
 
     fn handle_signal(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
         let Some(ScopeSignal { key, signal }) = decode_exact::<ScopeSignal>(&wire.payload) else {
             return SendOutcome::Failed {
                 why: "malformed ScopeSignal payload".into(),
@@ -1886,15 +1835,7 @@ impl LocalScopePort {
         let _ = recover_missing_attempt(rt, key);
         let committed = job_journal::committed(&rt.journal_dir, key);
         let state = match &committed {
-            Ok(Some(record)) => observe_scope_state(
-                rt,
-                self.backend.as_ref(),
-                &self.scope.state,
-                &self.scope.mirror,
-                &self.scope.scratch,
-                key,
-                Some(record),
-            ),
+            Ok(Some(record)) => self.observe_scope_state(rt, key, Some(record)),
             Ok(None) => ScopeState::NotKnown,
             Err(_) => ScopeState::CannotTell,
         };
@@ -1912,20 +1853,10 @@ impl LocalScopePort {
             }
             rt.durable.signals.insert((key, wire.act), (at, signal));
         }
-        let ans = far_answer(200, encode(&state));
-        rt.durable.receipts.insert(receipt_key, ans.clone());
-        rt.durable
-            .by_request
-            .insert((req_key.act, req_key.number), ans.clone());
-        let _ = rt.durable.save(&self.scope.state);
-        SendOutcome::Sent { answer: ans }
+        self.record_state(rt, receipt_key, u32::from(wire.number), state)
     }
 
     fn handle_forget(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
         let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(&wire.payload) else {
             return SendOutcome::Failed {
                 why: "malformed ScopeKey payload".into(),
@@ -1946,28 +1877,13 @@ impl LocalScopePort {
                 let _ = fs::remove_dir_all(&scratch);
                 ScopeState::NotKnown
             } else {
-                observe_scope_state(
-                    rt,
-                    self.backend.as_ref(),
-                    &self.scope.state,
-                    &self.scope.mirror,
-                    &self.scope.scratch,
-                    key,
-                    None,
-                )
+                self.observe_scope_state(rt, key, None)
             }
         } else {
             ScopeState::NotKnown
         };
-        let ans = far_answer(200, encode(&state));
-        rt.durable
-            .receipts
-            .insert((key, "forget".to_string(), wire.act), ans.clone());
-        rt.durable
-            .by_request
-            .insert((req_key.act, req_key.number), ans.clone());
-        let _ = rt.durable.save(&self.scope.state);
-        SendOutcome::Sent { answer: ans }
+        let receipt_key = (key, "forget".to_owned(), wire.act);
+        self.record_state(rt, receipt_key, u32::from(wire.number), state)
     }
 
     fn handle_output(&self, payload: &[u8]) -> SendOutcome {
@@ -2135,15 +2051,7 @@ impl OutsidePort for LocalScopePort {
                 && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
             {
                 let _ = recover_missing_attempt(rt, key);
-                let state = observe_scope_state(
-                    rt,
-                    self.backend.as_ref(),
-                    &self.scope.state,
-                    &self.scope.mirror,
-                    &self.scope.scratch,
-                    key,
-                    Some(&record),
-                );
+                let state = self.observe_scope_state(rt, key, Some(&record));
                 if matches!(
                     state,
                     ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }
@@ -2158,11 +2066,11 @@ impl OutsidePort for LocalScopePort {
             }
             return LookUp::CannotTell;
         }
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
-        match rt.durable.by_request.get(&(req_key.act, req_key.number)) {
+        match rt
+            .durable
+            .by_request
+            .get(&(wire.act, u32::from(wire.number)))
+        {
             Some(saved) => LookUp::Sent {
                 answer: saved.clone(),
             },
@@ -3259,13 +3167,13 @@ fn detached_launch_matches_ticket(ask: &ScopeLaunch, spec: &UnitSpec, ticket: &J
 }
 
 fn scan_detached_outputs(
-    mirror_root: &Path,
-    scratch_root: &Path,
+    scope: &LocalScope,
     key: Id,
     exp: &DetachedExpectation,
-    expected_model: Option<&str>,
 ) -> Option<(Vec<ScopeOutput>, String, String)> {
-    // Verify pinned mirror entry and inputs are still intact (not stale).
+    let expected_model = crate::native_job::expected_model_for(&scope.state, key).ok()?;
+    let handed = crate::native_job::handed_for(&scope.state, key).ok()?;
+    let mirror_root = &scope.mirror;
     if read_regular_hash(mirror_root, Path::new(&exp.entry)) != Some(exp.entry_pin) {
         return None;
     }
@@ -3274,7 +3182,7 @@ fn scan_detached_outputs(
             return None;
         }
     }
-    let base = scratch_root.join(key.to_hex());
+    let base = scope.scratch.join(key.to_hex());
     let base_meta = fs::symlink_metadata(&base).ok()?;
     if base_meta.file_type().is_symlink() || !base_meta.is_dir() {
         return None;
@@ -3298,6 +3206,8 @@ fn scan_detached_outputs(
     if completion.ticket != exp.ticket
         || completion.product != exp.product
         || completion.digest != prod_digest
+        // A native turn can only publish the product handed to the host.
+        || handed.is_some_and(|digest| digest != prod_digest)
         || completion.reported_model.trim().is_empty()
         || expected_model.is_some_and(|want| completion.reported_model != want)
     {
@@ -3376,148 +3286,107 @@ fn completed_checkpoint(scratch: &Path, key: Id) -> Option<CheckpointSeen> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn observe_scope_state(
-    rt: &mut Runtime,
-    backend: &dyn Backend,
-    state_root: &Path,
-    mirror_root: &Path,
-    scratch_root: &Path,
-    key: Id,
-    fallback_record: Option<&Record>,
-) -> ScopeState {
-    if let Some(meta) = rt.durable.attempts.get(&key)
-        && meta.forgotten
-    {
-        return ScopeState::NotKnown;
-    }
-    let manager = LocalUnitManager {
-        job_control: &rt.job_control,
-        backend,
-        now: Moment(0),
-        launch_req: None,
-    };
-    let status = rt.journal.status(key, &manager);
-    let observed_end = match rt.job_control.end(key) {
-        Ok(Some(end)) => Some(ObservedEnd::from(&end)),
-        _ => rt
-            .durable
-            .attempts
-            .get(&key)
-            .and_then(|m| m.observed_end.clone()),
-    };
-    if let Some(end) = observed_end {
-        let (declared, detached) = rt
-            .durable
-            .attempts
-            .get(&key)
-            .map(|m| (m.outputs.clone(), m.detached.clone()))
-            .unwrap_or_default();
-        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-            meta.observed_end = Some(end.clone());
+impl LocalScopePort {
+    fn observe_scope_state(
+        &self,
+        rt: &mut Runtime,
+        key: Id,
+        fallback_record: Option<&Record>,
+    ) -> ScopeState {
+        if let Some(meta) = rt.durable.attempts.get(&key)
+            && meta.forgotten
+        {
+            return ScopeState::NotKnown;
         }
-        // A unit that never ran, barred or failed by its host, left nothing to look for.
-        if matches!(end.cause, StoredCause::Barred | StoredCause::Failed) {
-            let mut end = end.to_gpu_end();
-            if let Ok(Some(word)) = rt.job_control.barred(key) {
-                end.cause = word;
+        let manager = LocalUnitManager {
+            job_control: &rt.job_control,
+            backend: self.backend.as_ref(),
+            now: Moment(0),
+            launch_req: None,
+        };
+        let status = rt.journal.status(key, &manager);
+        let observed_end = match rt.job_control.end(key) {
+            Ok(Some(end)) => Some(ObservedEnd::from(&end)),
+            _ => rt
+                .durable
+                .attempts
+                .get(&key)
+                .and_then(|m| m.observed_end.clone()),
+        };
+        if let Some(end) = observed_end {
+            let mut meta = rt.durable.attempts.get_mut(&key);
+            if let Some(meta) = meta.as_mut() {
+                meta.observed_end = Some(end.clone());
             }
-            return ScopeState::Ended {
-                end,
-                outputs: Vec::new(),
-            };
-        }
-        if let Some(exp) = detached {
-            if end.cause == StoredCause::Exited && end.exit == Some(0) {
-                let expected = crate::native_job::expected_model_for(state_root, key)
-                    .and_then(|model| Ok((model, crate::native_job::handed_for(state_root, key)?)));
-                let (expected_model, handed) = match expected {
-                    Ok(expected) => expected,
-                    Err(_) => {
-                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-                            meta.verified_outcome = None;
-                        }
-                        return ScopeState::Ended {
-                            end: GpuEnd {
-                                cause: gpu_words::OUTPUT_MISMATCH,
-                                occupied_ms: end.empty.0.saturating_sub(end.start.0),
-                                exit: end.exit,
-                                checkpoint: None,
-                            },
-                            outputs: Vec::new(),
-                        };
-                    }
-                };
-                return match scan_detached_outputs(
-                    mirror_root,
-                    scratch_root,
-                    key,
-                    &exp,
-                    expected_model.as_deref(),
-                )
-                // A native turn's product is what its host kept as handed in, and nothing else.
-                .filter(|(outputs, ..)| {
-                    handed.is_none_or(|digest| {
-                        outputs
-                            .first()
-                            .is_some_and(|product| product.hash == BlobHash(digest))
-                    })
-                }) {
-                    Some((outputs, verdict_line, reported_model)) => {
-                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-                            meta.verified_outcome = Some((verdict_line, reported_model));
-                        }
-                        ScopeState::Ended {
-                            end: end.to_gpu_end(),
-                            outputs,
-                        }
-                    }
-                    None => {
-                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-                            meta.verified_outcome = None;
-                        }
-                        ScopeState::Ended {
-                            end: GpuEnd {
-                                cause: gpu_words::OUTPUT_MISMATCH,
-                                occupied_ms: end.empty.0.saturating_sub(end.start.0),
-                                exit: end.exit,
-                                checkpoint: None,
-                            },
-                            outputs: Vec::new(),
-                        }
-                    }
-                };
-            }
-            return ScopeState::Ended {
-                end: end.to_gpu_end(),
-                outputs: Vec::new(),
-            };
-        }
-        // A trainer's attempt that keeps checkpoints has its last whole ones kept, and its end names the latest.
-        let checkpoint = training::at_end(state_root, scratch_root, key);
-        let outputs = collect_existing_outputs(scratch_root, key, &declared);
-        let mut end = end.to_gpu_end();
-        end.checkpoint = end.checkpoint.or(checkpoint);
-        return ScopeState::Ended { end, outputs };
-    }
-    match status {
-        Ok(Some(record)) => match record.state {
-            JournalState::Intent | JournalState::Running => ScopeState::Running {
-                cutoff_at: Some(record.request.cutoff),
-            },
-            JournalState::Stopping => ScopeState::Stopping,
-            JournalState::Uncertain => ScopeState::CannotTell,
-            JournalState::Closed => ScopeState::CannotTell,
-        },
-        Ok(None) => match fallback_record {
-            Some(r) if r.state == JournalState::Stopping => ScopeState::Stopping,
-            Some(r) if matches!(r.state, JournalState::Intent | JournalState::Running) => {
-                ScopeState::Running {
-                    cutoff_at: Some(r.request.cutoff),
+            // A unit that never ran, barred or failed by its host, left nothing to look for.
+            if matches!(end.cause, StoredCause::Barred | StoredCause::Failed) {
+                let mut end = end.to_gpu_end();
+                if let Ok(Some(word)) = rt.job_control.barred(key) {
+                    end.cause = word;
                 }
+                return ScopeState::Ended {
+                    end,
+                    outputs: Vec::new(),
+                };
             }
-            _ => ScopeState::NotKnown,
-        },
-        Err(_) => ScopeState::CannotTell,
+            if let Some(meta) = meta.as_mut()
+                && let Some(exp) = &meta.detached
+            {
+                if end.cause == StoredCause::Exited && end.exit == Some(0) {
+                    return match scan_detached_outputs(&self.scope, key, exp) {
+                        Some((outputs, verdict_line, reported_model)) => {
+                            meta.verified_outcome = Some((verdict_line, reported_model));
+                            ScopeState::Ended {
+                                end: end.to_gpu_end(),
+                                outputs,
+                            }
+                        }
+                        None => {
+                            meta.verified_outcome = None;
+                            ScopeState::Ended {
+                                end: GpuEnd {
+                                    cause: gpu_words::OUTPUT_MISMATCH,
+                                    occupied_ms: end.empty.0.saturating_sub(end.start.0),
+                                    exit: end.exit,
+                                    checkpoint: None,
+                                },
+                                outputs: Vec::new(),
+                            }
+                        }
+                    };
+                }
+                return ScopeState::Ended {
+                    end: end.to_gpu_end(),
+                    outputs: Vec::new(),
+                };
+            }
+            // A trainer's attempt that keeps checkpoints has its last whole ones kept, and its end names the latest.
+            let checkpoint = training::at_end(&self.scope.state, &self.scope.scratch, key);
+            let declared = meta.map(|m| m.outputs.as_slice()).unwrap_or_default();
+            let outputs = collect_existing_outputs(&self.scope.scratch, key, declared);
+            let mut end = end.to_gpu_end();
+            end.checkpoint = end.checkpoint.or(checkpoint);
+            return ScopeState::Ended { end, outputs };
+        }
+        match status {
+            Ok(Some(record)) => match record.state {
+                JournalState::Intent | JournalState::Running => ScopeState::Running {
+                    cutoff_at: Some(record.request.cutoff),
+                },
+                JournalState::Stopping => ScopeState::Stopping,
+                JournalState::Uncertain | JournalState::Closed => ScopeState::CannotTell,
+            },
+            Ok(None) => match fallback_record {
+                Some(r) if r.state == JournalState::Stopping => ScopeState::Stopping,
+                Some(r) if matches!(r.state, JournalState::Intent | JournalState::Running) => {
+                    ScopeState::Running {
+                        cutoff_at: Some(r.request.cutoff),
+                    }
+                }
+                _ => ScopeState::NotKnown,
+            },
+            Err(_) => ScopeState::CannotTell,
+        }
     }
 }
 
@@ -3712,17 +3581,14 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         .get(&gpu_keys::MACHINE_EXECUTION)
         .and_then(Value::as_name)
         .is_some_and(|n| n.as_str() == "on")
-        && execution_set_by_owner_or_paired_switch(read, &owners, machine);
+        && Execution::Snapshot(read, &owners)
+            .authorized_slot(machine)
+            .is_some();
     let filled_by_linux_scope = gpu
         .get(&gpu_keys::SCOPE_FILLED_BY)
         .and_then(Value::as_text)
         .is_some_and(|t| t == PROVIDER_NAME)
-        && setting_set_by_owner_at_machine_or_vault(
-            view,
-            &owners,
-            &gpu_keys::SCOPE_FILLED_BY,
-            machine,
-        );
+        && owner_setting_row(view, &owners, &gpu_keys::SCOPE_FILLED_BY, Some(machine)).is_some();
     let network_empty = gpu
         .get(&gpu_keys::MACHINE_NETWORK)
         .and_then(Value::as_list)
@@ -3991,32 +3857,28 @@ fn held_here(rt: &Runtime) -> measure::Held {
 }
 
 fn setting_row_key(key: &Name, machine: Option<Id>) -> RowKey {
-    let mut bytes = key.as_str().as_bytes().to_vec();
-    bytes.push(0);
-    match machine {
-        None => bytes.push(0), // SettingPlace::Vault
-        Some(id) => {
-            bytes.push(3); // SettingPlace::Machine(id)
-            bytes.extend_from_slice(&id.to_stored());
-        }
+    let place = machine.map_or(SettingPlace::Vault, SettingPlace::Machine);
+    core_setting::value_row_key(key, &place)
+}
+
+fn settled_value(row: &Row) -> Option<Value> {
+    let stored: ValueRow = row.read()?;
+    match stored.value {
+        RowValue::Set(value) if stored.standing == SlotStanding::Settled => Some(value),
+        _ => None,
     }
-    RowKey::new(Name::new("setting.value"), bytes)
 }
 
-#[derive(Deserialize)]
-struct StoredSettingValueRow {
-    #[allow(dead_code)]
-    key: Name,
-    #[allow(dead_code)]
-    place: SettingPlace,
-    value: StoredRowValue,
-    standing: SlotStanding,
-}
-
-#[derive(Deserialize)]
-enum StoredRowValue {
-    Set(Value),
-    Unreadable,
+fn owner_setting_row(
+    view: &dyn View,
+    owners: &[PersonId],
+    key: &Name,
+    machine: Option<Id>,
+) -> Option<Row> {
+    let row = machine
+        .and_then(|id| view.get(&setting_row_key(key, Some(id))))
+        .or_else(|| view.get(&setting_row_key(key, None)))?;
+    is_direct_owner_write(view, &row, |id| owners.contains(&PersonId(id))).then_some(row)
 }
 
 fn read_owner_setting_value(
@@ -4025,48 +3887,11 @@ fn read_owner_setting_value(
     key: &Name,
     machine: Option<Id>,
 ) -> Option<Value> {
-    let row = view.get(&setting_row_key(key, machine))?;
-    if !is_direct_owner_write(view, owners, &row) {
-        return None;
-    }
-    let stored: StoredSettingValueRow = row.read()?;
-    if stored.standing != SlotStanding::Settled {
-        return None;
-    }
-    match stored.value {
-        StoredRowValue::Set(v) => Some(v),
-        StoredRowValue::Unreadable => None,
-    }
+    settled_value(&owner_setting_row(view, owners, key, machine)?)
 }
 
-fn read_owner_machine_or_vault_setting(
-    view: &dyn View,
-    owners: &[PersonId],
-    key: &Name,
-    machine: Id,
-) -> Option<Value> {
-    if view.get(&setting_row_key(key, Some(machine))).is_some() {
-        read_owner_setting_value(view, owners, key, Some(machine))
-    } else {
-        read_owner_setting_value(view, owners, key, None)
-    }
-}
-
-fn setting_set_by_owner_at_machine_or_vault(
-    view: &dyn View,
-    owners: &[PersonId],
-    key: &Name,
-    machine: Id,
-) -> bool {
-    let row = view
-        .get(&setting_row_key(key, Some(machine)))
-        .or_else(|| view.get(&setting_row_key(key, None)));
-    row.is_some_and(|row| is_direct_owner_write(view, owners, &row))
-}
-
-fn is_direct_owner_write(view: &dyn View, owners: &[PersonId], row: &Row) -> bool {
-    let writer = PersonId(row.stamp.who);
-    if !owners.contains(&writer) {
+fn is_direct_owner_write(view: &dyn View, row: &Row, owner: impl Fn(Id) -> bool) -> bool {
+    if !owner(row.stamp.who) {
         return false;
     }
     let Some(receipt) = commit::read_receipt(view, &ReceiptId(row.stamp.basis)) else {
@@ -4076,318 +3901,209 @@ fn is_direct_owner_write(view: &dyn View, owners: &[PersonId], row: &Row) -> boo
         && receipt.carried.is_none()
         && receipt.actor.kind == HolderKind::Person
         && receipt.actor.id == row.stamp.who
-        && owners.contains(&PersonId(receipt.actor.id))
 }
 
-/// Returns `true` when `row` is `machine`'s own settled `gpu.machine.execution` slot written
-/// by `machine` itself AND paired with both a direct person-signed `gpu.machine.switch` request
-/// (by Owner or holder of a vault-level Owner Grant naming `setting.key.gpu.machine.execution`)
-/// AND `machine`'s direct `gpu.machine.switch_ack` bound to that exact `setting.set` act (Rule A).
-/// A machine acting alone returns `false`.
-fn is_paired_machine_execution_write(
-    read: &ReadState,
-    owners: &[PersonId],
-    machine: Id,
-    row: &Row,
-) -> bool {
-    let view: &dyn View = &read.snapshot;
-    if read
-        .folded
-        .setting
-        .mark(&gpu_keys::MACHINE_EXECUTION)
-        .unwrap_or(SetBy::Risky)
-        != SetBy::Risky
-    {
-        return false;
-    }
-    let Some(stored) = row.read::<StoredSettingValueRow>() else {
-        return false;
-    };
-    if stored.key != gpu_keys::MACHINE_EXECUTION
-        || stored.place != SettingPlace::Machine(machine)
-        || stored.standing != SlotStanding::Settled
-    {
-        return false;
-    }
-    let StoredRowValue::Set(Value::Name(ref val_name)) = stored.value else {
-        return false;
-    };
-    let Some(mode) = gpu_switch::SwitchMode::from_setting_name(val_name.as_str()) else {
-        return false;
-    };
-
-    let heads = read.folded.setting.heads(&core_setting::SlotId {
-        key: gpu_keys::MACHINE_EXECUTION,
-        place: SettingPlace::Machine(machine),
-    });
-    let [setting_act] = heads.as_slice() else {
-        return false;
-    };
-    let Some(signed) = core_vault::log::act(view, &core_vault::ActId(*setting_act)) else {
-        return false;
-    };
-    let target_machine = MachineId(machine);
-    if signed.body.actor.is_some()
-        || read.folded.machine.machine_of_key(&signed.body.signer) != Some(target_machine)
-        || !read.folded.machine.stood_for(
-            &target_machine,
-            &signed.id(),
-            &signed.body.parents,
-            read.folded.ancestry(),
-        )
-    {
-        return false;
-    }
-    let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
-        return false;
-    };
-    let expected_bytes = core_setting::encode_value(&Value::Name(val_name.clone()));
-    let act_writes_slot = payload.writes.iter().any(|w| {
-        w.key == gpu_keys::MACHINE_EXECUTION
-            && w.place == SettingPlace::Machine(machine)
-            && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected_bytes)
-    });
-    if !act_writes_slot {
-        return false;
-    }
-
-    let Some((_, req, _)) = crate::outside::machine_switch::verified_request(read, owners, machine)
-    else {
-        return false;
-    };
-    if req.mode != mode {
-        return false;
-    }
-    let Some(ack) = crate::outside::machine_switch::verified_ack(view, machine, &req) else {
-        return false;
-    };
-    ack.setting_act == *setting_act
+/// A snapshot verifies a machine signer against the folded ancestry. A live Gate
+/// provides that evidence directly. Both must apply the same slot and ack rules.
+#[derive(Clone, Copy)]
+enum Execution<'a> {
+    Snapshot(&'a ReadState, &'a [PersonId]),
+    Live(&'a Gate, &'a dyn View),
 }
 
-/// The default of `gpu.machine.execution` that this vault accepted: what counts where nobody set the key, neither at
-/// the machine nor at the vault. An older vault holds the older default until it takes the new one.
+enum ExecutionSlot {
+    Default,
+    Set(Row),
+}
+
+impl<'a> Execution<'a> {
+    fn view(self) -> &'a dyn View {
+        match self {
+            Self::Snapshot(read, _) => &read.snapshot,
+            Self::Live(_, view) => view,
+        }
+    }
+
+    fn may_request(self, person: Id, place: Place, at: Moment) -> bool {
+        match self {
+            Self::Snapshot(read, owners) => {
+                machine_switch::may_request(read, owners, person, place, at)
+            }
+            Self::Live(gate, _) => gate.person_may_change_risky_setting(
+                person,
+                &gpu_keys::MACHINE_EXECUTION,
+                place,
+                at,
+            ),
+        }
+    }
+
+    fn machine_write(self, machine: Id) -> Option<(Id, core_vault::SignedAct)> {
+        let place = SettingPlace::Machine(machine);
+        match self {
+            Self::Live(gate, view) => {
+                let (act, who) =
+                    gate.setting_slot_signed_act(&gpu_keys::MACHINE_EXECUTION, place)?;
+                if who != Holder::machine(machine) {
+                    return None;
+                }
+                Some((act, core_vault::log::act(view, &core_vault::ActId(act))?))
+            }
+            Self::Snapshot(read, _) => {
+                let heads = read.folded.setting.heads(&core_setting::SlotId {
+                    key: gpu_keys::MACHINE_EXECUTION,
+                    place,
+                });
+                let [head] = heads.as_slice() else {
+                    return None;
+                };
+                let signed = core_vault::log::act(&read.snapshot, &core_vault::ActId(*head))?;
+                let target = MachineId(machine);
+                if signed.body.actor.is_some()
+                    || read.folded.machine.machine_of_key(&signed.body.signer) != Some(target)
+                    || !read.folded.machine.stood_for(
+                        &target,
+                        &signed.id(),
+                        &signed.body.parents,
+                        read.folded.ancestry(),
+                    )
+                {
+                    return None;
+                }
+                Some((*head, signed))
+            }
+        }
+    }
+
+    /// A machine's own write requires a direct person request and the machine's ack
+    /// of that exact setting act. A matching mode from another revision is insufficient.
+    fn is_paired_machine_execution_write(self, machine: Id, row: &Row) -> bool {
+        let mark = match self {
+            Self::Snapshot(read, _) => read.folded.setting.mark(&gpu_keys::MACHINE_EXECUTION),
+            Self::Live(gate, _) => gate.setting_mark(&gpu_keys::MACHINE_EXECUTION),
+        };
+        if mark.unwrap_or(SetBy::Risky) != SetBy::Risky {
+            return false;
+        }
+        let Some(stored) = row.read::<ValueRow>() else {
+            return false;
+        };
+        if stored.key != gpu_keys::MACHINE_EXECUTION
+            || stored.place != SettingPlace::Machine(machine)
+            || stored.standing != SlotStanding::Settled
+        {
+            return false;
+        }
+        let RowValue::Set(Value::Name(name)) = stored.value else {
+            return false;
+        };
+        let Some(mode) = gpu_switch::SwitchMode::from_setting_name(name.as_str()) else {
+            return false;
+        };
+        let Some((ref setting_act, signed)) = self.machine_write(machine) else {
+            return false;
+        };
+        let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
+            return false;
+        };
+        let expected = core_setting::encode_value(&Value::Name(name));
+        if !payload.writes.iter().any(|w| {
+            w.key == gpu_keys::MACHINE_EXECUTION
+                && w.place == SettingPlace::Machine(machine)
+                && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected)
+        }) {
+            return false;
+        }
+        let view = self.view();
+        let Some((_, req, _)) =
+            machine_switch::verified_request_with(view, machine, |person, place, at| {
+                self.may_request(person, place, at)
+            })
+        else {
+            return false;
+        };
+        if req.mode != mode {
+            return false;
+        }
+        let Some(ack) = machine_switch::verified_ack(view, machine, &req) else {
+            return false;
+        };
+        ack.setting_act == *setting_act
+    }
+
+    /// The machine row shadows the vault slot, even if unreadable or unauthorized.
+    /// Missing both rows admits the default this vault accepted, never the current build's.
+    fn authorized_slot(self, machine: Id) -> Option<ExecutionSlot> {
+        let view = self.view();
+        if machine_switch::pending_switch_fences_with(
+            view,
+            machine,
+            |person, place, at| self.may_request(person, place, at),
+            || match self {
+                Self::Live(gate, _) => {
+                    machine_switch::live_person_setting_act_on_gate(gate, machine)
+                }
+                Self::Snapshot(read, _) => machine_switch::live_person_setting_act(read, machine),
+            },
+        ) {
+            return None;
+        }
+        let owner = |id| match self {
+            Self::Snapshot(_, owners) => owners.contains(&PersonId(id)),
+            Self::Live(gate, _) => gate.is_owner_person(id),
+        };
+        let key = &gpu_keys::MACHINE_EXECUTION;
+        if let Some(row) = view.get(&setting_row_key(key, Some(machine))) {
+            return (is_direct_owner_write(view, &row, owner)
+                || self.is_paired_machine_execution_write(machine, &row))
+            .then_some(ExecutionSlot::Set(row));
+        }
+        match view.get(&setting_row_key(key, None)) {
+            Some(row) => {
+                is_direct_owner_write(view, &row, owner).then_some(ExecutionSlot::Set(row))
+            }
+            None => Some(ExecutionSlot::Default),
+        }
+    }
+
+    fn on(self, machine: Id) -> bool {
+        let value = match self.authorized_slot(machine) {
+            Some(ExecutionSlot::Set(row)) => settled_value(&row),
+            Some(ExecutionSlot::Default) => accepted_execution(self.view()),
+            None => None,
+        };
+        value.is_some_and(|v| v.as_name().is_some_and(|n| n.as_str() == "on"))
+    }
+}
+
 fn accepted_execution(view: &dyn View) -> Option<Value> {
     let key = core_setting::default_row_key(&gpu_keys::MACHINE_EXECUTION);
     let row: core_setting::DefaultRow = view.get(&key)?.read()?;
     (row.key == gpu_keys::MACHINE_EXECUTION).then_some(row.value)
 }
 
-fn read_execution_setting_value(
-    read: &ReadState,
-    owners: &[PersonId],
-    machine: Id,
-) -> Option<Value> {
-    if crate::outside::machine_switch::pending_switch_fences(read, owners, machine) {
-        return None;
-    }
-    let view: &dyn View = &read.snapshot;
-    if let Some(row) = view.get(&setting_row_key(
-        &gpu_keys::MACHINE_EXECUTION,
-        Some(machine),
-    )) {
-        if !is_direct_owner_write(view, owners, &row)
-            && !is_paired_machine_execution_write(read, owners, machine, &row)
-        {
-            return None;
-        }
-        let stored: StoredSettingValueRow = row.read()?;
-        if stored.standing != SlotStanding::Settled {
-            return None;
-        }
-        return match stored.value {
-            StoredRowValue::Set(v) => Some(v),
-            StoredRowValue::Unreadable => None,
-        };
-    }
-    let vault = setting_row_key(&gpu_keys::MACHINE_EXECUTION, None);
-    if view.get(&vault).is_none() {
-        return accepted_execution(view);
-    }
-    read_owner_setting_value(view, owners, &gpu_keys::MACHINE_EXECUTION, None)
-}
-
-/// Whether the value in force of `gpu.machine.execution` counts: an Owner's own, one of a paired switch, or the
-/// default where nobody set the key; and no pending switch fences the machine.
-fn execution_set_by_owner_or_paired_switch(
-    read: &ReadState,
-    owners: &[PersonId],
-    machine: Id,
-) -> bool {
-    if crate::outside::machine_switch::pending_switch_fences(read, owners, machine) {
-        return false;
-    }
-    let view: &dyn View = &read.snapshot;
-    if let Some(row) = view.get(&setting_row_key(
-        &gpu_keys::MACHINE_EXECUTION,
-        Some(machine),
-    )) {
-        return is_direct_owner_write(view, owners, &row)
-            || is_paired_machine_execution_write(read, owners, machine, &row);
-    }
-    view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, None))
-        .is_none_or(|row| is_direct_owner_write(view, owners, &row))
-}
-
-fn is_direct_owner_write_on_gate(gate: &Gate, view: &dyn View, row: &Row) -> bool {
-    if !gate.is_owner_person(row.stamp.who) {
-        return false;
-    }
-    let Some(receipt) = commit::read_receipt(view, &ReceiptId(row.stamp.basis)) else {
-        return false;
-    };
-    receipt.outer.is_none()
-        && receipt.carried.is_none()
-        && receipt.actor.kind == HolderKind::Person
-        && receipt.actor.id == row.stamp.who
-        && gate.is_owner_person(receipt.actor.id)
-}
-
-fn is_paired_machine_execution_write_on_gate(
-    gate: &Gate,
-    view: &dyn View,
-    machine: Id,
-    row: &Row,
-) -> bool {
-    if gate
-        .setting_mark(&gpu_keys::MACHINE_EXECUTION)
-        .unwrap_or(SetBy::Risky)
-        != SetBy::Risky
-    {
-        return false;
-    }
-    let Some(stored) = row.read::<StoredSettingValueRow>() else {
-        return false;
-    };
-    if stored.key != gpu_keys::MACHINE_EXECUTION
-        || stored.place != SettingPlace::Machine(machine)
-        || stored.standing != SlotStanding::Settled
-    {
-        return false;
-    }
-    let StoredRowValue::Set(Value::Name(ref val_name)) = stored.value else {
-        return false;
-    };
-    let Some(mode) = gpu_switch::SwitchMode::from_setting_name(val_name.as_str()) else {
-        return false;
-    };
-    let Some((setting_act, who)) =
-        gate.setting_slot_signed_act(&gpu_keys::MACHINE_EXECUTION, SettingPlace::Machine(machine))
-    else {
-        return false;
-    };
-    if who != Holder::machine(machine) {
-        return false;
-    }
-    let Some(signed) = core_vault::log::act(view, &core_vault::ActId(setting_act)) else {
-        return false;
-    };
-    let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
-        return false;
-    };
-    let expected_bytes = core_setting::encode_value(&Value::Name(val_name.clone()));
-    let act_writes_slot = payload.writes.iter().any(|w| {
-        w.key == gpu_keys::MACHINE_EXECUTION
-            && w.place == SettingPlace::Machine(machine)
-            && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected_bytes)
-    });
-    if !act_writes_slot {
-        return false;
-    }
-    let Some((_, req, _)) = crate::outside::machine_switch::verified_request_with(
-        view,
-        machine,
-        |person, place, at| {
-            gate.person_may_change_risky_setting(person, &gpu_keys::MACHINE_EXECUTION, place, at)
-        },
-    ) else {
-        return false;
-    };
-    if req.mode != mode {
-        return false;
-    }
-    let Some(ack) = crate::outside::machine_switch::verified_ack(view, machine, &req) else {
-        return false;
-    };
-    ack.setting_act == setting_act
-}
-
-/// Checks whether `machine`'s `gpu.machine.execution` Setting on `gate` stands as `"on"`
-/// under either a direct Owner write or Rule A's paired-machine switch proof, or by the
-/// vault's accepted default where nobody set the key, with no pending switch fence standing.
+/// True when execution is enabled by a direct Owner write, an acknowledged
+/// switch or the accepted default and no pending switch fences the machine.
 pub fn execution_on_authorized(gate: &Gate, machine: Id) -> bool {
-    let snapshot = gate.store_snapshot();
-    let view: &dyn View = &snapshot;
-    if crate::outside::machine_switch::pending_switch_fences_with(
-        view,
-        machine,
-        |person, place, at| {
-            gate.person_may_change_risky_setting(person, &gpu_keys::MACHINE_EXECUTION, place, at)
-        },
-        || crate::outside::machine_switch::live_person_setting_act_on_gate(gate, machine),
-    ) {
-        return false;
-    }
-    let value = if let Some(row) = view.get(&setting_row_key(
-        &gpu_keys::MACHINE_EXECUTION,
-        Some(machine),
-    )) {
-        if !is_direct_owner_write_on_gate(gate, view, &row)
-            && !is_paired_machine_execution_write_on_gate(gate, view, machine, &row)
-        {
-            return false;
-        }
-        let Some(stored) = row.read::<StoredSettingValueRow>() else {
-            return false;
-        };
-        if stored.standing != SlotStanding::Settled {
-            return false;
-        }
-        match stored.value {
-            StoredRowValue::Set(v) => Some(v),
-            StoredRowValue::Unreadable => None,
-        }
-    } else if let Some(row) = view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, None)) {
-        if !is_direct_owner_write_on_gate(gate, view, &row) {
-            return false;
-        }
-        let Some(stored) = row.read::<StoredSettingValueRow>() else {
-            return false;
-        };
-        if stored.standing != SlotStanding::Settled {
-            return false;
-        }
-        match stored.value {
-            StoredRowValue::Set(v) => Some(v),
-            StoredRowValue::Unreadable => None,
-        }
-    } else {
-        accepted_execution(view)
-    };
-    value
-        .and_then(|v| v.as_name().cloned())
-        .is_some_and(|n| n.as_str() == "on")
+    Execution::Live(gate, &gate.store_snapshot()).on(machine)
 }
 
 fn owner_settings_active(read: &ReadState, owners: &[PersonId], machine: Id, place: Place) -> bool {
     let view: &dyn View = &read.snapshot;
-    let exec_ok = read_execution_setting_value(read, owners, machine)
-        .and_then(|v| v.as_name().cloned())
-        .is_some_and(|n| n.as_str() == "on");
+    let exec_ok = Execution::Snapshot(read, owners).on(machine);
     let filler_ok =
-        read_owner_machine_or_vault_setting(view, owners, &gpu_keys::SCOPE_FILLED_BY, machine)
-            .and_then(|v| v.as_text().map(str::to_owned))
-            .is_some_and(|t| t == PROVIDER_NAME);
+        read_owner_setting_value(view, owners, &gpu_keys::SCOPE_FILLED_BY, Some(machine))
+            .is_some_and(|v| v.as_text() == Some(PROVIDER_NAME));
     let net_ok = [Some(machine), None].into_iter().all(|slot| {
         view.get(&setting_row_key(&gpu_keys::MACHINE_NETWORK, slot))
-            .and_then(|r| r.read::<StoredSettingValueRow>())
+            .and_then(|r| r.read::<ValueRow>())
             .is_none_or(|s| match s.value {
-                StoredRowValue::Set(Value::List(l)) => l.is_empty(),
-                StoredRowValue::Set(Value::Absent) => true,
+                RowValue::Set(Value::List(l)) => l.is_empty(),
+                RowValue::Set(Value::Absent) => true,
                 _ => false,
             })
     });
-    let wake_ok = read_owner_setting_value(view, owners, &Name::new("talk.wake.clock"), None)
-        .is_some_and(|v| valid_wake_clock_value(&v, place));
+    let wake_ok = k1_wake_clock_setting_ok(read, owners, place);
     exec_ok && filler_ok && net_ok && wake_ok
 }
 

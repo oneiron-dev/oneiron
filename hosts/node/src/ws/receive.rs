@@ -224,6 +224,8 @@ mod tests {
         let (client, server) = UnixStream::pair().unwrap();
         for end in [&client, &server] {
             end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            end.set_write_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
         }
         let client = WebSocket::from_raw_socket(client, Role::Client, None);
         (client, wire(server, limit, codecs))
@@ -237,12 +239,18 @@ mod tests {
         message: impl Into<Message>,
     ) -> (Vec<Frame>, io::Result<()>, Peer) {
         let (mut client, mut wire) = connected(limit, codecs);
-        client.send(message.into()).unwrap();
-        client.close(None).unwrap();
+        // A local socket may buffer less than one message, even after compression.
         let mut calls = Vec::new();
-        let end = wire.pump(|call| {
-            calls.push(call.clone());
-            Ok(b"answer".to_vec())
+        let end = std::thread::scope(|scope| {
+            let pump = scope.spawn(|| {
+                wire.pump(|call| {
+                    calls.push(call.clone());
+                    Ok(b"answer".to_vec())
+                })
+            });
+            client.send(message.into()).unwrap();
+            client.close(None).unwrap();
+            pump.join().unwrap()
         });
         (calls, end, client)
     }

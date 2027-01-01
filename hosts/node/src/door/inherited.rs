@@ -53,26 +53,38 @@ pub(crate) fn listeners() -> io::Result<Vec<UnixListener>> {
     Ok(listeners)
 }
 
-fn inherited(fd: RawFd) -> io::Result<Option<UnixListener>> {
-    let mut accepting: libc::c_int = 0;
-    let mut len = size_of_val(&accepting) as libc::socklen_t;
-    // SAFETY: sockaddr_storage is a plain C buffer for getsockname.
+fn unix_listener(fd: RawFd) -> io::Result<bool> {
+    // SAFETY: sockaddr_storage is plain C storage that permits a zeroed value.
     let mut address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     let mut size = size_of_val(&address) as libc::socklen_t;
-    // SAFETY: F_GETFD takes no third argument and does not take ownership.
-    if unsafe { libc::fcntl(fd, libc::F_GETFD) } != 0 {
-        return Ok(None);
-    }
-    // SAFETY: SO_ACCEPTCONN writes an int; len gives the size of that live buffer.
-    let rc = unsafe {
-        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ACCEPTCONN, (&raw mut accepting).cast(), &mut len)
-    };
-    if rc != 0 || accepting == 0 {
-        return Ok(None);
-    }
-    // SAFETY: size gives the capacity of address, live and writable for this call.
+    // SAFETY: size gives the capacity of the live, writable address buffer.
     let rc = unsafe { libc::getsockname(fd, (&raw mut address).cast(), &mut size) };
     if rc != 0 || i32::from(address.ss_family) != libc::AF_UNIX {
+        return Ok(false);
+    }
+
+    let mut accepting: libc::c_int = 0;
+    let mut len = size_of_val(&accepting) as libc::socklen_t;
+    // SAFETY: SO_ACCEPTCONN writes an int; len gives the size of that live buffer.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN,
+            (&raw mut accepting).cast(),
+            &mut len,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    if rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOPROTOOPT) {
+        return crate::outside::unix_listener(fd);
+    }
+    Ok(rc == 0 && accepting != 0)
+}
+
+fn inherited(fd: RawFd) -> io::Result<Option<UnixListener>> {
+    // SAFETY: F_GETFD takes no third argument and does not take ownership.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } != 0 || !unix_listener(fd)? {
         return Ok(None);
     }
     // Own only a new duplicate. Keep both copies out of subsequent execs.
@@ -104,4 +116,30 @@ pub fn spawn(mut command: Command, listeners: &[UnixListener]) -> io::Result<Chi
     // SAFETY: after fork the callback only walks the prepared array and calls fcntl.
     unsafe { command.pre_exec(inherit) };
     command.spawn()
+}
+
+#[test]
+fn only_a_listening_unix_stream_can_serve_a_supplied_door() {
+    use std::net::TcpListener;
+    use std::os::unix::net::{UnixDatagram, UnixStream};
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("door");
+    let listener = UnixListener::bind(&path).unwrap();
+    let client = UnixStream::connect(path).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    let datagram = UnixDatagram::bind(folder.path().join("message")).unwrap();
+    let tcp = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+
+    for (fd, expected) in [
+        (listener.as_raw_fd(), true),
+        (client.as_raw_fd(), false),
+        (accepted.as_raw_fd(), false),
+        (datagram.as_raw_fd(), false),
+        (tcp.as_raw_fd(), false),
+    ] {
+        assert_eq!(unix_listener(fd).unwrap(), expected);
+        #[cfg(target_os = "macos")]
+        assert_eq!(crate::outside::unix_listener(fd).unwrap(), expected);
+    }
 }

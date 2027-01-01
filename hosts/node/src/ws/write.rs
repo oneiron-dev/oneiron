@@ -4,16 +4,15 @@ use super::closed;
 use super::encode::Prepared;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::mem;
 use tungstenite::error::ProtocolError;
 use tungstenite::{Error, Message, WebSocket};
 
 pub(super) struct Tx<S> {
     pub(super) socket: WebSocket<S>,
-    /// By kind, the two sums [`Tx::totals`] gives. Only committed when flushed whole.
+    /// By kind, raw and encoded bytes. Only committed when flushed whole.
     totals: BTreeMap<String, (u128, u128)>,
     /// Totals for envelopes written into tungstenite's outbound buffer awaiting [`Tx::flush`].
-    pending_totals: Vec<(String, u128, u128)>,
+    pending_totals: Vec<(&'static str, usize, usize)>,
 }
 
 impl<S: Read + Write> Tx<S> {
@@ -25,38 +24,39 @@ impl<S: Read + Write> Tx<S> {
         }
     }
 
-    fn commit_pending(&mut self) {
-        for (kind, raw, sent) in self.pending_totals.drain(..) {
-            let entry = self.totals.entry(kind).or_default();
-            entry.0 += raw;
-            entry.1 += sent;
+    fn commit(&mut self, kind: &str, raw: usize, sent: usize) {
+        if let Some((before, after)) = self.totals.get_mut(kind) {
+            *before += raw as u128;
+            *after += sent as u128;
+        } else {
+            self.totals
+                .insert(kind.to_owned(), (raw as u128, sent as u128));
         }
     }
 
-    /// Sends one prepared envelope as one binary message and flushes it. It counts once, under its
-    /// own kind, and only when the whole message went out.
-    pub(super) fn write(&mut self, mut packet: Prepared) -> io::Result<()> {
-        let raw_add = packet.raw as u128;
-        let sent_add = packet.bytes.len() as u128;
-        let kind = mem::take(&mut packet.kind);
-        let message = Message::binary(packet.into_bytes());
-        self.socket.send(message).map_err(socket_error)?;
+    fn commit_pending(&mut self) {
+        // Totals only count whole messages and are independent of queue order.
+        while let Some((kind, raw, sent)) = self.pending_totals.pop() {
+            self.commit(kind, raw, sent);
+        }
+    }
+
+    pub(super) fn write(&mut self, packet: Prepared<'_>) -> io::Result<()> {
+        let sent = packet.bytes.len();
+        self.socket
+            .send(Message::binary(packet.bytes))
+            .map_err(socket_error)?;
         self.commit_pending();
-        let entry = self.totals.entry(kind).or_default();
-        entry.0 += raw_add;
-        entry.1 += sent_add;
+        self.commit(packet.kind, packet.raw, sent);
         Ok(())
     }
 
-    /// Queues one prepared envelope into the WebSocket write buffer without flushing. Call
-    /// [`Tx::flush`] after writing a chunk batch or draining a ready outbound queue.
-    pub(super) fn write_buffered(&mut self, mut packet: Prepared) -> io::Result<()> {
-        let raw_add = packet.raw as u128;
-        let sent_add = packet.bytes.len() as u128;
-        let kind = mem::take(&mut packet.kind);
-        let message = Message::binary(packet.into_bytes());
-        self.socket.write(message).map_err(socket_error)?;
-        self.pending_totals.push((kind, raw_add, sent_add));
+    pub(super) fn write_buffered(&mut self, packet: Prepared<'static>) -> io::Result<()> {
+        let sent = packet.bytes.len();
+        self.socket
+            .write(Message::binary(packet.bytes))
+            .map_err(socket_error)?;
+        self.pending_totals.push((packet.kind, packet.raw, sent));
         Ok(())
     }
 
@@ -69,6 +69,7 @@ impl<S: Read + Write> Tx<S> {
 
     /// What this link sent under one kind, in bytes: the envelopes before any codec, then the
     /// message bodies that carried them. A kind never sent is zero.
+    #[cfg(test)]
     pub(super) fn totals(&self, kind: &str) -> (u128, u128) {
         self.totals.get(kind).copied().unwrap_or_default()
     }
@@ -108,7 +109,6 @@ mod tests {
         let mut peer = WebSocket::from_raw_socket(client, Role::Client, None);
         // Writes one packet and gives the message body the peer read.
         let mut cross = |kind: &str, raw: usize, bytes: Vec<u8>| {
-            let kind = kind.to_owned();
             tx.write(Prepared { kind, raw, bytes }).unwrap();
             peer.read().unwrap().into_data()
         };

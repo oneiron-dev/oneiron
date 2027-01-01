@@ -23,13 +23,15 @@
 //! - Connections that have opted into batching get bounded `sub.batch` frames. Other
 //!   connections always receive individual `sub.data` answers.
 
-use super::refused_call_for_declared;
+use super::declared_refusal;
 use crate::Host;
 use crate::ws::{self, SubBatchEntry};
 use core_base::register::Name;
 use core_gate::call::{BoundKey, ReadDeps, SubscriptionEval};
 use core_rows::scope::Place;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -211,19 +213,7 @@ pub(super) struct SubOpenBatch {
 
 impl SubOpenBatch {
     pub(super) fn verbs(&self) -> String {
-        let mut out = Vec::with_capacity(self.items.len());
-        for item in &self.items {
-            out.push(
-                item.verb()
-                    .map(|v| v.as_str().to_owned())
-                    .unwrap_or_else(|| "-".into()),
-            );
-        }
-        if out.is_empty() {
-            "-".into()
-        } else {
-            out.join("+")
-        }
+        super::ws_rpc::batch_verbs(self.items.iter().map(SubOpenItem::verb))
     }
 }
 
@@ -368,27 +358,9 @@ impl SubBook {
 
 /// Formats one `sub.data` reply JSON object matching `rpc.response` with top-level `"commit": N`.
 pub(super) fn sub_value(answered: Result<Value, NotDone>, commit: u64) -> Value {
-    let id = Value::from(1);
-    match answered {
-        Ok(value) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": value,
-            "commit": commit,
-        }),
-        Err((code, message, data)) => {
-            let mut err = json!({"code": code, "message": message});
-            if let Some(data) = data {
-                err["data"] = data;
-            }
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": err,
-                "commit": commit,
-            })
-        }
-    }
+    let mut reply = super::ws_rpc::rpc_item_value(answered);
+    reply["commit"] = commit.into();
+    reply
 }
 
 /// Formats one `sub.data` reply line: exact JSON-RPC 2.0 reply object matching `rpc.response`
@@ -437,9 +409,7 @@ impl Host {
                 disconnect,
                 deps,
             } => {
-                let (code, message, data) = refused_call_for_declared(verb, refusal, None, |k| {
-                    self.key_admitted_by_known_decl(verb, k)
-                });
+                let (code, message, data) = declared_refusal(&self.linked, verb, refusal, None);
                 EvalOutcome {
                     body: SubBody::Error {
                         code,
@@ -452,9 +422,7 @@ impl Host {
                 }
             }
             SubscriptionEval::NotSubscribable(refusal) => {
-                let (code, message, data) = refused_call_for_declared(verb, refusal, None, |k| {
-                    self.key_admitted_by_known_decl(verb, k)
-                });
+                let (code, message, data) = declared_refusal(&self.linked, verb, refusal, None);
                 EvalOutcome {
                     body: SubBody::Error {
                         code,
