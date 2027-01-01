@@ -15,7 +15,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{Answer, CompiledBody};
 use pack_entity_resolution::forms::{
-    Binding, Choice, Link, MentionAt, Need, NeedArgs, NeedOutput, ReadArgs, ReadOutput, Rung, SettleArgs,
+    Binding, Choice, Link, LinkState, MentionAt, Need, NeedArgs, NeedOutput, ReadArgs, ReadOutput, Rung, SettleArgs,
     SettleOutput, UnsettleArgs, UnsettleOutput,
 };
 use pack_entity_resolution::tag_forms::{Envelope, MadeBy, Mention, Mood, Observation, Reading};
@@ -212,27 +212,13 @@ fn spans_with_the_same_start_keep_independent_links() {
 }
 
 #[test]
-fn someone_new_keeps_authorless_roles_separate_across_observations() {
-    let mut vault = vault();
-    let first = turn(&mut vault, "my manager called");
-    let second = turn(&mut vault, "my manager wrote");
-    let called = observe(&mut vault, &first, &[(0, 10)]);
-    let wrote = observe(&mut vault, &second, &[(0, 10)]);
-    vault.tick_after(1_000);
-
-    let caller = someone_new(&mut vault, &called[0]);
-    let writer = someone_new(&mut vault, &wrote[0]);
-    assert_ne!(caller, writer);
-    assert_eq!(need_of(&mut vault, &called[0]), Need::Settled(caller));
-    assert_eq!(need_of(&mut vault, &wrote[0]), Need::Settled(writer));
-}
-
-#[test]
 fn a_link_with_no_candidate_left_takes_someone_new_or_an_entity_of_its_kind_and_a_known_link_is_taken_back() {
     let mut vault = vault();
     // A role phrase of a turn with no author: the lookup stores no candidate and makes no row.
     let said = turn(&mut vault, "my manager called");
+    let later = turn(&mut vault, "my manager wrote");
     let phrase = observe(&mut vault, &said, &[(0, 10)]);
+    let wrote = observe(&mut vault, &later, &[(0, 10)]);
     let ann = person(&mut vault, "Ann Lee");
     let other = person(&mut vault, "Cy Dunn");
     let hill = put(&mut vault, tag_stand_in::PLACE, "hill", "Dunn Hill", &[]);
@@ -246,12 +232,22 @@ fn a_link_with_no_candidate_left_takes_someone_new_or_an_entity_of_its_kind_and_
         (1, 1),
         "the row is made from the mention's own observation, and one entity is put"
     );
+    let writer = someone_new(&mut vault, &wrote[0]);
+    assert_ne!(manager, writer);
     assert_eq!(need_of(&mut vault, &phrase[0]), Need::Settled(manager));
+    assert_eq!(need_of(&mut vault, &wrote[0]), Need::Settled(writer));
 
-    // A link the lookup bound by the key is KNOWN; the take-back says "not that person" and stands over a replay.
+    let known = links(&mut vault, &sent).remove(0);
+    assert_eq!((known.rung, known.state), (Rung::ExactKey, LinkState::Suggested));
     assert_eq!(need_of(&mut vault, &named[0]), Need::Settled(ann));
     take_back(&mut vault, &named[0]);
+    let back = links(&mut vault, &sent).remove(0);
+    assert_eq!((back.rung, back.state), (Rung::Settled, LinkState::Settled));
     assert_eq!(need_of(&mut vault, &named[0]), Need::Asked { candidates: vec![] });
+    take_back(&mut vault, &named[0]);
+    let again = links(&mut vault, &sent).remove(0);
+    assert_eq!(Link { at: known.at, ..again }, known);
+    take_back(&mut vault, &named[0]);
     publish(&mut vault, &sent, observation(&[(11, 18)], Moment(1)));
     vault.tick_after(1_000);
     assert_eq!(

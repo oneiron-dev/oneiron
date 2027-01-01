@@ -282,27 +282,6 @@ fn resolve_turn_ranks_multi_candidate_matches_via_rank_by_vector() {
     }
 }
 
-#[test]
-fn a_saved_confirmation_breaks_a_name_tie_until_taken_back() {
-    let mut vault = vault();
-    let samuel = person(&mut vault, "Samuel");
-    let first = turn(&mut vault, "Sam");
-    let mention = observe(&mut vault, &first, &[(0, 3)]).remove(0);
-    vault.tick_after(1_000);
-    confirm(&mut vault, &mention, samuel);
-    person(&mut vault, "Sam");
-    let second = turn(&mut vault, "Sam called");
-    let later = observe(&mut vault, &second, &[(0, 3)]).remove(0);
-    vault.tick_after(1_000);
-    let link = links(&mut vault, &second).remove(0);
-    assert_eq!(
-        (link.binding, link.rung),
-        (Binding::Known(samuel), Rung::Hint)
-    );
-    take_back(&mut vault, &mention);
-    assert_ne!(need_of(&mut vault, &later), Need::Settled(samuel));
-}
-
 fn named(vault: &mut Vault, name: &str) -> MentionAt {
     let said = turn(vault, name);
     let mention = observe(vault, &said, &[(0, name.len() as u32)]).remove(0);
@@ -349,6 +328,8 @@ fn antecedent_hint_tie_break_is_taken_back_across_different_names() {
     confirm(&mut vault, &first, sam);
     let samantha = person(&mut vault, "Samantha");
     let independent = named(&mut vault, "Samantha");
+    let live = links(&mut vault, &independent.turn).remove(0);
+    assert_eq!((live.binding, live.rung), (Binding::Known(sam), Rung::Hint));
     let before = stored_links(&mut vault);
     for mention in [&tied, &independent] {
         let link = stored(&before, mention);
@@ -366,6 +347,9 @@ fn antecedent_hint_tie_break_is_taken_back_across_different_names() {
     let again = stored_links(&mut vault);
     assert_eq!(stored(&again, &tied).binding, Binding::Candidates(vec![]));
     assert!(matches!(need_of(&mut vault, &tied), Need::Asked { .. }));
+
+    take_back(&mut vault, &first);
+    assert_ne!(need_of(&mut vault, &independent), Need::Settled(sam));
 }
 
 #[test]

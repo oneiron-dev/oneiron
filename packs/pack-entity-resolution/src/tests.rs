@@ -157,17 +157,6 @@ fn a_link_is_served_with_no_entity_the_reader_is_not_shown_and_then_never_as_set
 }
 
 #[test]
-fn a_known_link_the_lookup_made_is_taken_back_as_not_that_entity_and_a_second_take_back_restores_it() {
-    let known = link(Binding::Known(entity(1)), Rung::ExactKey, LinkState::Suggested);
-    let back = rungs::unsettled(&known, Moment(2)).unwrap();
-    assert_eq!((&back.binding, back.state, back.rung), (&Binding::Candidates(vec![]), LinkState::Settled, Rung::Settled), "a person's answer: it stands over a replay");
-    assert_eq!(rungs::settled(&back, &Choice::Entity(entity(9)), None, true, Moment(3)).unwrap().binding, Binding::Known(entity(9)), "an entity of the label's kind is taken when no candidate is left");
-    assert_eq!(rungs::settled(&back, &Choice::Entity(entity(9)), None, false, Moment(3)), None, "and no other");
-    let again = rungs::unsettled(&back, Moment(3)).unwrap();
-    assert_eq!(Link { at: known.at, ..again }, known, "the take-back of the take-back");
-}
-
-#[test]
 fn a_role_phrase_is_my_and_one_fixed_role_word_and_nothing_else() {
     let words = role_words();
     assert_eq!(words.role_word("my manager").as_deref(), Some("manager"));
@@ -221,8 +210,11 @@ proptest! {
 
     /// The vector rung orders two or more candidates and removes none; it moves only the winner to the front.
     #[test]
-    fn the_vector_rung_removes_no_candidate(scores in prop::collection::vec(-1.0f32..1.0, 2..6), margin in 0i64..300) {
-        let candidates: Vec<(EntityId, Option<Vec<f32>>)> = scores.iter().enumerate().map(|(i, s)| (entity(i as u8), Some(vec![*s, (1.0 - s * s).max(0.0).sqrt()]))).collect();
+    fn the_vector_rung_removes_no_candidate(
+        scores in prop::collection::vec(-1.0f32..1.0, 2..6),
+        margin in 0i64..300,
+    ) {
+        let mut candidates: Vec<(EntityId, Option<Vec<f32>>)> = scores.iter().enumerate().map(|(i, s)| (entity(i as u8), Some(vec![*s, (1.0 - s * s).max(0.0).sqrt()]))).collect();
         let ids: Vec<EntityId> = candidates.iter().map(|(id, _)| *id).collect();
         if let Some(ranked) = rungs::rank_by_vector(&[1.0, 0.0], &candidates, -1.0, margin) {
             let mut sorted = ranked.clone();
@@ -233,14 +225,11 @@ proptest! {
             let rest: Vec<EntityId> = ids.iter().copied().filter(|id| *id != ranked[0]).collect();
             prop_assert_eq!(&ranked[1..], &rest[..], "the rest in their order");
         }
-    }
-
-    /// A person with no public description has no vector and outranks nobody: the rung keeps the order.
-    #[test]
-    fn a_candidate_with_no_vector_lets_the_vector_rung_order_nobody(missing in 0usize..3) {
-        let mut candidates: Vec<(EntityId, Option<Vec<f32>>)> = (0..3).map(|i| (entity(i as u8), Some(vec![1.0, i as f32]))).collect();
-        candidates[missing].1 = None;
-        prop_assert_eq!(rungs::rank_by_vector(&[1.0, 0.0], &candidates, -1.0, 0), None);
+        for missing in 0..candidates.len() {
+            let vector = candidates[missing].1.take();
+            prop_assert_eq!(rungs::rank_by_vector(&[1.0, 0.0], &candidates, -1.0, 0), None);
+            candidates[missing].1 = vector;
+        }
     }
 
     /// A contact the reader may not read counts as absent: the link served names none.
