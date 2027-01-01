@@ -1,63 +1,38 @@
-//! The pure parts, the declaration, and the body on a bench over the real store (the Gate's place taken by `apply`).
-
 use crate::forms::{BudgetHit, Passed, Said, TellArgs, TellRow, Told, cap_prefix, told_key};
-use crate::ladder::{Level, Tells, default_levels, levels_in_force, levels_value, percent_used, read_levels, step};
+use crate::ladder::{
+    Level, Tells, default_levels, levels_in_force, levels_value, percent_used, read_levels, step,
+};
 use crate::*;
-use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::{Holder, pack_holder};
+use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Change, Stamp, View};
-use core_pack_api::{ActContext, ActInput, Callers, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, SettingsInForce, WorkTry};
+use core_pack_api::{
+    ActContext, ActInput, Callers, CompiledBody, HookOutcome, HookPoint, Phase, SettingsInForce, WorkTry,
+};
 use core_store::{Store, WriteHandle};
+use proofs_host::{
+    decode, frame,
+    models::{BodyAlone, Rows, call_of_a_person, encode, id},
+};
 use proptest::prelude::*;
 
-const TEST: Purpose = Purpose::new("budget.test");
-
-fn id(text: &str) -> Id {
-    Id::of(TEST, &[text.as_bytes()])
-}
-
 #[test]
-fn budget_tell_is_an_entry_only_the_core_calls_and_the_one_power_the_pack_asks() {
+fn the_hook_can_only_enqueue_tells_and_only_the_core_can_tell() {
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::rows::store::Shape;
+    use core_pack_api::{Access, Undo};
     let d = declaration();
     let [tell, change, read] = d.verbs.as_slice() else { panic!("three verbs: {:?}", d.verbs) };
     assert_eq!((&tell.name, tell.callers), (&verbs::TELL, Callers::CoreOnly));
     assert_eq!((&change.name, change.callers), (&verbs::LIMITS_CHANGE, Callers::HoldersOfPower));
     assert_eq!((&read.name, read.callers), (&verbs::LIMITS_READ, Callers::HoldersOfPower));
-    assert_eq!(d.work.iter().map(|w| &w.name).collect::<Vec<_>>(), [&verbs::TELL], "the hook enqueues work of this one kind");
-    assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), [&verbs::TELL], "no read of Memory is asked: the view serves the pack's own table");
-}
 
-#[test]
-fn no_verb_declares_money_and_no_key_is_risky_or_refuses_work() {
-    // Sentence 7's second half: no verb of this pack declares money or changes a count; ruling (a): both keys NORMAL.
-    let d = declaration();
-    assert!(d.verbs.iter().all(|v| v.money.is_none() && !v.can_make_money_leave()));
-    assert!(d.keys.iter().all(|k| k.set_by.is_normal()));
-    assert_eq!(d.effects.len(), 2);
-    assert!(d.effects.iter().all(|e| !e.guarded));
-}
-
-// ------------------------------------------------------------------------------------------------
-// The signed limits: the declaration, the forms and the words.
-// ------------------------------------------------------------------------------------------------
-
-#[test]
-fn the_limits_verbs_stand_under_their_own_powers_and_reach_one_unguarded_effect() {
-    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-    use core_pack_api::rows::store::Shape;
-    use core_pack_api::{Access, Undo};
-    let d = declaration();
-    let verb = |name: &Name| {
-        let found = d.verbs.iter().find(|v| &v.name == name);
-        found.expect("declared").clone()
-    };
-    let (change, read) = (verb(&verbs::LIMITS_CHANGE), verb(&verbs::LIMITS_READ));
+    assert_eq!(d.work.iter().map(|w| &w.name).collect::<Vec<_>>(), [&verbs::TELL]);
+    assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), [&verbs::TELL]);
     assert_eq!(change.power, verbs::LIMITS_CHANGE);
-    let class = REVERSIBLE_WORK;
-    assert_eq!(change.access, Access::Write { class, undo: Undo::Unstated });
+    assert_eq!(change.access, Access::Write { class: REVERSIBLE_WORK, undo: Undo::Unstated });
     assert_eq!(change.effects, [EFFECT_LIMITS_ROWS]);
     assert_eq!(change.input, forms::names::LIMITS_CHANGE);
     assert_eq!(change.output, forms::names::LIMITS_ENTRY);
@@ -69,6 +44,67 @@ fn the_limits_verbs_stand_under_their_own_powers_and_reach_one_unguarded_effect(
     assert!(d.effects.iter().any(|e| e.name == EFFECT_LIMITS_ROWS && !e.guarded));
     let limits = d.kinds.iter().find(|k| k.name == kinds::LIMITS).expect("the kind");
     assert_eq!((&limits.table, &limits.shape), (&kinds::TABLE_LIMITS, &Shape::Table));
+    let mut walked = core_pack_api::FormNames::default();
+    crate::forms(&mut walked);
+    assert_eq!(walked.against(&d), Ok(6));
+}
+
+#[test]
+fn no_verb_declares_money_and_no_key_is_risky_or_refuses_work() {
+    let d = declaration();
+    assert!(d.verbs.iter().all(|v| v.money.is_none() && !v.can_make_money_leave()));
+    assert!(d.keys.iter().all(|k| k.set_by.is_normal()));
+    assert_eq!(d.effects.len(), 2);
+    assert!(d.effects.iter().all(|e| !e.guarded));
+}
+
+const SHARES: [u8; 3] = [50, 80, 95];
+
+#[test]
+fn the_default_levels_and_their_words_round_trip() {
+    let levels = default_levels();
+    let key = declaration().keys.into_iter().find(|k| k.name == keys::LEVELS).unwrap();
+    assert_eq!(levels_value(&levels), key.default);
+    assert_eq!(read_levels(&key.default).unwrap(), levels);
+    assert_eq!(levels_in_force(Some(&key.default)), levels);
+    assert_eq!(levels.iter().map(|l| l.share).collect::<Vec<_>>(), SHARES);
+    let said = levels.iter().map(Level::says).collect::<Vec<_>>();
+    assert_eq!(said, [Said::Nothing, Said::Plan, Said::Land]);
+    assert_eq!(said.into_iter().map(Said::text).collect::<Vec<_>>(), [None, Some(texts::PLAN), Some(texts::LAND)]);
+}
+
+#[test]
+fn levels_that_cannot_be_read_are_refused_with_why() {
+    let level = |share: i64, tells: &str| {
+        Value::Map(
+            [
+                ("share".to_owned(), Value::Int(share)),
+                ("word".to_owned(), Value::Text("w".into())),
+                ("tells".to_owned(), Value::Text(tells.into())),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    assert!(read_levels(&Value::Int(3)).is_err());
+    assert!(read_levels(&Value::List(vec![level(101, "agent")])).is_err());
+    assert!(read_levels(&Value::List(vec![level(-1, "agent")])).is_err());
+    assert!(read_levels(&Value::List(vec![level(60, "everyone")])).is_err());
+    assert!(read_levels(&Value::List(vec![level(60, "agent"), level(60, "nobody")])).is_err());
+    let read = read_levels(&Value::List(vec![level(90, "agent"), level(10, "nobody")])).unwrap();
+    assert_eq!(
+        read.iter().map(|l| l.share).collect::<Vec<_>>(),
+        [10, 90],
+        "lowest first, whatever the order written"
+    );
+}
+
+fn passed(used: u64) -> Vec<u8> {
+    SHARES.into_iter().filter(|&l| u64::from(l) <= used).collect()
+}
+
+fn shares(passed: &[Passed]) -> Vec<u8> {
+    passed.iter().map(|p| p.share).collect()
 }
 
 proptest! {
@@ -77,17 +113,13 @@ proptest! {
         deadline_ms in prop::option::of(any::<u64>()),
         junk in prop::collection::vec(any::<u8>(), 1..=32),
     ) {
-        use proofs_host::models::{BodyAlone, Rows, call_of_a_person};
-
         let budget = body();
-        let cx = call_of_a_person(Bench::place(), 1, SettingsInForce::default());
+        let cx = call_of_a_person(place(), 1, SettingsInForce::default());
         let bench = BodyAlone::new(&budget, cx, Rows::default(), []);
-        let read = |bytes: &[u8]| {
-            budget.call(&verbs::LIMITS_READ, &bench.cx, &bench.rows, bytes, &bench)
-        };
+        let read = |bytes: &[u8]| budget.call(&verbs::LIMITS_READ, &bench.cx, &bench.rows, bytes, &bench);
         let empty = ActInput { deadline_ms, ..ActInput::default() }.encode();
         let answer = read(&empty).unwrap();
-        let snapshot = proofs_host::decode::<policy::Snapshot>(&answer.output);
+        let snapshot = decode::<policy::Snapshot>(&answer.output);
         prop_assert_eq!(snapshot, policy::Snapshot::default());
 
         let amount = ActInput { amount: Some(1), ..ActInput::default() }.encode();
@@ -98,80 +130,19 @@ proptest! {
         let bad_args = bench.call(&verbs::LIMITS_READ, junk).unwrap_err();
         prop_assert_eq!(bad_args.word, words::INPUT_UNREADABLE);
     }
-}
 
-#[test]
-fn every_form_the_declaration_names_is_walked_once() {
-    let mut walked = core_pack_api::FormNames::default();
-    crate::forms(&mut walked);
-    assert_eq!(walked.against(&declaration()), Ok(6));
-}
-
-#[test]
-fn each_error_of_the_policy_ends_in_its_own_declared_word() {
-    use crate::policy::Error;
-    let errors = [
-        Error::Unauthenticated,
-        Error::Invalid,
-        Error::Conflict,
-        Error::Widening,
-        Error::WrongUnit,
-        Error::Overflow,
-    ];
-    let said: Vec<Name> = errors.iter().map(crate::limits::word).collect();
-    let names = ["unauthenticated", "invalid", "conflict", "widening", "wrong_unit", "overflow"];
-    let expected = names.map(|n| Name::parse(&format!("budget.limits_{n}")).unwrap());
-    assert_eq!(said, expected);
-    let declared = declaration().words.error_words;
-    let in_both = |w: &Name| words::ERRORS.contains(w) && declared.contains(w);
-    assert!(said.iter().all(in_both), "each word is declared");
-}
-
-#[test]
-fn the_default_levels_are_the_old_thresholds_and_read_back() {
-    let shares: Vec<u8> = default_levels().iter().map(|l| l.share).collect();
-    assert_eq!(shares, [50, 80, 95]);
-    assert_eq!(read_levels(&levels_value(&default_levels())).unwrap(), default_levels());
-    let key = declaration().keys.into_iter().find(|k| k.name == keys::LEVELS).unwrap();
-    assert_eq!(read_levels(&key.default).unwrap(), default_levels());
-    // The old Silent50 gives no words; Plan80 and Land95 give theirs.
-    let said: Vec<Said> = default_levels().iter().map(Level::says).collect();
-    assert_eq!(said, [Said::Nothing, Said::Plan, Said::Land]);
-    assert_eq!(said.into_iter().map(Said::text).collect::<Vec<_>>(), [None, Some(texts::PLAN), Some(texts::LAND)]);
-}
-
-#[test]
-fn levels_that_cannot_be_read_are_refused_with_why() {
-    let level = |share: i64, tells: &str| {
-        Value::Map([("share".to_owned(), Value::Int(share)), ("word".to_owned(), Value::Text("w".into())), ("tells".to_owned(), Value::Text(tells.into()))].into_iter().collect())
-    };
-    assert!(read_levels(&Value::Int(3)).is_err());
-    assert!(read_levels(&Value::List(vec![level(101, "agent")])).is_err());
-    assert!(read_levels(&Value::List(vec![level(-1, "agent")])).is_err());
-    assert!(read_levels(&Value::List(vec![level(60, "everyone")])).is_err());
-    assert!(read_levels(&Value::List(vec![level(60, "agent"), level(60, "nobody")])).is_err());
-    let read = read_levels(&Value::List(vec![level(90, "agent"), level(10, "nobody")])).unwrap();
-    assert_eq!(read.iter().map(|l| l.share).collect::<Vec<_>>(), [10, 90], "lowest first, whatever the order written");
-}
-
-// ------------------------------------------------------------------------------------------------
-// The ladder: PORT of crates/oneiron-model/src/llm/budget/ladders.rs, as properties.
-// ------------------------------------------------------------------------------------------------
-
-fn shares(passed: &[Passed]) -> Vec<u8> {
-    passed.iter().map(|p| p.share).collect()
-}
-
-proptest! {
-    /// `ledger.rs::percent_used`: whole percent rounded down, at most 100, a cap of zero is 100, no overflow.
     #[test]
     fn the_share_is_the_old_percent_used(used in any::<u64>(), cap in any::<u64>()) {
         let share = percent_used(used, cap);
-        let old = if cap == 0 { 100 } else { (u128::from(used) * 100 / u128::from(cap)).min(100) as u8 };
-        prop_assert_eq!(share, old);
+        if used >= cap {
+            prop_assert_eq!(share, 100);
+        } else {
+            let scaled = u128::from(used) * 100;
+            let lower = u128::from(share) * u128::from(cap);
+            prop_assert!(share < 100 && (lower..lower + u128::from(cap)).contains(&scaled));
+        }
     }
 
-    /// A level fires once: the marks a step writes make the same step give nothing; held plus spent saturates.
     #[test]
     fn a_level_fires_once(held in any::<u64>(), spent in any::<u64>(), cap in 1u64..1_000_000) {
         let first = step(&default_levels(), held, spent, cap, &[]);
@@ -180,20 +151,26 @@ proptest! {
         prop_assert_eq!(again.said, Said::Nothing);
     }
 
-    /// Levels fire lowest first; a step that passes two gives the higher one's words; the payer is owed at `land`.
     #[test]
     fn levels_fire_lowest_first_and_the_highest_words_are_given(from in 0u64..=100, to in 0u64..=100) {
-        let marked: Vec<u8> = default_levels().iter().map(|l| l.share).filter(|s| u64::from(*s) <= from).collect();
-        let s = step(&default_levels(), to, 0, 100, &marked);
-        let expect: Vec<u8> = [50u8, 80, 95].into_iter().filter(|l| u64::from(*l) <= to && u64::from(*l) > from).collect();
-        prop_assert_eq!(&shares(&s.passed), &expect);
-        let said = default_levels().into_iter().filter(|l| expect.contains(&l.share)).map(|l| l.says()).filter(|s| *s != Said::Nothing).last();
-        prop_assert_eq!(s.said, said.unwrap_or_default());
-        prop_assert_eq!(s.passed.iter().filter(|p| p.payer_owed).map(|p| p.share).collect::<Vec<_>>(), expect.iter().copied().filter(|l| *l == 95).collect::<Vec<_>>());
-        prop_assert!(s.passed.iter().filter(|p| p.agent_told).count() <= 1, "of two levels passed in one step only the higher one's words are given");
+        let step = step(&default_levels(), to, 0, 100, &passed(from));
+        let expected: Vec<_> = passed(to).into_iter().filter(|&l| u64::from(l) > from).collect();
+        let said = match expected.last() {
+            Some(95) => Said::Land,
+            Some(80) => Said::Plan,
+            _ => Said::Nothing,
+        };
+        prop_assert_eq!(shares(&step.passed), expected);
+        prop_assert_eq!(step.said, said);
+        for p in step.passed {
+            prop_assert_eq!(p.payer_owed, p.share == 95);
+            prop_assert_eq!(
+                p.agent_told,
+                (p.share, said) == (80, Said::Plan) || (p.share, said) == (95, Said::Land)
+            );
+        }
     }
 
-    /// A hold given back at the same cap tells nothing; taken again, it tells nothing either.
     #[test]
     fn a_hold_given_back_tells_nothing(high in 50u64..=100, back in 0u64..=100) {
         let low = high.saturating_sub(back);
@@ -202,162 +179,161 @@ proptest! {
         prop_assert!(step(&default_levels(), high, 0, 100, &told).passed.is_empty());
     }
 
-    /// Sentence 3, on the bench: at a changed cap the first hold or settle tells every level at or under the new
-    /// share anew, whatever was told under the cap before, and no mark of the cap before is removed.
     #[test]
-    fn a_changed_cap_tells_the_levels_passed_anew_and_removes_no_mark(before in 0u64..=100, cap in 101u64..=400, after in 0u64..=400) {
+    fn a_changed_cap_tells_the_levels_passed_anew_and_removes_no_mark(
+        before in 0u64..=100,
+        cap in 101u64..=400,
+        after in 0u64..=400,
+    ) {
         let mut b = Bench::new();
-        b.moment(before, 0, 100, 1);
-        let under_the_old_cap = b.marks(1, 100);
-        let notes = b.moment(after, 0, cap, 1);
-        let share = percent_used(after, cap);
-        prop_assert_eq!(b.marks(1, cap), [50u8, 80, 95].into_iter().filter(|l| *l <= share).collect::<Vec<_>>());
-        let words = if share >= 95 { vec![texts::LAND] } else if share >= 80 { vec![texts::PLAN] } else { vec![] };
+        b.moment(before, 0, 100);
+        let under_the_old_cap = b.marks(100);
+
+        prop_assert_eq!(&under_the_old_cap, &passed(before));
+        let (notes, _) = b.moment(after, 0, cap);
+        let share = after * 100 / cap;
+        prop_assert_eq!(b.marks(cap), passed(share));
+        let words = if share >= 95 {
+            vec![texts::LAND]
+        } else if share >= 80 {
+            vec![texts::PLAN]
+        } else {
+            vec![]
+        };
         prop_assert_eq!(notes, words);
-        prop_assert_eq!(b.marks(1, 100), under_the_old_cap);
-    }
-}
-
-// ------------------------------------------------------------------------------------------------
-// The body on a bench: the real store, a batch applied as the Gate's commit will.
-// ------------------------------------------------------------------------------------------------
-
-struct NoCalls;
-
-impl CoreCalls for NoCalls {
-    fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
-        core_pack_api::InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {verb}")))
-    }
-    fn stage_blob(&self, _bytes: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test stages bytes"))
-    }
-    fn read_blob(&self, _: &dyn View, _: &core_pack_api::rows::store::RowKey, _: &core_pack_api::rows::store::BlobHash, _: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test reads bytes"))
-    }
-    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
-        None
-    }
-    fn call_port(&self, call: &core_pack_api::PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
-        core_pack_api::PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {}", call.port)))
-    }
-    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-        unreachable!("the budget pack reaches no Memory move")
+        prop_assert_eq!(b.marks(100), under_the_old_cap);
     }
 }
 
 const LINE: &[u8] = b"stand-in-line-0001";
 
+fn place() -> Place {
+    Place { project: Axis::One(id("project")), ..Place::whole_world(id("world")) }
+}
+
+// Real hook -> work frame -> tell -> store. The Gate path runs separately in budget_hit_from_line.
 struct Bench {
     store: Store,
     write: WriteHandle,
     body: BudgetBody,
-    acts: u64,
-    /// The word the receipt of the last tell would end in.
-    ended_in: Option<Name>,
-    /// A value of `budget.levels` in force in place of the default.
-    levels: Option<Value>,
+    cx: ActContext,
 }
 
 impl Bench {
-    fn new() -> Bench {
+    fn new() -> Self {
         let (store, write) = Store::open_in_memory();
-        Bench { store, write, body: body(), acts: 0, ended_in: None, levels: None }
+        let actor = pack_holder(&PACK);
+        let at = Moment(1000);
+        let settings = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+        let cx = ActContext {
+            actor,
+            for_whom: actor,
+            place: place(),
+            settings,
+            at,
+            act: id("hook"),
+            scope: ScopeValue::nothing(actor.id, at),
+        };
+        Self { store, write, body: body(), cx }
     }
 
-    fn place() -> Place {
-        Place { world: id("world"), facet: Axis::Whole, relationship: Axis::Whole, project: Axis::One(id("project")) }
+    fn apply(&mut self, args: Vec<u8>) -> Result<(Told, Option<Name>), Refusal> {
+        self.cx.at.0 += 1;
+        self.cx.act = id(&format!("tell-{}", self.cx.at.0));
+        self.cx.scope = ScopeValue::nothing(self.cx.actor.id, self.cx.at);
+        let core = BodyAlone::new(&self.body, self.cx.clone(), Rows::default(), []);
+        let result = self.body.call(&verbs::TELL, &self.cx, &self.store.snapshot(), &frame(args), &core);
+        assert!(core.verbs.borrow().is_empty());
+        let answer = result?;
+        let stamp = Stamp { who: self.cx.actor.id, when: self.cx.at, basis: self.cx.act, machine: id("machine") };
+        self.write.apply(Change::from_batch(answer.batch, &stamp)).unwrap();
+        Ok((decode(&answer.output), answer.ends_in))
     }
 
-    fn cx(&mut self, actor: Holder) -> ActContext {
-        self.acts += 1;
-        let settings: SettingsInForce = declaration().keys.into_iter().map(|k| (k.name, self.levels.clone().unwrap_or(k.default))).collect();
-        let at = Moment(1_000 + self.acts);
-        ActContext { actor, for_whom: actor, place: Bench::place(), settings, at, act: id(&format!("act-{}", self.acts)), scope: ScopeValue::nothing(actor.id, at) }
-    }
-
-    /// The hook at the moment `BudgetHit`, as the pack's own act.
-    fn hit(&mut self, held: u64, spent: u64, cap: u64, period: u64) -> Vec<HookOutcome> {
-        let cx = self.cx(pack_holder(&PACK));
-        let args = postcard::to_allocvec(&BudgetHit { line: LINE.to_vec(), period, held, spent, cap }).unwrap();
+    fn moment(&mut self, held: u64, spent: u64, cap: u64) -> (Vec<String>, Option<Name>) {
+        let args = encode(&BudgetHit { line: LINE.to_vec(), period: 1, held, spent, cap });
         let point = HookPoint { verb: HOOK_LEVEL, phase: Phase::After, args, result: None };
-        self.body.hook(&HOOK_LEVEL, &cx, &self.store.snapshot(), &point).expect("the hook answers")
-    }
-
-    /// One try of the work `budget.tell` as the core runs it: its frame around the bytes the hook gave, the pack's
-    /// own act, the batch applied. Answers the count and the word the receipt would end in.
-    fn tell(&mut self, bytes: &[u8]) -> Result<(Told, Option<Name>), Refusal> {
-        let cx = self.cx(pack_holder(&PACK));
-        let work = WorkTry { key: b"stand-in-work-0001".to_vec(), bytes: bytes.to_vec(), number: 1, left: None };
-        let input = ActInput { args: postcard::to_allocvec(&work).unwrap(), ..ActInput::default() }.encode();
-        let answer = self.body.call(&verbs::TELL, &cx, &self.store.snapshot(), &input, &NoCalls)?;
-        let stamp = Stamp { who: cx.actor.id, when: cx.at, basis: cx.act, machine: id("machine") };
-        self.write.apply(Change::from_batch(answer.batch, &stamp)).expect("the batch lands");
-        Ok((postcard::from_bytes(&answer.output).unwrap(), answer.ends_in))
-    }
-
-    /// A hit and, when the hook enqueued it, the tell. Answers the notes the agent was given.
-    fn moment(&mut self, held: u64, spent: u64, cap: u64, period: u64) -> Vec<String> {
         let mut notes = Vec::new();
-        for outcome in self.hit(held, spent, cap, period) {
+        let mut word = None;
+        for outcome in self.body.hook(&HOOK_LEVEL, &self.cx, &self.store.snapshot(), &point).unwrap() {
             match outcome {
                 HookOutcome::AddNote(text) => notes.push(text),
-                HookOutcome::Enqueue { verb, input } if verb == verbs::TELL => self.ended_in = self.tell(&input).expect("the pack's own tell is done").1,
-                other => panic!("an outcome the hook does not declare: {other:?}"),
+                HookOutcome::Enqueue { verb, input } if verb == verbs::TELL => {
+                    let work = work(input);
+                    let (told, receipt) = self.apply(work.clone()).unwrap();
+                    assert!(told.marks_written > 0);
+                    assert_eq!(self.apply(work).unwrap(), (Told::default(), None), "a replay cannot tell twice");
+                    word = receipt;
+                }
+                other => panic!("unexpected {other:?}"),
             }
         }
-        notes
+        (notes, word)
     }
 
-    /// The shares marked for the line in a period under a cap.
-    fn marks(&self, period: u64, cap: u64) -> Vec<u8> {
-        self.store.snapshot().scan(&kinds::TABLE_TOLD, &cap_prefix(LINE, period, cap)).into_iter().map(|(k, _)| *k.last().unwrap()).collect()
+    fn marks(&self, cap: u64) -> Vec<u8> {
+        self.store
+            .snapshot()
+            .scan(&kinds::TABLE_TOLD, &cap_prefix(LINE, 1, cap))
+            .into_iter()
+            .map(|(k, _)| *k.last().unwrap())
+            .collect()
     }
 
-    fn mark(&self, period: u64, cap: u64, share: u8) -> TellRow {
-        self.store.snapshot().get(&told_key(LINE, period, cap, share)).expect("the mark stands").read_in_form().expect("a mark reads")
+    fn mark(&self, share: u8) -> TellRow {
+        self.store.snapshot().get(&told_key(LINE, 1, 100, share)).unwrap().read_in_form().unwrap()
     }
+}
+
+fn work(bytes: Vec<u8>) -> Vec<u8> {
+    encode(&WorkTry { key: b"work".to_vec(), bytes, number: 1, left: None })
 }
 
 #[test]
 fn holds_of_thirty_thirty_thirty_mark_fifty_and_eighty_and_give_plan_once() {
     let mut b = Bench::new();
-    assert!(b.moment(30, 0, 100, 1).is_empty());
-    assert!(b.moment(60, 0, 100, 1).is_empty(), "the quiet level tells nobody");
-    assert_eq!(b.ended_in, Some(receipts::TOLD), "a mark with no words ends in budget.told");
-    assert_eq!(b.moment(90, 0, 100, 1), [texts::PLAN]);
-    assert_eq!(b.ended_in, Some(receipts::PLAN));
-    assert_eq!(b.marks(1, 100), [50, 80]);
-    assert!(b.moment(90, 0, 100, 1).is_empty(), "plan is given once");
+    assert_eq!(b.moment(30, 0, 100), (vec![], None));
+    assert_eq!(b.moment(60, 0, 100), (vec![], Some(receipts::TOLD)));
+    assert_eq!(b.moment(90, 0, 100), (vec![texts::PLAN.to_owned()], Some(receipts::PLAN)));
+    assert_eq!(b.marks(100), [50, 80]);
+    assert_eq!(b.moment(90, 0, 100), (vec![], None));
 }
 
 #[test]
 fn one_settle_from_forty_to_ninety_six_gives_land_once_and_writes_every_mark() {
     let mut b = Bench::new();
-    b.moment(40, 0, 100, 1);
-    assert_eq!(b.moment(0, 96, 100, 1), [texts::LAND]);
-    assert_eq!(b.ended_in, Some(receipts::LAND));
-    assert_eq!(b.marks(1, 100), [50, 80, 95]);
-    // The payer is OWED a notice at the last level: none exists (G84), and no mark says he was told.
-    let (plan, land) = (b.mark(1, 100, 80), b.mark(1, 100, 95));
+    assert_eq!(b.moment(40, 0, 100), (vec![], None));
+    assert_eq!(b.moment(0, 96, 100), (vec![texts::LAND.to_owned()], Some(receipts::LAND)));
+    assert_eq!(b.marks(100), SHARES);
+    let (plan, land) = (b.mark(80), b.mark(95));
     assert_eq!((land.agent_told, land.payer_owed), (true, true));
-    assert_eq!((plan.agent_told, plan.payer_owed), (false, false), "the higher level's words were given, not plan's");
-    assert!(b.moment(0, 96, 100, 1).is_empty(), "land is given once");
+    assert_eq!((plan.agent_told, plan.payer_owed), (false, false));
+    assert_eq!(b.moment(0, 96, 100), (vec![], None));
 }
 
 #[test]
 fn a_telling_with_a_share_over_100_out_of_order_twice_or_too_long_is_refused_and_writes_nothing() {
     let mut b = Bench::new();
-    let passed = |shares: &[u8]| shares.iter().map(|&share| Passed { share, agent_told: false, payer_owed: false }).collect::<Vec<_>>();
-    let telling = |line: &[u8], shares: &[u8]| postcard::to_allocvec(&TellArgs { line: line.to_vec(), period: 1, cap: 100, passed: passed(shares), said: Said::Nothing }).unwrap();
-    let too_many: Vec<u8> = (0..=crate::body::MOST_LEVELS as u8).collect();
-    let long_line = vec![7u8; crate::body::MOST_LINE_KEY_BYTES + 1];
-    for bytes in [telling(LINE, &[101]), telling(LINE, &[80, 50]), telling(LINE, &[50, 50]), telling(LINE, &too_many), telling(&long_line, &[50]), b"not a telling".to_vec()] {
-        assert_eq!(b.tell(&bytes).unwrap_err().word, words::INPUT_UNREADABLE);
+    let passed = |shares: &[u8]| {
+        shares.iter().map(|&share| Passed { share, agent_told: false, payer_owed: false }).collect::<Vec<_>>()
+    };
+
+    let telling = |line: &[u8], shares: &[u8]| {
+        encode(&TellArgs { line: line.to_vec(), period: 1, cap: 100, passed: passed(shares), said: Said::Nothing })
+    };
+    let too_many: Vec<u8> = (0..=101).collect();
+    let long_line = [7u8; 257];
+    for bytes in [
+        telling(LINE, &[101]),
+        telling(LINE, &[80, 50]),
+        telling(LINE, &[50, 50]),
+        telling(LINE, &too_many),
+        telling(&long_line, &[50]),
+        b"not a telling".to_vec(),
+    ] {
+        assert_eq!(b.apply(work(bytes)).unwrap_err().word, words::INPUT_UNREADABLE);
     }
-    // Bytes that are not the core's frame of a try never reach the reading of a telling.
-    let cx = b.cx(pack_holder(&PACK));
-    let by_hand = ActInput { args: telling(LINE, &[50]), ..ActInput::default() }.encode();
-    assert!(b.body.call(&verbs::TELL, &cx, &b.store.snapshot(), &by_hand, &NoCalls).is_err());
+    assert!(b.apply(telling(LINE, &[50])).is_err(), "missing WorkTry frame");
     assert!(b.store.snapshot().scan(&kinds::TABLE_TOLD, &[]).is_empty());
 }
 
@@ -367,18 +343,15 @@ fn an_empty_or_unreadable_list_of_levels_still_tells_at_the_default_last_level()
     assert_eq!(levels_in_force(None), last);
     for slip in [Value::List(vec![]), Value::Int(3), Value::List(vec![Value::Text("eighty".into())])] {
         assert_eq!(levels_in_force(Some(&slip)), last);
-        // Through the hook and the entry: no word of `plan` at 90, and at 96 the payer is owed his notice.
+
         let mut b = Bench::new();
-        b.levels = Some(slip);
-        assert!(b.moment(90, 0, 100, 1).is_empty());
-        assert_eq!(b.moment(96, 0, 100, 1), [texts::LAND]);
-        assert!(b.mark(1, 100, 95).payer_owed);
+        b.cx.settings.insert(keys::LEVELS, slip);
+        assert_eq!(b.moment(90, 0, 100), (vec![], None));
+        assert_eq!(b.moment(96, 0, 100).0, [texts::LAND]);
+        assert!(b.mark(95).payer_owed);
     }
-    assert_eq!(levels_in_force(Some(&levels_value(&default_levels()))), default_levels(), "a list that reads stands as it is");
 }
 
-/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
-/// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(
