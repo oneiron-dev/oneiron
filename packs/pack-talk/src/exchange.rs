@@ -233,40 +233,14 @@ fn tool(input: &mut &str, id: &str, name: Option<&str>) -> Option<ExchangePart> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{MessageSeen, PartArgs};
-    use crate::tests::{LIMITS, ask, placing, room};
-    use crate::turn_plan::{Limits, plan_post};
+    use crate::tests::planned_turn;
 
     fn split(question: &str, answer: &str, split_at: usize) -> TurnSeen {
-        let source = format!(
-            "[oneiron.exchange/1]\nexternal text {}:{question}",
-            question.len()
-        );
-        let mut post = ask(1, 1, 1, placing(None), &source);
-        post.parts.push(PartArgs {
-            text: format!("\nlead text {}:{answer}\nend 0:", answer.len()),
-            quote: None,
-        });
-        let limits = Limits { split_at, ..LIMITS };
-        let plan = plan_post(&room(), &post, limits).unwrap();
-        let messages = plan
-            .messages
-            .into_iter()
-            .map(|m| MessageSeen {
-                message: m.id,
-                row: m.row,
-                text: Some(m.text),
-                reactions: Vec::new(),
-            })
-            .collect();
-        TurnSeen {
-            turn: plan.turn,
-            row: plan.new_turn.unwrap(),
-            messages,
-            end: End::Complete,
-            answered: None,
-            reactions: Vec::new(),
-        }
+        let parts = [
+            format!("[oneiron.exchange/1]\nexternal text {}:{question}", question.len()),
+            format!("\nlead text {}:{answer}\nend 0:", answer.len()),
+        ];
+        planned_turn(parts, split_at)
     }
 
     #[test]

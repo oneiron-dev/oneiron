@@ -1,19 +1,20 @@
 //! A watch rule of the Owner's Setting `talk.watch.rules` makes a lead's wake due by the samples its one reader makes of
 //! a note's count (`talk.watch.sample`): once for each episode or civil slot, and never by a bare call.
 
-use super::laboratory::entity_writer::{Entity, EntityWriter};
 use super::laboratory::*;
+use crate::entity_writer::{Entity, entities};
 use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use pack_talk::forms::*;
-use pack_talk::{keys, kinds, powers, verbs, words};
+use pack_talk::{keys, kinds, powers, verbs};
+use proofs_host::KEPT_ASIDE;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const PUT: Name = Name::new("notes.put");
 
-struct Lane {
+pub(super) struct Lane {
     lab: Lab,
     carrier: LetIn,
     reader: LetIn,
@@ -21,15 +22,17 @@ struct Lane {
 }
 
 impl Lane {
-    fn open() -> Lane {
-        let notes = EntityWriter::of("notes", Name::new("notes.note"));
-        let mut lab = Lab::with(
-            pack_talk::declaration(),
-            Build::default().with_pack(notes.0.clone(), notes),
-        );
+    pub(super) fn open() -> Lane {
+        let notes = entities("notes", Name::new("notes.note"));
+        let mut lab = Lab::with(pack_talk::declaration(), notes.install(Build::default()));
+        // This carrier relies on the roster check and has no read Grant.
+        let carrier = lab.agent("carrier", &[powers::WAKE_READ, powers::WAKE_TAKE]);
+        Self::new(lab, carrier)
+    }
+
+    pub(super) fn new(mut lab: Lab, carrier: LetIn) -> Lane {
         Lane {
-            // It holds no power to read: the core's check of the room's roster answers for it.
-            carrier: lab.agent("carrier", &[powers::WAKE_READ, powers::WAKE_TAKE]),
+            carrier,
             reader: lab.agent("reader", &[powers::WATCH_SAMPLE, READ]),
             lead: lab.person("lead"),
             lab,
@@ -50,12 +53,14 @@ impl Lane {
 
     /// The Owner's note `origin` with this count: a sample of it as the rule's reader makes it.
     fn note(&mut self, rule: &str, origin: &str, tag: &str, count: i64) -> Sample {
-        let field = |name: &str, value: String| (name.to_string(), value);
         let entity = Entity {
             origin: format!("note:{origin}").into(),
             label: origin.into(),
-            fields: [field("tags", tag.into()), field("count", count.to_string())].into(),
-            text: String::new(),
+            fields: [
+                ("tags".into(), tag.into()),
+                ("count".into(), count.to_string()),
+            ]
+            .into(),
         };
         let subject: Id = self.lab.done(None, PUT, &entity);
         let row = &self.lab.rows(&TABLE_ENTITY)[&RowKey::by_id(TABLE_ENTITY, subject)];
@@ -95,17 +100,14 @@ impl Lane {
         let read = self.read();
         read.line == "nothing due" && read.watch_ids.is_empty()
     }
-}
-
-/// A resumed clock with one sampled hit and no timer or room turn.
-pub(super) fn watch_only_wake() -> (Lab, LetIn, LetIn) {
-    let mut lane = Lane::open();
-    lane.lab.enrol(60, 2);
-    lane.note("", "resumed", "wake-pause", 0);
-    let rule = lane.rule("inbox", 3, json!({}));
-    lane.lab.set(keys::WATCH_RULES, json!([rule]));
-    lane.count("inbox", "waiting", 5);
-    (lane.lab, lane.lead, lane.carrier)
+    pub(super) fn inbox_hit(mut self, gap: u64, per_hour: u64) -> (Lab, LetIn, LetIn, Id) {
+        self.lab.enrol(gap, per_hour);
+        self.note("", "resumed", "wake-pause", 0);
+        let rule = self.rule("inbox", 3, json!({}));
+        self.lab.set(keys::WATCH_RULES, json!([rule]));
+        let sample = self.count("inbox", "waiting", 5);
+        (self.lab, self.lead, self.carrier, sample.subject)
+    }
 }
 
 #[test]

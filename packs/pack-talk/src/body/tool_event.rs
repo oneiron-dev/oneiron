@@ -302,16 +302,5 @@ mod tests {
                 prop_assert_ne!(ta, tb);
             }
         }
-
-        #[test]
-        fn canonical_id_hex_roundtrips_and_rejects_uppercase(raw in any::<[u8; 16]>()) {
-            let id = Id::of(P, &[b"occ", &raw]);
-            let lower = id.to_hex();
-            prop_assert_eq!(parse_canonical_id_hex(&lower), Some(id));
-            let upper = lower.to_ascii_uppercase();
-            if upper != lower {
-                prop_assert_eq!(parse_canonical_id_hex(&upper), None);
-            }
-        }
     }
 }

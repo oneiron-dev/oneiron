@@ -1,5 +1,4 @@
-//! The Owner's word on the wakes of a place (a note `paused` or `resumed`): on a place he wakes by hand the newest word
-//! stands; on one he enrolled for the clock (`talk.wake.clock`) wakes run only while his resume is the last decision.
+//! A clock enrolment suspends wakes until the Owner's last decision is to resume.
 
 mod laboratory;
 
@@ -26,11 +25,10 @@ impl Clock {
         let (lead, carrier) = (lab.lead("lead"), lab.carrier("carrier"));
         Clock { lab, lead, carrier }
     }
-    /// The lead sets a wake whose time has come.
-    fn timer(&mut self) -> Id {
+    fn timer(&mut self) {
         let text = "the next wake's reason: check the totals";
         self.lab
-            .note(Some(self.lead.key), "wake not before 1", &["wake"], text)
+            .note(Some(self.lead.key), "wake not before 1", &["wake"], text);
     }
     /// Every read and take says `paused` and takes nothing, also in a vault opened anew.
     fn shut(&mut self) {
@@ -107,9 +105,10 @@ fn clock_controls() {
     // Each turn and each timer makes another token, while the line stays the room's.
     let mut tokens = std::collections::BTreeSet::new();
     for n in 0..4 {
-        match n {
-            0 | 1 => drop(c.lab.post(None, c.lab.to(&[]), "the same answer")),
-            _ => drop(c.timer()),
+        if n < 2 {
+            c.lab.say(None, "the same answer");
+        } else {
+            c.timer();
         }
         let read = c.lab.wake(Some(c.carrier.key), c.lead.person.0);
         assert_eq!(read.line, "due now: an answer in the room");

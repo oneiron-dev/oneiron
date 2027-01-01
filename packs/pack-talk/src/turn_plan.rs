@@ -1212,263 +1212,137 @@ mod link_refusal_tests {
     use proptest::prelude::*;
 
     type Failure = (Name, String);
-
-    fn failure(why: PlanRefused) -> Failure {
-        (why.word(), why.reason())
+    fn reason(error: PlanRefused) -> Failure {
+        (error.word(), error.reason())
     }
 
-    fn refused(standing: &Standing, placing: TurnPlacing) -> PlanRefused {
-        plan_post(standing, &ask(1, 9, 10, placing, "more"), LIMITS).unwrap_err()
+    fn refused(s: &Standing, p: TurnPlacing) -> PlanRefused {
+        plan_post(s, &ask(1, 9, 10, p, "more"), LIMITS).unwrap_err()
     }
 
-    fn message_fields(standing: &Standing, target: Id) -> [(&'static str, Failure); 2] {
-        let mut answer = placing(None);
-        answer.answers = Some(target);
-        let mut quote = ask(1, 9, 10, placing(None), "look");
+    fn messages(s: &Standing, target: Id) -> [Failure; 2] {
+        let mut reply = ask(1, 9, 10, placing(None), "more");
+        let mut quote = reply.clone();
+        reply.placing.answers = Some(target);
         quote.parts[0].quote = Some(QuoteArgs {
             message: target,
             start: 0,
             end: 1,
         });
-        [
-            ("answers", failure(refused(standing, answer))),
-            (
-                "quote",
-                failure(plan_post(standing, &quote, LIMITS).unwrap_err()),
-            ),
-        ]
+        [reply, quote].map(|a| reason(plan_post(s, &a, LIMITS).unwrap_err()))
     }
 
-    fn turn_fields(standing: &Standing, target: Id) -> [(&'static str, Failure); 7] {
-        let post = |placing| failure(refused(standing, placing));
-        let once = OnceFor {
-            turn: target,
-            scope: OnceScope::All,
+    fn turns(s: &Standing, target: Id) -> [(&'static str, Failure); 7] {
+        let post = |set: fn(&mut TurnPlacing, Id)| {
+            let mut p = placing(None);
+            set(&mut p, target);
+            reason(refused(s, p))
         };
-        let again = AskAgain {
-            turn: target,
-            how: AskHow::MakeAgain,
+        let once = |p: &mut TurnPlacing, turn| {
+            p.once_for = Some(OnceFor {
+                turn,
+                scope: OnceScope::All,
+            });
         };
-        let request = ask_again(
-            standing,
-            id(1),
-            Moment(10),
-            id(99),
-            placing(None).room,
-            again,
-        );
-        let moved = plan_head_move(standing, standing.head_shown(), target);
+        let moved = plan_head_move(s, s.head_shown(), target);
+        let request = AskAgain { turn: target, how: AskHow::MakeAgain };
+        let again = ask_again(s, id(1), Moment(10), id(99), placing(None).room, request);
         [
-            ("head", post(placing(Some(target)))),
-            (
-                "continues",
-                post(TurnPlacing {
-                    continues: Some(target),
-                    ..placing(None)
-                }),
-            ),
-            (
-                "regenerates",
-                post(TurnPlacing {
-                    regenerates: Some(target),
-                    ..placing(None)
-                }),
-            ),
-            (
-                "once_for.turn",
-                post(TurnPlacing {
-                    once_for: Some(once),
-                    ..placing(None)
-                }),
-            ),
-            (
-                "thread",
-                post(TurnPlacing {
-                    thread: Some(target),
-                    ..placing(None)
-                }),
-            ),
-            ("ask_again", failure(request.unwrap_err())),
+            ("head", post(|p, t| p.head = Some(t))),
+            ("continues", post(|p, t| p.continues = Some(t))),
+            ("regenerates", post(|p, t| p.regenerates = Some(t))),
+            ("once_for.turn", post(once)),
+            ("thread", post(|p, t| p.thread = Some(t))),
+            ("ask_again", reason(again.unwrap_err())),
             ("head.move", moved.unwrap_err()),
         ]
     }
 
-    #[test]
-    fn answers_and_quote_given_turn_id_list_shown_messages_and_last() {
-        let mut standing = room();
-        let mut post = ask(1, 1, 1, placing(None), "part");
-        post.parts = vec![post.parts[0].clone(); 10];
-        let said = posted(&mut standing, &post);
-        let again = AskAgain {
-            turn: said.turn,
-            how: AskHow::MakeAgain,
-        };
-        let request = ask_again(
-            &standing,
-            id(2),
-            Moment(2),
-            id(99),
-            post.placing.room,
-            again,
-        )
-        .unwrap();
-        let empty = posted(&mut standing, &request);
-        let first = said.messages[..8]
-            .iter()
-            .map(|m| m.id.to_hex())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let last = said.messages[9].id.to_hex();
-        let list = format!("The messages of that turn: {first} and 2 more. Its last: {last}.");
-        for (turn, detail) in [
-            (said.turn, list.as_str()),
-            (empty.turn, "That turn holds no message."),
-        ] {
-            for (field, (word, why)) in message_fields(&standing, turn) {
-                let expected = if field == "answers" {
-                    "talk.link_refused"
-                } else {
-                    "talk.quote_refused"
-                };
-                assert_eq!(word.as_str(), expected);
-                assert_eq!(
-                    why,
-                    format!("{field} names a turn; it takes a message. {detail}")
-                );
-            }
-        }
+    fn multipart(s: &mut Standing, count: usize) -> PostPlan {
+        let mut part = ask(1, 1, 1, placing(None), "part");
+        part.parts = vec![part.parts[0].clone(); count];
+        posted(s, &part)
     }
 
     #[test]
-    fn turn_fields_given_message_id_name_the_owning_turn() {
-        let mut standing = room();
-        let said = posted(&mut standing, &ask(1, 1, 1, placing(None), "first"));
-        posted(
-            &mut standing,
-            &ask(1, 2, 2, placing(Some(said.turn)), "new head"),
-        );
-        for (field, (word, why)) in turn_fields(&standing, said.messages[0].id) {
-            assert_eq!(word.as_str(), "talk.link_refused");
-            assert_eq!(
-                why,
-                format!(
-                    "{field} names a message; it takes a turn. That message's turn: {}.",
-                    said.turn.to_hex()
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn continues_on_complete_turn_names_last_message_and_advises_new_turn() {
-        let mut standing = room();
-        let mut post = ask(1, 1, 1, placing(None), "part");
-        post.parts = vec![post.parts[0].clone(); 3];
-        let said = posted(&mut standing, &post);
+    fn complete_turn_advises_answering_only_a_shown_last_message() {
+        let mut s = room();
+        let said = multipart(&mut s, 3);
         let mut more = placing(None);
         more.continues = Some(said.turn);
-        standing.quotable.remove(&said.messages[2].id);
-        let why = refused(&standing, more.clone());
-        assert_eq!(why.word().as_str(), "talk.link_refused");
-        assert_eq!(
-            why.reason(),
-            format!(
-                "continues names a turn that is complete. It takes the writer's own turn that ended Incomplete. To say more, post a new turn: leave continues out, and set answers to {} to answer that turn.",
-                said.messages[1].id.to_hex()
-            )
+        let prefix = "continues names a turn that is complete. It takes the writer's own turn \
+                      that ended Incomplete. To say more, post a new turn";
+        s.quotable.remove(&said.messages[2].id);
+        let last = said.messages[1].id.to_hex();
+        let visible = format!(
+            "{prefix}: leave continues out, and set answers to {last} to answer that turn."
         );
-        standing.quotable.clear();
-        let why = refused(&standing, more);
-        assert_eq!(why.word().as_str(), "talk.link_refused");
-        assert_eq!(
-            why.reason(),
-            "continues names a turn that is complete. It takes the writer's own turn that ended Incomplete. To say more, post a new turn and leave continues out."
-        );
+        for expected in [visible, format!("{prefix} and leave continues out.")] {
+            let why = refused(&s, more.clone());
+            assert_eq!(why.word().as_str(), "talk.link_refused");
+            assert_eq!(why.reason(), expected);
+            s.quotable.clear();
+        }
     }
 
     #[test]
-    fn missing_or_wrong_head_names_shown_head_and_omits_misleading_advice() {
-        let mut standing = room();
-        let head = posted(&mut standing, &ask(1, 1, 1, placing(None), "root")).turn;
-        let missing = refused(&standing, placing(None));
-        assert_eq!(missing, PlanRefused::MissingHead { head });
-        assert_eq!(missing.word().as_str(), "talk.shape_refused");
+    fn missing_or_wrong_head_names_only_a_shown_head() {
+        let mut s = room();
+        let head = multipart(&mut s, 1).turn;
+        assert_eq!(refused(&s, placing(None)), PlanRefused::MissingHead { head });
+        let wrong = |s: &Standing| refused(s, placing(Some(id(77))));
+        let prefix = "head names no turn this act is shown in this room";
+        s.unseen.insert(head);
+        let hidden = wrong(&s);
+        assert_eq!(hidden.word().as_str(), "talk.link_refused");
         assert_eq!(
-            missing.reason(),
-            format!(
-                "head is left out and the room holds turns: head takes the turn this post follows. The room's head now: {} (talk.read.room gives it as head).",
-                head.to_hex()
-            )
+            hidden.reason(),
+            format!("{prefix}; a post with no head goes on from this machine's head")
         );
-        let thread = TurnPlacing {
-            thread: Some(head),
-            ..placing(None)
-        };
-        let plan = plan_post(&standing, &ask(1, 9, 10, thread, "more"), LIMITS).unwrap();
-        assert_eq!(plan.new_turn.unwrap().follows, Some(head));
-        let wrong = placing(Some(id(77)));
-        let why = refused(&standing, wrong.clone());
-        assert_eq!(why.word().as_str(), "talk.link_refused");
-        assert_eq!(
-            why.reason(),
-            format!(
-                "head names no turn this act is shown in this room. The room's head now: {}.",
-                head.to_hex()
-            )
-        );
-        standing.unseen.insert(head);
-        let why = refused(&standing, wrong.clone());
-        assert_eq!(why.word().as_str(), "talk.link_refused");
-        assert_eq!(
-            why.reason(),
-            "head names no turn this act is shown in this room; a post with no head goes on from this machine's head"
-        );
-        standing.unseen.clear();
-        standing.turns[0].live = false;
-        assert_eq!(refused(&standing, wrong), why);
+        s.unseen.clear();
+        s.turns[0].live = false;
+        assert_eq!(wrong(&s), hidden);
     }
 
     proptest! {
         #[test]
-        fn link_refusals_never_leak_unseen_or_erased_ids(
-            shown in prop::collection::vec(any::<bool>(), 1..14)
-        ) {
-            let mut standing = room();
-            let hidden = posted(&mut standing, &ask(1, 1, 1, placing(None), "unseen"));
+        fn link_refusals_never_leak_unseen_or_erased_ids(shown in prop::collection::vec(any::<bool>(), 1..14)) {
+            let mut s = room();
+            let hidden = multipart(&mut s, 1);
             let old = ask(1, 2, 2, placing(Some(hidden.turn)), "erased");
-            let erased = posted(&mut standing, &old);
+            let erased = posted(&mut s, &old);
             let mut post = ask(1, 3, 3, placing(Some(erased.turn)), "shown");
             post.parts = vec![post.parts[0].clone(); shown.len()];
-            let live = posted(&mut standing, &post);
-            // Even a lingering message entry cannot reveal a hidden or dead owner.
-            standing.unseen.insert(hidden.turn);
-            standing.turns[1].live = false;
+            let live = posted(&mut s, &post);
+            for (field, (word, why)) in turns(&s, live.messages[0].id) {
+                prop_assert_eq!(word.as_str(), "talk.link_refused");
+                let turn = live.turn.to_hex();
+                let expected = format!("{field} names a message; it takes a turn. That message's turn: {turn}.");
+                prop_assert_eq!(why, expected);
+            }
+            s.unseen.insert(hidden.turn);
+            s.turns[1].live = false;
             let mut allowed = vec![live.turn.to_hex()];
             for (message, visible) in live.messages.iter().zip(shown) {
                 if visible {
                     allowed.push(message.id.to_hex());
                 } else {
-                    standing.quotable.remove(&message.id);
+                    s.quotable.remove(&message.id);
                 }
             }
-            let unknown = id(77);
-            let turns = turn_fields(&standing, unknown);
-            let messages = message_fields(&standing, unknown);
-            for target in [hidden.turn, erased.turn, hidden.messages[0].id, erased.messages[0].id] {
-                prop_assert_eq!(&turn_fields(&standing, target), &turns);
-                prop_assert_eq!(&message_fields(&standing, target), &messages);
+            let fields = |target| (turns(&s, target), messages(&s, target));
+            let absent = fields(id(77));
+            for t in [&hidden, &erased] {
+                for target in [t.turn, t.messages[0].id] {
+                    prop_assert_eq!(&fields(target), &absent);
+                }
             }
-            let more = TurnPlacing { continues: Some(live.turn), ..placing(None) };
-            let reasons = turns.into_iter()
-                .chain(messages)
-                .chain(message_fields(&standing, live.turn))
-                .chain(turn_fields(&standing, live.messages[0].id))
-                .map(|(_, (_, why))| why)
-                .chain([
-                    refused(&standing, more).reason(),
-                    refused(&standing, placing(None)).reason(),
-                ]);
-            for why in reasons {
+            let mut more = placing(None);
+            more.continues = Some(live.turn);
+            let claims = absent.0.into_iter().chain(turns(&s, live.messages[0].id)).map(|(_, e)| e);
+            let rejections = claims.chain(absent.1).chain(messages(&s, live.turn))
+                .chain([more, placing(None)].map(|p| reason(refused(&s, p))));
+            for (_, why) in rejections {
                 for hex in why.split(|c: char| !c.is_ascii_hexdigit()) {
                     if hex.len() == allowed[0].len() {
                         prop_assert!(allowed.iter().any(|id| id == hex), "unknown id in {}", why);

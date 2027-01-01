@@ -28,112 +28,139 @@ fn wake_entry_compat() {
         let cut = [&old, tail].concat();
         assert!(decode_read_args(&cut).is_err() && decode_take_args(&cut).is_err());
     }
-    let win = Win {
-        order: room,
-        key: lead,
-        machine: room,
-        generation: lead,
-        session: room,
-    };
     let finish = Action::Finish(Finish {
-        win,
+        win: win("finish"),
         outcome: Outcome::Unknown,
     });
-    for entry in [None, Some(""), Some("plan")] {
-        let args = args(entry);
-        assert_eq!(raw(&args), raw(&(room, lead, Some(64u32), entry)));
-        let plain = WakeInput::Plain(args.clone());
-        assert_eq!(decode_take_args(&raw(&args)), Ok(plain.clone()));
-        let take = WakeInput::SeatTake {
-            args: args.clone(),
-            action: finish.clone(),
-        };
-        assert_eq!(
-            decode_take_args(&encode_take_args(&args, &finish)),
-            Ok(take.clone())
-        );
-        let read = WakeInput::SeatRead(args.clone());
-        assert_eq!(decode_read_args(&encode_read_args(&args)), Ok(read.clone()));
-        for input in [plain, take, read] {
-            assert_eq!(of_json::<WakeInput>(json!(input)), input);
-        }
-    }
     let seat = [old.as_slice(), SEAT_TAG].concat();
     assert!(decode_read_args(&seat).is_err());
     assert!(decode_take_args(&[seat, raw(&finish)].concat()).is_err());
 
-    let clock = Some(WakeClock {
+    let claim = Action::Claim(Claim {
+        place: world("clock"),
+        prior: 7,
+        token: id("due").to_hex(),
+        entry: None,
+        control: id("control").to_hex(),
+        revision: id("revision"),
+        win: win("claim"),
+    });
+    let rejects = |bytes: &[u8]| {
+        assert!(decode_read_args(bytes).is_err());
+        assert!(decode_take_args(bytes).is_err());
+        assert!(postcard::from_bytes::<WakeInput>(bytes).is_err());
+    };
+    let mut args = args(None);
+    let base = raw(&args);
+    for tail in [b"sea".as_slice(), b"next", b"gat"] {
+        rejects(&[&base, tail].concat());
+    }
+    let gate = filter(WakeGate::MentionsAndOwner, &[id("one"), id("two")]);
+    let cases = [
+        (Some(64), None, None, claim),
+        (Some(64), None, None, finish.clone()),
+        (Some(64), Some(""), None, finish.clone()),
+        (Some(64), Some("plan"), None, finish.clone()),
+        (Some(64), Some("plan"), Some(gate.clone()), finish.clone()),
+        (None, None, Some(gate), finish),
+    ];
+    for (page, entry, gate, action) in cases {
+        args.page = page;
+        args.expect_entry = entry.map(Into::into);
+        args.filter = gate;
+        let mut bytes = raw(&(room, lead, page, entry));
+        assert_eq!(raw(&args), bytes);
+        if let Some(gate) = &args.filter {
+            bytes.extend(b"gate");
+            bytes.extend(raw(gate));
+            rejects(&bytes[..bytes.len() - 1]);
+            rejects(&[bytes.as_slice(), &[7]].concat());
+        }
+        let plain = WakeInput::Plain(args.clone());
+        assert_eq!(encode_plain_args(&args), bytes);
+        assert_eq!(decode_read_args(&bytes), Ok(plain.clone()));
+        assert_eq!(decode_take_args(&bytes), Ok(plain.clone()));
+        if args.filter.is_some() {
+            assert_eq!(json!(plain)["filter"]["gate"], "mentions_and_owner");
+        }
+
+        let seat = [bytes.as_slice(), b"seat"].concat();
+        let read = WakeInput::SeatRead(args.clone());
+        assert_eq!(encode_read_args(&args), seat);
+        assert_eq!(decode_read_args(&seat), Ok(read.clone()));
+        assert!(decode_take_args(&seat).is_err());
+
+        let request = [seat.as_slice(), &raw(&action)].concat();
+        assert_eq!(encode_take_args(&args, &action), request);
+        let take = WakeInput::SeatTake {
+            args: args.clone(),
+            action,
+        };
+        assert_eq!(decode_take_args(&request), Ok(take.clone()));
+        assert!(decode_read_args(&request).is_err());
+        rejects(&[request.as_slice(), &[0]].concat());
+        for (input, frame) in [(plain, bytes), (read, seat), (take, request)] {
+            assert_eq!(raw(&input), frame);
+            assert_eq!(decode::<WakeInput>(&frame), input);
+            assert_eq!(of_json::<WakeInput>(json!(input)), input);
+        }
+    }
+    let overflow: Vec<_> = (0..=WAKE_ADMIT_MAX).map(|i| id(&format!("t{i}"))).collect();
+    args.filter = Some(filter(WakeGate::Mentions, &overflow));
+    rejects(&encode_plain_args(&args));
+
+    // Append each optional field in wire order. All earlier generations must still read.
+    let mut line = WakeLine {
+        line: "due now".into(),
+        taken: true,
+        rows: 7,
+        takes: 2,
+        clock: None,
+        watch_ids: Vec::new(),
+        entry: None,
+        pings: Vec::new(),
+        turns: Vec::new(),
+        stop_turn: None,
+    };
+    assert!(json!(line).as_object().unwrap().contains_key("entry"));
+    let mut bytes = Vec::new();
+    let mut check = |line: &WakeLine, field: Vec<u8>| {
+        let start = bytes.len();
+        bytes.extend(field);
+        if start > 0 {
+            assert!(postcard::from_bytes::<WakeLine>(&bytes[..start + 1]).is_err());
+        }
+        assert_eq!(&decode::<WakeLine>(&bytes), line);
+        assert_eq!(
+            decode::<WakeOutput>(&bytes),
+            WakeOutput::Plain(line.clone())
+        );
+        assert!(raw(line).starts_with(&bytes));
+        bytes.len()
+    };
+    check(&line, raw(&("due now", true, 7u64, 2u64)));
+    line.clock = Some(WakeClock {
         gap_s: 30,
         per_hour: 6,
         deadline_s: 120,
         stop_revision: "revision".into(),
         due_token: Some("token".into()),
     });
-    let whole = WakeLine {
-        line: "due now".into(),
-        taken: true,
-        rows: 7,
-        takes: 2,
-        clock: clock.clone(),
-        watch_ids: vec![room],
-        entry: Some("plan".into()),
-        pings: Vec::new(),
-        turns: Vec::new(),
-        stop_turn: None,
-    };
-    let base = WakeLine {
-        clock: None,
-        watch_ids: Vec::new(),
-        entry: None,
-        ..whole.clone()
-    };
-    let with_clock = WakeLine {
-        clock: clock.clone(),
-        ..base.clone()
-    };
-    let with_ids = WakeLine {
-        entry: None,
-        ..whole.clone()
-    };
-    let four = ("due now", true, 7u64, 2u64);
-    let with_ping = WakeLine {
-        pings: vec![WakePing {
-            turn: id("turn"),
-            author: lead,
-            owner: false,
-            at: Moment(12),
-        }],
-        ..whole.clone()
-    };
-    let frames = [
-        (raw(&four), base),
-        (raw(&(four, &clock)), with_clock),
-        (raw(&(four, &clock, vec![room])), with_ids),
-        (
-            raw(&(four, &clock, vec![room], Some("plan"))),
-            whole.clone(),
-        ),
-        (
-            raw(&(four, &clock, vec![room], Some("plan"), &with_ping.pings)),
-            with_ping,
-        ),
-    ];
-    for (bytes, line) in &frames {
-        assert_eq!(&decode::<WakeLine>(bytes), line);
-        assert_eq!(decode::<WakeOutput>(bytes), WakeOutput::Plain(line.clone()));
-    }
-    for pair in frames.windows(2) {
-        let cut = &pair[1].0[..pair[0].0.len() + 1];
-        assert!(postcard::from_bytes::<WakeLine>(cut).is_err());
-    }
-    // No pings, no turns, no stop: the old prefix and three empty fields.
-    assert_eq!(raw(&whole), [frames[3].0.as_slice(), &[0, 0, 0]].concat());
-    assert!(
-        json!(frames[0].1)
-            .as_object()
-            .unwrap()
-            .contains_key("entry")
-    );
+    check(&line, raw(&line.clock));
+    line.watch_ids.push(room);
+    check(&line, raw(&line.watch_ids));
+    line.entry = Some("plan".into());
+    let end = check(&line, raw(&line.entry));
+    let whole = raw(&line);
+    line.pings.push(WakePing {
+        turn: id("turn"),
+        author: lead,
+        owner: false,
+        at: Moment(12),
+    });
+    check(&line, raw(&line.pings));
+    let before_ping = &bytes[..end];
+    assert_eq!(whole, [before_ping, &[0, 0, 0]].concat());
 }
 
 #[test]
@@ -175,14 +202,47 @@ fn wake_line_turns_and_stop_turn_wire_compat() {
         last_complete: None,
         last_failure: None,
     };
-    for output in [
-        WakeOutput::Plain(line.clone()),
-        WakeOutput::Guarded(guarded.clone()),
-    ] {
-        let bytes = raw(&output);
-        assert_eq!(decode::<WakeOutput>(&bytes), output);
-        assert_eq!(of_json::<WakeOutput>(json!(output)), output);
-        assert!(postcard::from_bytes::<WakeOutput>(&bytes[..bytes.len() - 1]).is_err());
+    let mut active = guarded.clone();
+    active.line.pings.clear();
+    active.line.turns.clear();
+    active.line.stop_turn = None;
+    active.line.clock = Some(WakeClock {
+        gap_s: 60,
+        per_hour: 5,
+        deadline_s: 300,
+        stop_revision: id("control").to_hex(),
+        due_token: Some(id("due").to_hex()),
+    });
+    active.active = Some(win("active"));
+
+    let mut ping = guarded.clone();
+    ping.line.line = "quiet".into();
+    ping.line.turns.clear();
+    ping.line.stop_turn = None;
+    ping.line.pings[0].owner = true;
+    ping.line.pings[0].at = Moment(1_700_000_000_000);
+    for sample in [guarded.clone(), active, ping] {
+        let plain = WakeOutput::Plain(sample.line.clone());
+        assert_eq!(raw(&plain), raw(&sample.line));
+        let prefix = raw(&(
+            &sample.line,
+            binding,
+            sample.revision,
+            sample.admitted,
+            sample.active,
+        ));
+        let guarded = WakeOutput::Guarded(sample.clone());
+        let bytes = raw(&guarded);
+        assert!(bytes.starts_with(&prefix));
+        assert!(postcard::from_bytes::<WakeOutput>(&[bytes.as_slice(), &[1]].concat()).is_err());
+        for output in [plain, guarded] {
+            let bytes = raw(&output);
+            assert_eq!(decode::<WakeOutput>(&bytes), output);
+            assert_eq!(of_json::<WakeOutput>(json!(output)), output);
+            if sample.line.stop_turn.is_some() {
+                assert!(postcard::from_bytes::<WakeOutput>(&bytes[..bytes.len() - 1]).is_err());
+            }
+        }
     }
 
     let prefix = raw(&(
@@ -216,8 +276,6 @@ fn wake_line_turns_and_stop_turn_wire_compat() {
     assert_eq!(decode::<WakeOutput>(&old), WakeOutput::Guarded(guarded));
 }
 
-/// A take whose expected entry is not the due one's takes nothing and moves nothing. A tag that is no name, or two, reads
-/// as the empty entry.
 #[test]
 fn a_take_names_the_entry_it_expects() {
     let mut lab = Lab::open();
@@ -242,7 +300,7 @@ fn a_take_names_the_entry_it_expects() {
         )
     };
     for n in 0..3 {
-        lab.post(Some(lead.key), lab.to(&[]), &n.to_string());
+        lab.say(Some(lead.key), &n.to_string());
     }
     let rows = wake(&mut lab, verbs::WAKE_READ, None).rows;
     wake(&mut lab, verbs::WAKE_TAKE, Some("plan"));

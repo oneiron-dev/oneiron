@@ -1,189 +1,37 @@
-//! The second performance batch of `pack-talk` (patches `0005`-`0007`): each read answers what the rows read whole
-//! answer, and looks at no more of a room than that takes. A view between the body and the Gate notes every look.
+//! Public results and row access budgets for reactions, relay mail, asks and wake events.
 
-mod laboratory;
-
-use core_pack_api::decls::grant::powers::READ;
+use super::lane_stored_read_makes_wake_due::Lane;
+use super::tool_event_wake::{SIGNAL, signal, tell};
+use crate::entity_writer::entities;
+use crate::history::{mark_key, said_at};
+use crate::laboratory::*;
+use crate::scoped_reads::room_projection;
+use crate::watch::{Access, Changed, Look, watched};
 use core_pack_api::decls::setting::place_key;
 use core_pack_api::room_binding::{RoomBindingRow, Watermark};
-use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, entity_id};
-use core_pack_api::rows::scope::ScopeValue;
-use core_pack_api::rows::store::{ReaderRule, RowIndex};
-use laboratory::entity_writer::{Entity, EntityWriter};
-use laboratory::*;
+use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY};
 use pack_talk::conversation_shape::{ConversationShape, ShapeRecord};
 use pack_talk::forms::*;
-use pack_talk::kept_forms::{
-    conversation_row_key, message_body, message_row_key, turn_body, turn_row_key,
-};
+use pack_talk::kept_forms::{conversation_row_key, message_row_key, turn_row_key};
 use pack_talk::turn_files::PostInput;
 use pack_talk::{keys, kinds, powers, verbs};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
 
-/// One look at a table: at the row of one key, or a scan from there.
-#[derive(Clone, Debug)]
-struct Look {
-    table: Name,
-    at: Vec<u8>,
-    scan: bool,
-    /// The most rows a scan asked for; `None`: every row there is.
-    most: Option<usize>,
-}
-
-/// Rows a view gives otherwise than they stand: at another place or, with `None`, not at all.
-type Changed = Vec<(RowKey, Option<Place>)>;
-
-/// The view a call is given, its changed rows as they are told, with each look at it noted.
-struct Watched<'a> {
-    view: &'a dyn View,
-    looks: Arc<Mutex<Vec<Look>>>,
-    changed: Changed,
-}
-
-impl Watched<'_> {
-    fn look(&self, table: &Name, at: &[u8], scan: bool, most: Option<usize>) {
-        let (table, at) = (table.clone(), at.to_vec());
-        let look = Look {
-            table,
-            at,
-            scan,
-            most,
-        };
-        self.looks.lock().unwrap().push(look);
-    }
-
-    fn given(&self, table: &Name, key: &[u8], mut row: Row) -> Option<Row> {
-        let mut changed = self.changed.iter();
-        if let Some((_, place)) = changed.find(|(at, _)| at.table == *table && at.key == key) {
-            row.place = (*place)?;
-        }
-        Some(row)
-    }
-
-    fn rows(&self, table: &Name, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
-        let given = |(key, row): (Vec<u8>, Row)| {
-            let row = self.given(table, &key, row)?;
-            Some((key, row))
-        };
-        rows.into_iter().filter_map(given).collect()
-    }
-}
-
-impl View for Watched<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.look(&key.table, &key.key, false, None);
-        self.given(&key.table, &key.key, self.view.get(key)?)
-    }
-    fn get_for_display(&self, key: &RowKey) -> Option<Row> {
-        self.look(&key.table, &key.key, false, None);
-        self.given(&key.table, &key.key, self.view.get_for_display(key)?)
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.look(table, prefix, true, None);
-        self.rows(table, self.view.scan(table, prefix))
-    }
-    fn scan_range(
-        &self,
-        table: &Name,
-        from: &[u8],
-        to: Option<&[u8]>,
-        limit: usize,
-    ) -> Vec<(Vec<u8>, Row)> {
-        self.look(table, from, true, Some(limit));
-        self.rows(table, self.view.scan_range(table, from, to, limit))
-    }
-    fn seq(&self) -> u64 {
-        self.view.seq()
-    }
-    fn fault(&self) -> Option<Refusal> {
-        self.view.fault()
-    }
-    fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
-        self.view.callers_value(key)
-    }
-    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
-        self.view.kind_of(kind)
-    }
-    /// What changed rows give is no sum of the vault's.
-    fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
-        if !self.changed.is_empty() {
-            return None;
-        }
-        self.view.kept(what)
-    }
-    fn keep(&self, what: &[u8], sum: &[u8]) {
-        if self.changed.is_empty() {
-            self.view.keep(what, sum);
-        }
-    }
-    fn indexed(&self, index: &RowIndex, key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
-        self.view.indexed(index, key)
-    }
-    fn indexed_range(
-        &self,
-        index: &Name,
-        lo: &[u8],
-        hi: Option<&[u8]>,
-        limit: usize,
-        newest: bool,
-    ) -> Option<Vec<(Vec<u8>, Row)>> {
-        self.view.indexed_range(index, lo, hi, limit, newest)
-    }
-    fn indexed_entries(
-        &self,
-        index: &RowIndex,
-        from: (&[u8], &[u8]),
-        to: Option<&[u8]>,
-        limit: usize,
-    ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
-        self.view.indexed_entries(index, from, to, limit)
-    }
-}
-
-/// What `ask` is answered, and the looks of its one call of `verb`, which reads the rows as `changed` gives them.
-fn watched<T>(
-    lab: &mut Lab,
-    verb: Name,
-    changed: Changed,
-    ask: impl FnOnce(&mut Lab) -> T,
-) -> (T, Vec<Look>) {
-    let looks: Arc<Mutex<Vec<Look>>> = Arc::default();
-    let noted = looks.clone();
-    lab.steps.next(verb, move |call| {
-        call.answer_over(&Watched {
-            view: call.view,
-            looks: noted,
-            changed,
-        })
-    });
-    let answer = ask(lab);
-    let looks = looks.lock().unwrap().clone();
-    (answer, looks)
-}
-
-/// The key `tail` names under the conversation of `room`.
-fn under(table: Name, room: Id, tail: &str) -> RowKey {
-    let conversation = conversation_row_key(room).key;
-    RowKey::new(table, [conversation.as_slice(), tail.as_bytes()].concat())
-}
-
-/// Whether a scan took every row that `table` holds of `room`.
 fn read_whole(looks: &[Look], table: &Name, room: Id) -> bool {
     let of_room = conversation_row_key(room).key;
-    let whole = |look: &Look| look.scan && look.most.is_none() && of_room.starts_with(&look.at);
+    let whole =
+        |look: &Look| matches!(look.access, Access::Scan(_)) && of_room.starts_with(&look.at);
     looks.iter().any(|look| look.table == *table && whole(look))
 }
 
-/// The looks at rows whose key begins with that of `key`, in its table.
-fn looks_at<'a>(looks: &'a [Look], key: &RowKey) -> Vec<&'a Look> {
-    let begins = |look: &&Look| look.table == key.table && look.at.starts_with(&key.key);
-    looks.iter().filter(begins).collect()
+fn looks_at(looks: &[Look], key: &RowKey) -> usize {
+    looks
+        .iter()
+        .filter(|look| look.table == key.table && look.at.starts_with(&key.key))
+        .count()
 }
 
-/// A page of a room with no reaction looks for one once, not under every turn, and the first one put is on the next
-/// page. Two comments on one view, in a room that holds more views than a page takes, read that view alone and once.
 #[test]
 fn reactions_probe_and_comment_views_avoid_room_wide_fanout() {
     let mut lab = Lab::open();
@@ -191,14 +39,9 @@ fn reactions_probe_and_comment_views_avoid_room_wide_fanout() {
     let room = lab.room.id;
     let page = |lab: &mut Lab, rows: u32| {
         let ask = ReadRoomInput {
-            room,
-            after: None,
             rows: Some(rows),
             order: Some(RoomOrder::NewestFirst),
-            limit: None,
-            exchange: false,
-            speech_only: false,
-            roots_only: false,
+            ..room_projection(room)
         };
         watched(lab, verbs::READ_ROOM, Changed::new(), |lab| {
             let page: RoomPageWithFiles = lab.done(None, verbs::READ_ROOM, &ask);
@@ -212,7 +55,7 @@ fn reactions_probe_and_comment_views_avoid_room_wide_fanout() {
             .count()
     };
 
-    let posted = [0; 8].map(|_| lab.post(None, lab.to(&[]), "plain"));
+    let posted = [0; 8].map(|_| lab.say(None, "plain"));
     let ((turns, _), looks) = page(&mut lab, 8);
     assert_eq!((turns.len(), claims(&looks)), (8, 1), "{looks:?}");
     let (_, looks) = page(&mut lab, 8);
@@ -279,18 +122,16 @@ fn reactions_probe_and_comment_views_avoid_room_wide_fanout() {
     assert!(!read_whole(&looks, &kinds::TURN_VIEW, room), "{looks:?}");
     let of_source = RowKey::new(kinds::TURN_VIEW, turn_row_key(room, source.turn).key);
     let proof = message_row_key(room, source.turn, view.row.messages[1]);
-    let looked = [of_source, proof].map(|key| looks_at(&looks, &key).len());
+    let looked = [of_source, proof].map(|key| looks_at(&looks, &key));
     assert_eq!(looked, [1, 1], "once for both comments: {looks:?}");
 }
 
-/// A bind and a poll by the index give what the room read whole gives, and look at none of its chatter. A request to
-/// make an ask again answers nothing, and a message answers though its turn is not shown.
 #[test]
 fn relay_bind_and_read_avoid_full_room_scans_and_keep_ask_again_and_orphan_rules() {
     let mut lab = Lab::open();
     let (lead, relay) = (lab.lead("lead"), lab.agent("relay", &[]));
     let (room, owner, by) = (lab.room.id, lab.owner, Some(lead.key));
-    let chatter = [0; 12].map(|_| lab.post(None, lab.to(&[]), "chatter").turn);
+    let chatter = [0; 12].map(|_| lab.say(None, "chatter").turn);
     let root = lab.post(None, lab.to(&[lead.person.0]), "status?");
     let [_, closed, again] =
         ["open?", "answered?", "once more?"].map(|text| lab.post(by, lab.to(&[owner]), text));
@@ -353,7 +194,11 @@ fn relay_bind_and_read_avoid_full_room_scans_and_keep_ask_again_and_orphan_rules
     let (next, looks) = poll(Changed::new());
     assert_eq!(next, mail);
     assert!(quiet(&looks), "{looks:?}");
-    let scans = |table: Name| looks.iter().any(|look| look.scan && look.table == table);
+    let scans = |table: Name| {
+        looks.iter().any(|look| {
+            matches!(look.access, Access::Scan(_) | Access::Range) && look.table == table
+        })
+    };
     assert!(!scans(kinds::TURN), "{looks:?}");
     // An index of asks that is not there, or stands at another place, proves nothing (TALK-N10).
     let marker = under(kinds::ROOM_INDEX, room, "/index/asks");
@@ -373,55 +218,7 @@ fn relay_bind_and_read_avoid_full_room_scans_and_keep_ask_again_and_orphan_rules
     }
 }
 
-/// A finished turn by `from` to `to` that answers `answers`, in the thread of `near`, and its one message: the rows a
-/// post at `place` writes.
-fn said_at(
-    lab: &Lab,
-    place: Place,
-    [from, to]: [Id; 2],
-    near: &Posted,
-    answers: Option<Id>,
-) -> (Vec<Draft>, Id, Id) {
-    let (room, now) = (lab.room.id, lab.vault.now());
-    let turn = Id::of(Purpose::new("talk.laboratory"), &[&raw(&(from, answers))]);
-    let message = Id::of(Purpose::new("talk.laboratory"), &[&turn.to_stored()]);
-    let row = Turn {
-        room,
-        session: near.session,
-        author: from,
-        at: Moment(now),
-        follows: Some(near.turn),
-        thread: Some(near.turn),
-        answers,
-        addressed_to: vec![to],
-        once_for: None,
-        regenerates: None,
-        asks_again: None,
-        started_session: None,
-        end: End::Complete,
-        mark: None,
-    };
-    let words = Message {
-        turn,
-        order: 0,
-        parent: None,
-        answers,
-        quote: None,
-        end: Some(End::Complete),
-    };
-    let row = turn_body(&row, String::new(), level::PRIVATE).unwrap();
-    let words = message_body(room, &words, "said aside".into(), level::PRIVATE).unwrap();
-    let key = message_row_key(room, turn, message);
-    let rows = vec![
-        Draft::in_form(turn_row_key(room, turn), kinds::TURN, place, &row).unwrap(),
-        Draft::in_form(key, kinds::MESSAGE, place, &words).unwrap(),
-    ];
-    (rows, turn, message)
-}
-
-/// Each read of the open asks gives, by the index and by the rows read whole, the same asks: an answer closes an ask
-/// for who reads it where it stands and never on the trunk outside a thread's place (TALK-N10), and the end of a job
-/// closes the requests its first line names and no other.
+// TALK-N10. Private asks never enter the trunk list, even after a job end.
 #[test]
 fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
     let mut lab = Lab::open();
@@ -440,8 +237,7 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
     let unindexed = |room: Id| (under(kinds::ROOM_INDEX, room, "/index/asks"), None);
     let asks_of_bo = |lab: &mut Lab, place: Place, changed: Changed| {
         watched(lab, verbs::READ_ASKS, changed, |lab| {
-            let answer = lab.call_at(place, Some(bo.key), verbs::READ_ASKS, &());
-            let asks: OpenAsks = decode(&done(answer, &verbs::READ_ASKS).0);
+            let asks: OpenAsks = lab.done_at(place, Some(bo.key), verbs::READ_ASKS, &());
             asks.asks.iter().map(|ask| ask.turn).collect::<Vec<Id>>()
         })
     };
@@ -461,18 +257,21 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
         facet: Axis::One(id("aside")),
         ..room.place
     };
-    let (mut rows, turn, message) = said_at(&lab, aside, [to, from], &open, Some(open.messages[0]));
+    let (mut rows, turn, message) = said_at(
+        &lab,
+        aside,
+        [to, from],
+        &open,
+        open.turn,
+        Some(open.messages[0]),
+        "said aside",
+    );
     for by in [turn, message] {
         let named = [open.messages[0], by].map(|id| id.to_stored()).concat();
         let key = RowKey::new(answers.table.clone(), [answers.key.clone(), named].concat());
         rows.push(Draft::new(key, kinds::ROOM_INDEX, aside, raw(&turn)));
     }
-    lab.enter(Room {
-        place: aside,
-        ..room
-    });
-    lab.plant(rows);
-    lab.enter(room);
+    lab.plant_at(aside, rows);
     for changed in [Changed::new(), vec![unindexed(room.id)]] {
         let (asks, _) = asks_of_bo(&mut lab, room.place, changed.clone());
         let (placed, _) = asks_of_the_place(&mut lab, carrier, changed);
@@ -480,23 +279,34 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
     }
     let (asks, looks) = asks_of_bo(&mut lab, aside, Changed::new());
     assert!(asks.is_empty());
-    assert!(looks_at(&looks, &answers).is_empty(), "{looks:?}");
+    assert_eq!(looks_at(&looks, &answers), 0, "{looks:?}");
 
     // In a private thread, whose rows are in none of the room's families, an ask is open until it is answered there.
     let apart = inside(home.place, "between two");
-    lab.private_thread(apart, bo);
-    let (rows, asked, words) = said_at(&lab, apart, [from, to], &open, None);
-    let (reply, ..) = said_at(&lab, apart, [to, from], &open, Some(words));
+    lab.private_thread(apart, [bo]);
+    let (rows, asked, words) = said_at(
+        &lab,
+        apart,
+        [from, to],
+        &open,
+        open.turn,
+        None,
+        "said aside",
+    );
+    let (reply, ..) = said_at(
+        &lab,
+        apart,
+        [to, from],
+        &open,
+        open.turn,
+        Some(words),
+        "said aside",
+    );
     for (rows, left) in [(rows, vec![asked]), (reply, vec![])] {
-        lab.enter(Room {
-            place: apart,
-            ..room
-        });
-        lab.plant(rows);
-        lab.enter(room);
+        lab.plant_at(apart, rows);
         let (asks, looks) = asks_of_bo(&mut lab, apart, Changed::new());
         assert_eq!(asks, left);
-        assert!(looks_at(&looks, &answers).is_empty(), "{looks:?}");
+        assert_eq!(looks_at(&looks, &answers), 0, "{looks:?}");
         let (asks, _) = asks_of_bo(&mut lab, room.place, Changed::new());
         assert_eq!(asks, [open.turn]);
     }
@@ -534,60 +344,22 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
     let (whole, _) = asks_of_the_place(&mut lab, carrier, vec![unindexed(home.id)]);
     assert_eq!((&next, &whole), (&first, &first));
     let ends = under(kinds::ROOM_INDEX, home.id, "/index/j/");
-    let read = [&looks, &later].map(|looks| looks_at(looks, &ends).len());
+    let read = [&looks, &later].map(|looks| looks_at(looks, &ends));
     assert_eq!(read, [1, 0], "the view keeps what the jobs' ends name");
 }
 
-/// A turn read borrows what it writes and keeps its bytes; the shape of a conversation answers the same whether its
-/// children were asked for before or not; an exchange is known by its first bytes, however its messages are cut; and
-/// a wake passes over what a take spent, by the mark of it alone.
 #[test]
 fn zero_clone_turn_read_lazy_shape_streaming_exchange_and_spent_watch_events() {
     const NOTE: Name = Name::new("notes.note");
-    const SIGNAL: Name = Name::new("tools.event_wake");
-    let [notes, tools] = [("notes", NOTE), ("tools", SIGNAL)].map(|(p, k)| EntityWriter::of(p, k));
-    let more = Build::default().with_pack(notes.0.clone(), notes);
-    let more = more.with_pack(tools.0.clone(), tools);
+    let [notes, tools] = [("notes", NOTE), ("tools", SIGNAL)].map(|(p, k)| entities(p, k));
+    let more = notes.install(Build::default());
+    let more = tools.install(more);
     let mut lab = Lab::with(pack_talk::declaration(), more);
-    let Room { id: room, place } = lab.room;
-    let by = Some(lab.carrier("carrier").key);
-    let reader = lab.agent("reader", &[powers::WATCH_SAMPLE, READ]);
-    let lead = lab.person("lead").person.0;
-    let fields = |of: [(&str, String); 2]| -> BTreeMap<String, String> {
-        of.map(|(name, value)| (name.to_string(), value)).into()
-    };
-
-    // A watch hit: due until a take spends it, and then its note is not looked at.
-    lab.enrol(30, 20);
-    let mut note = |label: &str, tags: &str, count: i64| -> Id {
-        let entity = Entity {
-            origin: format!("note:{label}").into(),
-            label: label.into(),
-            text: String::new(),
-            fields: fields([("tags", tags.into()), ("count", count.to_string())]),
-        };
-        lab.done(None, Name::new("notes.put"), &entity)
-    };
-    note("resumed", "wake-pause", 0);
-    let subject = note("waiting", "", 5);
-    let rule = json!({
-        "rule": "inbox", "read": "notes.note.count", "world": place.world, "facet": "*",
-        "relationship": "*", "project": "*", "room": room, "lead": lead, "reader": reader.person,
-        "revision": 1, "threshold": 3, "duration_ms": 0, "slot_ms": 0,
-    });
-    lab.set(keys::WATCH_RULES, json!([rule]));
+    let room = lab.room.id;
+    let carrier = lab.carrier("carrier");
+    let (mut lab, lead, carrier, subject) = Lane::new(lab, carrier).inbox_hit(30, 20);
+    let (by, lead) = (Some(carrier.key), lead.person.0);
     let key = RowKey::by_id(TABLE_ENTITY, subject);
-    let row = &lab.rows(&TABLE_ENTITY)[&key];
-    let sample = Sample {
-        rule: "inbox".into(),
-        revision: 1,
-        cut: row.stamp.when.0,
-        subject,
-        values: [("count".to_string(), 5)].into(),
-        versions: vec![row.version()],
-    };
-    let told: Sampled = lab.done(Some(reader.key), verbs::WATCH_SAMPLE, &sample);
-    assert!(told.accepted);
     let wake = |lab: &mut Lab| {
         watched(lab, verbs::WAKE_READ, Changed::new(), |lab| {
             lab.wake(by, lead).line
@@ -595,25 +367,17 @@ fn zero_clone_turn_read_lazy_shape_streaming_exchange_and_spent_watch_events() {
     };
     let (line, looks) = wake(&mut lab);
     assert_eq!(line, "due now: the watch inbox came due");
-    assert!(!looks_at(&looks, &key).is_empty());
+    assert!(looks_at(&looks, &key) > 0);
     assert!(lab.take(by, lead).taken);
     let (line, looks) = wake(&mut lab);
     assert_eq!(line, "nothing due");
-    assert!(looks_at(&looks, &key).is_empty(), "{looks:?}");
+    assert_eq!(looks_at(&looks, &key), 0, "{looks:?}");
 
     // Two signals of the tools: each is due once, and the one a take spent hides none behind it.
     let signals = ["one", "two"].map(|name| {
-        let origin = raw(&(place, room, lead, id(name)));
-        let signal = entity_id(&SIGNAL, &origin).0;
-        let facet = format!("tools-event/{}/{}", room.to_hex(), lead.to_hex());
-        let entity = Entity {
-            origin,
-            label: name.into(),
-            text: String::new(),
-            fields: fields([("kind", facet), ("occurrence", id(name).to_hex())]),
-        };
-        let _: () = lab.done(None, Name::new("tools.tell"), &entity);
-        lab.vault.ticks(4);
+        let (mut event, signal) = signal(&lab, lead, name);
+        event.label = name.into();
+        tell(&mut lab, &event);
         format!("due now: external event {}", signal.to_hex())
     });
     let due = signals.each_ref().map(|_| {
@@ -626,18 +390,11 @@ fn zero_clone_turn_read_lazy_shape_streaming_exchange_and_spent_watch_events() {
     assert_eq!(line, "nothing due");
     let mut spent = mark_key(room, Some(lead));
     spent.key.extend_from_slice(b"/event/");
-    assert_eq!(looks_at(&looks, &spent).len(), 2, "{looks:?}");
+    assert_eq!(looks_at(&looks, &spent), 2, "{looks:?}");
 
     // An exchange whose first line is cut in three, and two near misses.
     let post = |lab: &mut Lab, texts: &[&str]| -> (RelayTurnRead, TurnRead) {
-        let part = |text: &&str| PartArgs {
-            text: text.to_string(),
-            quote: None,
-        };
-        let args = PostArgs {
-            parts: texts.iter().map(part).collect(),
-            ..turn(lab.to(&[]), "")
-        };
+        let args = multipart(lab.to(&[]), texts);
         let turn = lab.post_with(None, verbs::TURN_POST, &args).turn;
         let plain = lab.done(None, verbs::READ_TURN, &ReadTurnArgs { room, turn });
         (lab.read_turn(None, turn), plain)

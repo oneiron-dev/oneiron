@@ -1,8 +1,7 @@
 //! Room projections are opt-in. The same recorded turn remains available in full by id.
 
-mod laboratory;
-
-use laboratory::*;
+use crate::laboratory::*;
+use crate::scoped_reads::room_projection;
 use pack_artifacts::forms::{Upload, Uploaded};
 use pack_talk::forms::*;
 use pack_talk::turn_files::PostInput;
@@ -10,13 +9,13 @@ use pack_talk::verbs;
 use serde_json::json;
 
 #[test]
-fn read_room_input_speech_only_wire_compat_postcard_and_json() {
+fn room_projections_keep_their_postcard_and_json_forms() {
     let mut lab = Lab::open();
     let mut forms = lab.vault.host().forms().clone();
     pack_talk::forms(&mut forms);
     let schema = forms.schema(&names::READ_ROOM_ARGS).unwrap();
     let required = schema["required"].as_array().unwrap();
-    for flag in ["exchange", "speech_only"] {
+    for flag in ["exchange", "speech_only", "roots_only"] {
         assert!(!required.contains(&json!(flag)));
         let types = schema["properties"][flag]["anyOf"].as_array().unwrap();
         assert!(types.contains(&json!({"type": "boolean"})));
@@ -29,43 +28,44 @@ fn read_room_input_speech_only_wire_compat_postcard_and_json() {
         order: Some(RoomOrder::NewestFirst),
         limit: Some(BodyLimit(4096)),
     };
-    for (exchange, speech_only, tail) in [
-        (false, false, &[][..]),
-        (true, false, &[1]),
-        (false, true, &[0, 1]),
-        (true, true, &[1, 1]),
-    ] {
-        let input = ReadRoomInput {
-            room: legacy.room,
-            after: legacy.after,
-            rows: legacy.rows,
-            order: legacy.order,
-            limit: legacy.limit,
-            exchange,
-            speech_only,
-            roots_only: false,
-        };
-        let mut bytes = raw(&legacy);
-        bytes.extend_from_slice(tail);
-        assert_eq!(raw(&input), bytes);
-        assert_eq!(decode::<ReadRoomInput>(&bytes), input);
-
-        let mut text = json!(legacy);
-        if exchange {
-            text["exchange"] = json!(true);
+    let room = legacy.room;
+    let nulls = json!({"room":room,"exchange":null,"speech_only":null,"roots_only":null});
+    assert_eq!(
+        of_json::<ReadRoomInput>(nulls),
+        decode::<ReadRoomInput>(&raw(&room_args(room)))
+    );
+    let tails: &[&[u8]] = &[
+        &[],
+        &[1],
+        &[0, 1],
+        &[1, 1],
+        &[0, 0, 1],
+        &[1, 0, 1],
+        &[0, 1, 1],
+        &[1, 1, 1],
+    ];
+    for old in [room_args(room), legacy] {
+        for tail in tails {
+            let mut sparse = json!(old);
+            let mut explicit = sparse.clone();
+            for (index, name) in ["exchange", "speech_only", "roots_only"].iter().enumerate() {
+                let yes = tail.get(index) == Some(&1);
+                if yes {
+                    sparse[*name] = json!(true);
+                }
+                explicit[*name] = json!(yes);
+            }
+            let input: ReadRoomInput = of_json(explicit);
+            let flags = [input.exchange, input.speech_only, input.roots_only];
+            assert_eq!(flags, [0, 1, 2].map(|index| tail.get(index) == Some(&1)));
+            assert_eq!(json!(input), sparse);
+            assert_eq!(of_json::<ReadRoomInput>(sparse), input);
+            let mut bytes = raw(&old);
+            bytes.extend_from_slice(tail);
+            assert_eq!(raw(&input), bytes);
+            assert_eq!(decode::<ReadRoomInput>(&bytes), input);
         }
-        if speech_only {
-            text["speech_only"] = json!(true);
-        }
-        assert_eq!(json!(input), text);
-        assert_eq!(of_json::<ReadRoomInput>(text.clone()), input);
-        text["exchange"] = json!(exchange);
-        text["speech_only"] = json!(speech_only);
-        assert_eq!(of_json::<ReadRoomInput>(text), input);
     }
-    let nulls = json!({"room": legacy.room, "exchange": null, "speech_only": null});
-    let input: ReadRoomInput = of_json(nulls);
-    assert!(!input.exchange && !input.speech_only);
 }
 
 const PROMPT: &str = "[oneiron.exchange/1]\nexternal text 5:What?\nexternal image_ref 3:ask";
@@ -183,14 +183,11 @@ fn speech_only_room_read_omits_tool_traces_keeps_speech_and_metadata_and_leaves_
 
     let mut read = |speech_only, exchange, limit| -> RoomPageWithFiles {
         let input = ReadRoomInput {
-            room,
-            after: None,
             rows: Some(3),
-            order: None,
             limit,
             exchange,
             speech_only,
-            roots_only: false,
+            ..room_projection(room)
         };
         lab.done(who, verbs::READ_ROOM, &input)
     };

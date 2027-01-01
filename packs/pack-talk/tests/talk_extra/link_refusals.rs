@@ -1,10 +1,9 @@
 //! Wrong-kind links must work even when the named turn is neither the head nor the newest.
-mod laboratory;
 
+use crate::laboratory::*;
 use core_gate::core_body::part_a::scope::History;
-use laboratory::*;
-use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, HeadMoveArgs, PartArgs, QuoteArgs};
-use pack_talk::kept_forms::conversation_row_key;
+use core_pack_api::base::register::Refusal;
+use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, HeadMoveArgs, QuoteArgs};
 use pack_talk::{kinds, verbs, words};
 use proofs_host::refused;
 
@@ -12,51 +11,55 @@ use proofs_host::refused;
 fn indexed_room_link_refusals_name_wanted_ids_and_hide_unseen() {
     let mut lab = Lab::open();
     let room = lab.room.id;
-    let mut first = turn(lab.to(&[]), "one");
-    first.parts.push(PartArgs {
-        text: "two".into(),
-        quote: None,
-    });
+    let first = multipart(lab.to(&[]), &["one", "two"]);
     let said = lab.post_with(None, verbs::TURN_POST, &first);
     let [one, last] = said.messages[..] else {
         panic!("two messages")
     };
     lab.vault.machine.later(1_000);
-    lab.post(None, lab.to(&[]), "new head");
-    let prefix = conversation_row_key(room).key;
-    let marker = |kind, suffix: &[u8]| RowKey::new(kind, [prefix.as_slice(), suffix].concat());
+    lab.say(None, "new head");
     let index = lab.rows(&kinds::ROOM_INDEX);
-    for suffix in [b"/index".as_slice(), b"/index/links", b"/index/asks"] {
-        assert!(index.contains_key(&marker(kinds::ROOM_INDEX, suffix)));
+    for suffix in ["/index", "/index/links", "/index/asks"] {
+        assert!(index.contains_key(&under(kinds::ROOM_INDEX, room, suffix)));
     }
-    assert!(
-        lab.rows(&kinds::ROOM_BY_PLACE)
-            .contains_key(&marker(kinds::ROOM_BY_PLACE, b"/by_place"))
-    );
+    let placement = under(kinds::ROOM_BY_PLACE, room, "/by_place");
+    assert!(lab.rows(&kinds::ROOM_BY_PLACE).contains_key(&placement));
 
-    let mut answer = turn(lab.to(&[]), "reply");
-    answer.placing.answers = Some(said.turn);
-    let why = refused(lab.call(None, verbs::TURN_POST, &answer));
-    let list = format!(
-        "The messages of that turn: {}, {}. Its last: {}.",
-        one.to_hex(),
-        last.to_hex(),
-        last.to_hex()
+    let hint = |lab: &mut Lab, named, expected: &str| {
+        let mut answer = turn(lab.to(&[]), "reply");
+        let mut quote = answer.clone();
+        answer.placing.answers = Some(named);
+        quote.parts[0].quote = Some(QuoteArgs {
+            message: named,
+            start: 0,
+            end: 1,
+        });
+        for (post, field, code) in [
+            (answer, "answers", "talk.link_refused"),
+            (quote, "quote", "talk.quote_refused"),
+        ] {
+            let why = refused(lab.call(None, verbs::TURN_POST, &post));
+            assert_eq!(why.word.as_str(), code);
+            assert_eq!(
+                why.why,
+                format!("{field} names a turn; it takes a message. {expected}")
+            );
+        }
+    };
+    let (a, b) = (one.to_hex(), last.to_hex());
+    hint(
+        &mut lab,
+        said.turn,
+        &format!("The messages of that turn: {a}, {b}. Its last: {b}."),
     );
-    assert_eq!(why.word, words::LINK_REFUSED);
-    assert!(why.why.ends_with(&list), "{why}");
-    let mut quote = turn(lab.to(&[]), "quoting");
-    quote.parts[0].quote = Some(QuoteArgs {
-        message: said.turn,
-        start: 0,
-        end: 1,
-    });
-    let why = refused(lab.call(None, verbs::TURN_POST, &quote));
-    assert_eq!(why.word, words::QUOTE_REFUSED);
-    assert!(why.why.ends_with(&list), "{why}");
-    answer.placing.answers = Some(last);
-    let reply = lab.post_with(None, verbs::TURN_POST, &answer);
-
+    let reply = lab.post(None, lab.answering(&said, &[]), "reply");
+    let ask = |turn| AskAgainArgs {
+        room,
+        ask: AskAgain {
+            turn,
+            how: AskHow::MakeAgain,
+        },
+    };
     let wrong_kind = |field: &str, why: Refusal| {
         assert_eq!(why.word, words::LINK_REFUSED);
         assert_eq!(
@@ -92,22 +95,20 @@ fn indexed_room_link_refusals_name_wanted_ids_and_hide_unseen() {
         "head.move",
         refused(lab.call(None, verbs::HEAD_MOVE, &movement)),
     );
-    let again = AskAgainArgs {
-        room,
-        ask: AskAgain {
-            turn: one,
-            how: AskHow::MakeAgain,
-        },
-    };
-    wrong_kind(
-        "ask_again",
-        refused(lab.call(None, verbs::TURN_ASK_AGAIN, &again)),
-    );
+    let again = lab.call(None, verbs::TURN_ASK_AGAIN, &ask(one));
+    wrong_kind("ask_again", refused(again));
 
     let mut next = turn(placing(room, None), "next");
     let why = refused(lab.call(None, verbs::TURN_POST, &next));
     assert_eq!(why.word, words::SHAPE_REFUSED);
-    assert!(why.why.contains(&reply.turn.to_hex()), "{why}");
+    let head = reply.turn.to_hex();
+    assert_eq!(
+        why.why,
+        format!(
+            "head is left out and the room holds turns: head takes the turn this post follows. \
+             The room's head now: {head} (talk.read.room gives it as head)."
+        )
+    );
     next.placing.head = Some(reply.turn);
     let next = lab.post_with(None, verbs::TURN_POST, &next);
     let unknown = id("never posted");
@@ -121,6 +122,20 @@ fn indexed_room_link_refusals_name_wanted_ids_and_hide_unseen() {
             next.turn.to_hex()
         )
     );
+
+    let post = multipart(lab.to(&[]), &["part"; 10]);
+    let long = lab.post_with(None, verbs::TURN_POST, &post);
+    let requester = lab.person("requester");
+    let empty = lab.post_with(Some(requester.key), verbs::TURN_ASK_AGAIN, &ask(long.turn));
+    assert!(empty.messages.is_empty());
+    let ids = long.messages.iter().map(Id::to_hex).collect::<Vec<_>>();
+    let shown = ids[..8].join(", ");
+    let summary = format!(
+        "The messages of that turn: {shown} and 2 more. Its last: {}.",
+        ids[9]
+    );
+    hint(&mut lab, long.turn, &summary);
+    hint(&mut lab, empty.turn, "That turn holds no message.");
 
     // FromNow hides the old turn and both its messages, but not the current head.
     lab.vault.machine.later(1_000);

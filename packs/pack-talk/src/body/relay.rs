@@ -950,30 +950,8 @@ fn decode_token<T: for<'de> Deserialize<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_pack_api::base::fingerprint::Purpose;
+    use crate::tests::{id as tid, sample_binding};
     use proptest::prelude::*;
-
-    const TEST: Purpose = Purpose::new("talk.relay_unit_test");
-
-    fn tid(n: u64) -> Id {
-        Id::of(TEST, &[&n.to_be_bytes()])
-    }
-
-    fn sample_binding(seed: u64) -> RelayBinding {
-        RelayBinding {
-            binding: tid(100 + seed),
-            grant: tid(200 + seed),
-            place: Place::whole_world(tid(300 + seed)),
-            room: tid(400 + seed),
-            lead: tid(500 + seed),
-            giver: tid(600 + seed),
-            route: format!("route-{seed}"),
-            bound_watermark: Watermark {
-                at: Moment(1_000),
-                at_ids: Vec::new(),
-            },
-        }
-    }
 
     proptest! {
         #[test]
@@ -987,22 +965,18 @@ mod tests {
             let b1 = sample_binding(s1);
             let b2 = sample_binding(s2);
             let turn = tid(turn_seed);
-            let wm = Watermark { at: Moment(at), at_ids: vec![turn] };
+
             let mark_payload = MarkPayload {
                 binding: b1.binding,
                 room: b1.room,
-                watermark: wm.clone(),
+                watermark: Watermark { at: Moment(at), at_ids: vec![turn] },
             };
             let mark = encode_token(TOKEN_KIND_MARK, &b1, &mark_payload).expect("encode mark");
-            // Never leaks raw turn id hex.
             prop_assert!(!mark.contains(&turn.to_hex()));
-            // Round-trips under owning binding.
             let back: MarkPayload = decode_token(&mark, TOKEN_KIND_MARK, &b1).expect("decode mark");
             prop_assert_eq!(back, mark_payload);
-            // Rejected under another binding or wrong token kind.
             prop_assert!(decode_token::<MarkPayload>(&mark, TOKEN_KIND_MARK, &b2).is_err());
             prop_assert!(decode_token::<PagePayload>(&mark, TOKEN_KIND_PAGE, &b1).is_err());
-            // Any flipped nibble fails verification.
             let mut bytes = mark.into_bytes();
             let idx = flip_pos % bytes.len();
             bytes[idx] = if bytes[idx] == b'0' { b'1' } else { b'0' };
@@ -1032,14 +1006,14 @@ mod tests {
             eligible_pairs in prop::collection::vec((0u64..80, 100u64..200), 0..10),
             rows_limit in 1usize..5,
         ) {
-            let mut b_ids: Vec<Id> = bound_seeds.into_iter().map(tid).collect();
-            b_ids.sort();
-            b_ids.dedup();
-            let bound = Watermark { at: Moment(bound_at), at_ids: b_ids };
-            let mut f_ids: Vec<Id> = floor_seeds.into_iter().map(tid).collect();
-            f_ids.sort();
-            f_ids.dedup();
-            let floor = Watermark { at: Moment(floor_at), at_ids: f_ids };
+            let watermark = |at, seeds: Vec<u64>| {
+                let mut at_ids: Vec<_> = seeds.into_iter().map(tid).collect();
+                at_ids.sort();
+                at_ids.dedup();
+                Watermark { at: Moment(at), at_ids }
+            };
+            let bound = watermark(bound_at, bound_seeds);
+            let floor = watermark(floor_at, floor_seeds);
             let mut items: Vec<(Moment, Id, RelayItem)> = eligible_pairs
                 .into_iter()
                 .map(|(at, seed)| {
@@ -1062,12 +1036,10 @@ mod tests {
                 prop_assert!(hw.is_at_or_before(bound.at, *id));
             }
 
-            // Empty eligible set never advances watermark beyond floor/bound.
             if items.is_empty() && floor.at >= bound.at && bound.at_ids.iter().all(|id| floor.is_at_or_before(bound.at, *id)) {
                 prop_assert_eq!(&hw, &floor);
             }
 
-            // Determinism: building a page from the same eligible slice yields exact same cursors.
             let mut binding = sample_binding(1);
             binding.bound_watermark = bound;
             let p1 = build_page(&binding, items.clone(), &floor, &hw, None, rows_limit).expect("p1");

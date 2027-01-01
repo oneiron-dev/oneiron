@@ -460,133 +460,65 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_pack_api::base::fingerprint::Purpose;
+    use crate::tests::id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::{Axis, Moment};
+    use core_pack_api::rows::store::{Row, RowKey, Stamp};
+    use proofs_host::models::Rows;
     use proptest::prelude::*;
 
-    fn id(seed: u64) -> Id {
-        Id::of(
-            Purpose::new("test.talk.house_access"),
-            &[&seed.to_le_bytes()],
-        )
+    #[test]
+    fn room_access_is_exhaustive_for_each_actor_and_owner_status() {
+        use AskAgainVerdict::{Allow, DenyNotInRoom, VerifyIfWrites};
+        use HolderKind::{Machine, Pack, Person};
+        for member in [false, true] {
+            for nested in [false, true] {
+                let can_write = |kind| decide_write(kind, nested, member) == WriteVerdict::Allow;
+                assert_eq!(
+                    [Person, Pack, Machine].map(can_write),
+                    [member, nested, false]
+                );
+            }
+            for private in [false, true] {
+                let person = match (member, private) {
+                    (true, _) => Allow,
+                    (_, true) => DenyNotInRoom,
+                    _ => VerifyIfWrites,
+                };
+                let ask = |kind| decide_ask_again(kind, member, private);
+                assert_eq!(
+                    [Person, Pack, Machine].map(ask),
+                    [person, VerifyIfWrites, VerifyIfWrites]
+                );
+            }
+            for person in [false, true] {
+                for out in [false, true] {
+                    for owner in [None, Some(false), Some(true)] {
+                        let denied = person && !member && owner.is_some_and(|known| !known || out);
+                        let empty = decide_read_empty(person, member, owner, out);
+                        assert_eq!(empty == ReadEmptyVerdict::DenyNotInRoom, denied);
+                        let subread =
+                            |visible| decide_subread_empty(person, member, visible, owner, out);
+                        assert_eq!(subread(false), empty);
+                        assert_eq!(subread(true), ReadEmptyVerdict::KeepEmpty);
+                    }
+                }
+            }
+        }
     }
 
     proptest! {
         #[test]
-        fn write_verdict_requires_exact_membership_for_every_person(
-            kind_idx in 0u8..3,
-            called_by_body in any::<bool>(),
-            is_member in any::<bool>(),
-        ) {
-            let kind = match kind_idx {
-                0 => HolderKind::Person,
-                1 => HolderKind::Pack,
-                _ => HolderKind::Machine,
-            };
-            let verdict = decide_write(kind, called_by_body, is_member);
-            match kind {
-                HolderKind::Person => prop_assert_eq!(verdict == WriteVerdict::Allow, is_member),
-                HolderKind::Pack => prop_assert_eq!(verdict == WriteVerdict::Allow, called_by_body),
-                HolderKind::Machine => prop_assert_eq!(verdict, WriteVerdict::DenyNotInRoom),
-            }
-        }
-
-        #[test]
-        fn ask_again_verdict_refuses_private_thread_place_and_admits_room_members(
-            kind_idx in 0u8..3,
-            is_room_member in any::<bool>(),
-            is_private_thread_member in any::<bool>(),
-        ) {
-            let kind = match kind_idx {
-                0 => HolderKind::Person,
-                1 => HolderKind::Pack,
-                _ => HolderKind::Machine,
-            };
-            let verdict = decide_ask_again(kind, is_room_member, is_private_thread_member);
-            match kind {
-                HolderKind::Person if is_room_member => {
-                    prop_assert_eq!(verdict, AskAgainVerdict::Allow);
-                }
-                HolderKind::Person if is_private_thread_member => {
-                    prop_assert_eq!(verdict, AskAgainVerdict::DenyNotInRoom);
-                }
-                _ => prop_assert_eq!(verdict, AskAgainVerdict::VerifyIfWrites),
-            }
-        }
-
-        #[test]
-        fn read_empty_verdict_denies_non_owner_nonmember_without_memory_read(
-            is_person in any::<bool>(),
-            is_member in any::<bool>(),
-            owner_status in prop::option::of(any::<bool>()),
-            owner_out in any::<bool>(),
-        ) {
-            let verdict = decide_read_empty(is_person, is_member, owner_status, owner_out);
-            if is_person && !is_member && owner_status == Some(false) {
-                prop_assert_eq!(verdict, ReadEmptyVerdict::DenyNotInRoom);
-            }
-            if is_person && is_member {
-                prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);
-            }
-            if owner_status.is_none() {
-                prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);
-            }
-        }
-
-        #[test]
-        fn subread_empty_verdict_keeps_empty_for_former_members_with_visible_turns(
-            is_person in any::<bool>(),
-            is_member in any::<bool>(),
-            has_visible_turn in any::<bool>(),
-            owner_status in prop::option::of(any::<bool>()),
-            owner_out in any::<bool>(),
-        ) {
-            let verdict = decide_subread_empty(
-                is_person,
-                is_member,
-                has_visible_turn,
-                owner_status,
-                owner_out,
-            );
-            if is_person && (is_member || has_visible_turn) {
-                prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);
-            }
-            if is_person && !is_member && !has_visible_turn && owner_status == Some(false) {
-                prop_assert_eq!(verdict, ReadEmptyVerdict::DenyNotInRoom);
-            }
-            if owner_status.is_none() {
-                prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);
-            }
-        }
-
-        #[test]
         fn conversation_within_accepts_only_absent_or_exact_room(
-            room_seed in any::<u64>(),
-            other_seed in any::<u64>(),
+            room_seed in any::<u64>(), other_seed in any::<u64>(),
         ) {
-            let room = id(room_seed);
-            let other = id(other_seed);
-            prop_assert_eq!(
-                classify_conversation_within(room, None),
-                ConversationMatch::MatchesOrAbsent
-            );
-            prop_assert_eq!(
-                classify_conversation_within(room, Some(Some(Within::Room(room)))),
-                ConversationMatch::MatchesOrAbsent
-            );
-            prop_assert_eq!(
-                classify_conversation_within(room, Some(None)),
-                ConversationMatch::Mismatch
-            );
-            prop_assert_eq!(
-                classify_conversation_within(room, Some(Some(Within::Thread(room)))),
-                ConversationMatch::Mismatch
-            );
-            if other != room {
-                prop_assert_eq!(
-                    classify_conversation_within(room, Some(Some(Within::Room(other)))),
-                    ConversationMatch::Mismatch
-                );
-            }
+            let (room,other)=(id(room_seed),id(other_seed));
+            let accepts = |within| classify_conversation_within(room,within)==ConversationMatch::MatchesOrAbsent;
+            prop_assert!(accepts(None));
+            prop_assert!(accepts(Some(Some(Within::Room(room)))));
+            prop_assert!(!accepts(Some(None)));
+            prop_assert!(!accepts(Some(Some(Within::Thread(room)))));
+            prop_assert_eq!(accepts(Some(Some(Within::Room(other)))),room==other);
         }
 
         #[test]
@@ -614,14 +546,11 @@ mod tests {
             let room = id(room_seed);
             let other_room = id(room_seed.wrapping_add(other_delta));
             let act_place = test_place(act_place_idx);
-            let mut rows = std::collections::BTreeMap::new();
-            for &(turn_seed, place_idx) in &room_turns {
-                let turn_id = id(turn_seed);
-                rows.insert(turn_row_key(room, turn_id), dummy_turn_row(test_place(place_idx)));
-            }
-            for &(turn_seed, place_idx) in &other_turns {
-                let turn_id = id(turn_seed);
-                rows.insert(turn_row_key(other_room, turn_id), dummy_turn_row(test_place(place_idx)));
+            let mut rows=Rows::default();
+            for (owner,turns) in [(room,&room_turns),(other_room,&other_turns)]{
+                for &(turn,place) in turns {
+                    rows.0.insert(turn_row_key(owner,id(turn)),dummy_turn_row(test_place(place)));
+                }
             }
             let pick_named = |idx: usize| -> Option<Id> {
                 if idx < room_turns.len() {
@@ -634,44 +563,30 @@ mod tests {
             };
             let named = [pick_named(named_idx_a), pick_named(named_idx_b)];
             let prefix = conversation_prefix(room);
-            let expected = rows.iter().any(|(k, r)| {
+            let expected = rows.0.iter().any(|(k, r)| {
                 k.table == TABLE_TURN
                     && k.key.starts_with(&prefix)
                     && act_place.is_inside(&r.place)
             });
-            let view = MapView(rows);
             prop_assert_eq!(
-                view_has_visible_turn_in_room(&view, act_place, room, &named),
+                view_has_visible_turn_in_room(&rows, act_place, room, &named),
                 expected
             );
         }
     }
 
     fn test_place(idx: u8) -> Place {
-        use core_pack_api::rows::scope::Axis;
-        let w1 = Place::whole_world(id(10_001));
-        match idx {
-            0 => w1,
-            1 => Place {
-                relationship: Axis::One(id(10_002)),
-                ..w1
-            },
-            2 => Place {
-                relationship: Axis::One(id(10_003)),
-                ..w1
-            },
-            3 => Place {
-                relationship: Axis::One(id(10_002)),
-                project: Axis::One(id(10_004)),
-                ..w1
-            },
-            _ => Place::whole_world(id(10_005)),
+        let mut place = Place::whole_world(id(if idx == 4 { 10005 } else { 10001 }));
+        if (1..=3).contains(&idx) {
+            place.relationship = Axis::One(id(if idx == 2 { 10003 } else { 10002 }));
         }
+        if idx == 3 {
+            place.project = Axis::One(id(10004));
+        }
+        place
     }
 
-    fn dummy_turn_row(place: Place) -> core_pack_api::rows::store::Row {
-        use core_pack_api::rows::scope::Moment;
-        use core_pack_api::rows::store::{Row, Stamp};
+    fn dummy_turn_row(place: Place) -> Row {
         Row::new(
             TABLE_TURN,
             place,
@@ -685,57 +600,6 @@ mod tests {
         )
     }
 
-    struct MapView(
-        std::collections::BTreeMap<
-            core_pack_api::rows::store::RowKey,
-            core_pack_api::rows::store::Row,
-        >,
-    );
-
-    impl View for MapView {
-        fn get(
-            &self,
-            key: &core_pack_api::rows::store::RowKey,
-        ) -> Option<core_pack_api::rows::store::Row> {
-            self.0.get(key).cloned()
-        }
-
-        fn scan(
-            &self,
-            table: &core_pack_api::base::register::Name,
-            prefix: &[u8],
-        ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
-            self.0
-                .iter()
-                .filter(|(k, _)| k.table == *table && k.key.starts_with(prefix))
-                .map(|(k, r)| (k.key.clone(), r.clone()))
-                .collect()
-        }
-
-        fn scan_range(
-            &self,
-            table: &core_pack_api::base::register::Name,
-            from: &[u8],
-            to: Option<&[u8]>,
-            limit: usize,
-        ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
-            self.0
-                .iter()
-                .filter(|(k, _)| {
-                    k.table == *table
-                        && k.key.as_slice() >= from
-                        && to.is_none_or(|end| k.key.as_slice() < end)
-                })
-                .take(limit)
-                .map(|(k, r)| (k.key.clone(), r.clone()))
-                .collect()
-        }
-
-        fn seq(&self) -> u64 {
-            0
-        }
-    }
-
     #[test]
     fn has_visible_turn_advances_past_many_narrower_turns_across_pages() {
         let room = id(42);
@@ -747,68 +611,46 @@ mod tests {
         turns.sort_by_key(|t| turn_row_key(room, *t).key);
         let last = *turns.last().expect("non-empty turns");
 
-        let mut rows = std::collections::BTreeMap::new();
-        for &t in &turns[..140] {
-            rows.insert(turn_row_key(room, t), dummy_turn_row(narrower));
+        let mut rows = Rows::default();
+        for &turn in &turns[..140] {
+            rows.0
+                .insert(turn_row_key(room, turn), dummy_turn_row(narrower));
         }
-        rows.insert(turn_row_key(room, last), dummy_turn_row(root));
-
-        assert!(view_has_visible_turn_in_room(
-            &MapView(rows.clone()),
-            root,
-            room,
-            &[Some(turns[0]), None],
-        ));
-        rows.remove(&turn_row_key(room, last));
-        assert!(!view_has_visible_turn_in_room(
-            &MapView(rows),
-            root,
-            room,
-            &[Some(turns[0]), None],
-        ));
+        let visible =
+            |view: &Rows| view_has_visible_turn_in_room(view, root, room, &[Some(turns[0]), None]);
+        assert!(!visible(&rows));
+        rows.0
+            .insert(turn_row_key(room, last), dummy_turn_row(root));
+        assert!(visible(&rows));
     }
 
     #[test]
     fn has_visible_turn_terminates_even_on_non_advancing_view() {
-        struct StuckView {
-            key: Vec<u8>,
-            row: core_pack_api::rows::store::Row,
-        }
+        struct StuckView(RowKey, Row);
         impl View for StuckView {
-            fn get(
-                &self,
-                _key: &core_pack_api::rows::store::RowKey,
-            ) -> Option<core_pack_api::rows::store::Row> {
+            fn get(&self, _: &RowKey) -> Option<Row> {
                 None
             }
-            fn scan(
-                &self,
-                _table: &core_pack_api::base::register::Name,
-                _prefix: &[u8],
-            ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+            fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
                 Vec::new()
             }
             fn scan_range(
                 &self,
-                _table: &core_pack_api::base::register::Name,
-                _from: &[u8],
-                _to: Option<&[u8]>,
+                _: &Name,
+                _: &[u8],
+                _: Option<&[u8]>,
                 limit: usize,
-            ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
-                vec![(self.key.clone(), self.row.clone()); limit]
+            ) -> Vec<(Vec<u8>, Row)> {
+                vec![(self.0.key.clone(), self.1.clone()); limit]
             }
             fn seq(&self) -> u64 {
                 0
             }
         }
-
         let room = id(99);
         let root = test_place(0);
         let narrower = test_place(1);
-        let view = StuckView {
-            key: turn_row_key(room, id(100)).key,
-            row: dummy_turn_row(narrower),
-        };
+        let view = StuckView(turn_row_key(room, id(100)), dummy_turn_row(narrower));
         assert!(!view_has_visible_turn_in_room(&view, root, room, &[]));
     }
 }

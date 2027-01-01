@@ -1,14 +1,12 @@
 //! Each entry of `talk.wake.clock` is the clock of ONE exact place. Three companies live in one world, one at the whole of
 //! it and two at projects of their own: each is woken, through the guarded read and take, by its own entry alone.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
+use crate::placement::ended;
 use core_gate::core_body::part_a::memory::DELETE;
 use core_gate::types::CallAnswer;
 use core_pack_api::decls::setting::place_key;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use laboratory::*;
 use pack_talk::placed::*;
 use pack_talk::{keys, kinds, verbs, words};
 use serde_json::{Map, json};
@@ -49,8 +47,7 @@ struct House {
 }
 
 impl House {
-    /// Each company has a wake that is due, the Owner's `resumed` and a carrier placed with it, and no clock yet. The
-    /// world's is the oldest: what the others write inside the world is newer than all of its own.
+    // The world's wake predates both projects. Their newer changes must stay local.
     fn open() -> House {
         let mut lab = Lab::open();
         let home = lab.room;
@@ -111,17 +108,17 @@ impl House {
 
     fn read(&mut self, company: Company) -> GuardedWake {
         self.lab.enter(company.room);
-        let args = encode_read_args(&self.lab.wake_args(company.lead.person.0));
-        let (at, by) = (company.room.place, Some(company.carrier.key));
-        let answer = self.lab.call_raw(at, by, verbs::WAKE_READ, args);
-        decode(&done(answer, &verbs::WAKE_READ).0)
+        self.lab
+            .guarded_read(company.carrier, &self.lab.wake_args(company.lead.person.0))
     }
 
     fn take(&mut self, company: Company, action: Action) -> CallAnswer {
         self.lab.enter(company.room);
-        let args = encode_take_args(&self.lab.wake_args(company.lead.person.0), &action);
-        let (at, by) = (company.room.place, Some(company.carrier.key));
-        self.lab.call_raw(at, by, verbs::WAKE_TAKE, args)
+        self.lab.guarded_take(
+            company.carrier,
+            &self.lab.wake_args(company.lead.person.0),
+            &action,
+        )
     }
 
     /// The company's clock strikes now: its carrier reads the wake and claims it, whatever the read admits. `Some`: the
@@ -151,14 +148,7 @@ impl House {
         let won: GuardedWake = decode(&output);
         assert_eq!((won.line.taken, won.active), (true, Some(win)));
         let start = receipt.at.0;
-        let outcome = Outcome::Ended {
-            started_ms: start,
-            ended_ms: start,
-            empty_tree: true,
-            complete: true,
-            turn: None,
-            repo: None,
-        };
+        let outcome = ended(start, None, None);
         let finish = Action::Finish(Finish { win, outcome });
         done(self.take(company, finish), &verbs::WAKE_TAKE);
         self.sets_its_wake(company);
@@ -180,19 +170,6 @@ impl House {
     }
 }
 
-fn win(at: u64) -> Win {
-    let [order, key, machine, generation, session] =
-        ["order", "key", "machine", "generation", "session"].map(|of| id(&format!("{of} {at}")));
-    Win {
-        order,
-        key,
-        machine,
-        generation,
-        session,
-    }
-}
-
-/// (a) Two companies at their own projects of one world: each is woken at its own gap and counts its own starts.
 #[test]
 fn each_company_is_woken_at_its_own_gap() {
     let mut h = House::open();
@@ -224,38 +201,30 @@ fn each_company_is_woken_at_its_own_gap() {
     assert_eq!(held, own);
 }
 
-/// (b) Only A has an entry: it wakes neither B nor the company of the world, also where A's own place shows their rooms.
 #[test]
-fn the_entry_of_a_project_wakes_no_other_place() {
-    let mut h = House::open();
-    let (world, a, b) = (h.world, h.a, h.b);
-    h.enrol(&[(a.key(), 60, 9)]);
-    for other in [b, world] {
-        h.is_by_hand(other, "");
-        let from_a = Room {
-            place: a.room.place,
-            ..other.room
-        };
-        h.lab.enter(from_a);
-        let read = h.lab.wake(None, other.lead.person.0);
-        assert_eq!(read.clock, None, "{read:?}");
+fn an_entry_wakes_its_exact_place_only() {
+    for index in 0..3 {
+        let mut h = House::open();
+        let companies = [h.world, h.a, h.b];
+        let active = companies[index];
+        h.enrol(&[(active.key(), 60, 9)]);
+        for other in companies {
+            if active.room.id == other.room.id {
+                continue;
+            }
+            h.is_by_hand(other, "");
+            if active.room.place.project != Axis::Whole {
+                h.lab.enter(Room {
+                    place: active.room.place,
+                    ..other.room
+                });
+                assert_eq!(h.lab.wake(None, other.lead.person.0).clock, None);
+            }
+        }
+        assert!(h.wakes(active).is_some());
     }
-    assert!(h.wakes(a).is_some());
 }
 
-/// (c) Only the whole world has an entry: it wakes no company at a project inside it.
-#[test]
-fn the_entry_of_a_world_wakes_no_project_inside_it() {
-    let mut h = House::open();
-    let (world, a, b) = (h.world, h.a, h.b);
-    h.enrol(&[(world.key(), 60, 9)]);
-    for company in [a, b] {
-        h.is_by_hand(company, "");
-    }
-    assert!(h.wakes(world).is_some());
-}
-
-/// (d) A's entry is taken out: its clock stops, and B's goes on.
 #[test]
 fn an_entry_taken_out_stops_its_own_clock_alone() {
     let mut h = House::open();
@@ -270,8 +239,6 @@ fn an_entry_taken_out_stops_its_own_clock_alone() {
     assert!(h.wakes(b).is_some());
 }
 
-/// (e) The whole world is woken as it was with the one entry of before: the same read, the same gap, and shut by a note
-/// removed after the Owner's resume. A second entry beside it changes nothing.
 #[test]
 fn a_second_entry_changes_nothing_for_the_whole_world() {
     let mut h = House::open();
@@ -305,8 +272,6 @@ fn a_second_entry_changes_nothing_for_the_whole_world() {
     assert!(h.wakes(world).is_some());
 }
 
-/// (f) Two spellings of one place in the map, or one that is not read: that place has no clock and its answers say why.
-/// Every other place is woken.
 #[test]
 fn a_place_spelled_twice_has_no_clock_and_says_why() {
     let mut h = House::open();
@@ -336,8 +301,6 @@ fn a_place_spelled_twice_has_no_clock_and_says_why() {
     }
 }
 
-/// The Owner's word on the wakes at a project is that company's own, as its lead's timers are: the world around it and
-/// its neighbour are woken as before.
 #[test]
 fn a_pause_at_a_project_stops_that_company_alone() {
     let mut h = House::open();

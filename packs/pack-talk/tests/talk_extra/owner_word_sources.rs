@@ -1,11 +1,7 @@
-//! A page of a room says beside its turns which of them are the Owner's own words to the reader (`word_sources`): those
-//! he wrote himself, neither carried in from elsewhere nor told by a job. Callers of before it read the same page.
+//! `word_sources` distinguishes direct Owner posts from relays and jobs.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_gate::core_body::part_a::scope::History;
-use laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::verbs;
 use serde_json::json;
@@ -24,15 +20,9 @@ fn page(
     who: Who,
     change: impl FnOnce(&mut ReadRoomArgs),
 ) -> (Vec<u8>, RoomPageWithSources) {
-    let mut args = ReadRoomArgs {
-        room: lab.room.id,
-        after: None,
-        rows: None,
-        order: None,
-        limit: None,
-    };
+    let mut args = room_args(lab.room.id);
     change(&mut args);
-    let bytes = done(lab.call(who, verbs::READ_ROOM, &args), &verbs::READ_ROOM).0;
+    let bytes = lab.output(who, verbs::READ_ROOM, &args);
     let page = decode(&bytes);
     (bytes, page)
 }
@@ -48,7 +38,7 @@ fn owner_word_sources() {
         let mut lab = Lab::open();
         let (owner, peer) = (lab.owner, lab.person("owner"));
         pack_talk::writes_room_index(indexed);
-        let hidden = lab.post(None, lab.to(&[]), "before the lead came").turn;
+        let hidden = lab.say(None, "before the lead came").turn;
         lab.vault.machine.later(1_000);
         let lead = lab.vault.let_in("lead", Some(lab.room.place));
         lab.join_with(lead.person.0, History::FromNow);
@@ -69,7 +59,7 @@ fn owner_word_sources() {
             .post(None, lab.answering(&ask, &[lead.person.0]), "The first")
             .turn;
         for record in RECORDS {
-            lab.post(None, lab.to(&[]), record);
+            lab.say(None, record);
         }
         lab.job_end(None, "job ended");
         let part = half(lab.to(&[]), "not yet");

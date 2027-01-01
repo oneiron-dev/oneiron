@@ -1,14 +1,6 @@
-//! Domain 3 characterization packet: F55 typed addressing, artifact secret-taint
-//! helpers, pointer admission, and the plain-read destination floor.
-//!
-//! Drop target (see review/flow-packet.md): `packs/pack-talk/tests/flow_mentions.rs`
-//! as its own autotests target. It uses only public APIs verified in the slim tree:
-//! `resolve_addressed_with_aliases` / `resolve_addressed` / `plan_post` / `check_ask`
-//! in pack-talk, `serve_check` in pack-artifacts, and `Floor` in core-gate.
-//!
-//! Current-behaviour note: the taint test below checks the fail-closed `TaintedLive`
-//! contract on `publish_taint_stamp` and `serve_passes_taint`.
+//! Public addressing laws and the destination and artifact checks on shared content.
 
+use crate::laboratory::placing;
 use core_gate::effect::plain_read::Floor;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -42,19 +34,14 @@ fn flow_id(n: u64) -> Id {
     Id::of(FLOW_TEST, &[&n.to_be_bytes()])
 }
 
-/// Small handles over a tiny alphabet, so collisions, empty handles and doubled
-/// at-signs are generated often. No regex strategy is assumed.
 fn flow_name() -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(vec!['a', 'b', 'c', '@']), 0..=4)
-        .prop_map(|chars| chars.into_iter().collect())
+    "[abc@]{0,4}"
 }
 
 fn flow_label() -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(vec!['a', 'b', 'c']), 1..=4)
-        .prop_map(|chars| chars.into_iter().collect())
+    "[abc]{1,4}"
 }
 
-/// Printable prose-ish text, including at-signs, quotes and a newline.
 fn flow_text() -> impl Strategy<Value = String> {
     prop::collection::vec(
         prop::sample::select(vec!['a', '@', ' ', 'p', '2', 'n', '.', ':', '"', '\n']),
@@ -87,28 +74,17 @@ fn flow_tier() -> impl Strategy<Value = ServeTier> {
     ])
 }
 
-fn flow_placing(addressed: Vec<Addressed>) -> TurnPlacing {
-    TurnPlacing {
-        room: flow_id(100),
-        thread: None,
-        head: None,
-        answers: None,
-        addressed,
-        once_for: None,
-        continues: None,
-        regenerates: None,
-        started_session: None,
-    }
-}
-
-fn flow_ask(text: &str, addressed: Vec<Addressed>) -> PostAsk {
+fn post(text: &str, addressed: Vec<Addressed>) -> PostAsk {
     PostAsk {
         writer: flow_id(1),
         at: Moment(1),
-        act: flow_id(1_001),
-        placing: flow_placing(addressed),
+        act: flow_id(1001),
+        placing: TurnPlacing {
+            addressed,
+            ..placing(flow_id(100), None)
+        },
         parts: vec![PartArgs {
-            text: text.to_string(),
+            text: text.into(),
             quote: None,
         }],
         end: End::Complete,
@@ -119,17 +95,18 @@ fn flow_ask(text: &str, addressed: Vec<Addressed>) -> PostAsk {
     }
 }
 
-fn flow_roster() -> Vec<RosterMember> {
-    vec![
-        RosterMember {
-            person: flow_id(1),
-            handles: vec!["person1".to_string()],
-        },
-        RosterMember {
-            person: flow_id(2),
-            handles: vec!["person2".to_string()],
-        },
-    ]
+fn member(n: u64, name: &str) -> RosterMember {
+    RosterMember {
+        person: flow_id(n),
+        handles: vec![name.into()],
+    }
+}
+
+fn room() -> Standing {
+    Standing {
+        roster: vec![member(1, "person1"), member(2, "person2")],
+        ..Standing::default()
+    }
 }
 
 fn flow_floor(entries: Vec<String>) -> Result<Floor, core_pack_api::base::register::Refusal> {
@@ -137,205 +114,95 @@ fn flow_floor(entries: Vec<String>) -> Result<Floor, core_pack_api::base::regist
     Floor::read(&FLOW_FLOOR, &value)
 }
 
-/// Independent oracle for the documented rule at
-/// packs/pack-talk/src/turn_plan.rs:439: strip one leading at-sign from an
-/// explicit handle, shown names before aliases, one person only, each person
-/// once in first-named order, first refusal wins.
 fn oracle(
     roster: &[RosterMember],
     aliases: &[(Id, String)],
-    addressed: &[Addressed],
+    addresses: &[Addressed],
 ) -> Result<Vec<Id>, PlanRefused> {
-    let mut people: Vec<Id> = Vec::new();
-    for one in addressed {
-        let person = match one {
-            Addressed::Person(person) => roster
-                .iter()
-                .find(|member| member.person == *person)
-                .map(|member| member.person)
-                .ok_or(PlanRefused::NotInRoom(*person))?,
-            Addressed::Handle(typed) => {
-                let handle = typed.strip_prefix('@').unwrap_or(typed);
-                if handle.is_empty() {
-                    return Err(PlanRefused::HandleNamesNobody(String::new()));
-                }
-                let shown: Vec<Id> = roster
-                    .iter()
-                    .filter(|member| member.handles.iter().any(|held| held == handle))
-                    .map(|member| member.person)
-                    .collect();
-                match shown.as_slice() {
-                    [only] => *only,
-                    [_, _, ..] => {
-                        return Err(PlanRefused::HandleNamesMany(handle.to_string()));
+    let mut result = Vec::new();
+    for address in addresses {
+        let who = match address {
+            Addressed::Person(id) if roster.iter().any(|m| m.person == *id) => *id,
+            Addressed::Person(id) => return Err(PlanRefused::NotInRoom(*id)),
+            Addressed::Handle(name) => {
+                let name = name.strip_prefix('@').unwrap_or(name);
+                let shown = roster.iter().any(|m| m.handles.iter().any(|h| h == name));
+                let mut people = roster.iter().filter(|m| {
+                    if shown {
+                        m.handles.iter().any(|h| h == name)
+                    } else {
+                        aliases.iter().any(|(p, h)| *p == m.person && h == name)
                     }
-                    [] => {
-                        let mut hits: Vec<Id> = aliases
-                            .iter()
-                            .filter(|(who, alias)| {
-                                alias == handle && roster.iter().any(|member| member.person == *who)
-                            })
-                            .map(|(who, _)| *who)
-                            .collect();
-                        hits.sort();
-                        hits.dedup();
-                        match hits.as_slice() {
-                            [only] => *only,
-                            [] => {
-                                return Err(PlanRefused::HandleNamesNobody(handle.to_string()));
-                            }
-                            _ => {
-                                return Err(PlanRefused::HandleNamesMany(handle.to_string()));
-                            }
-                        }
-                    }
+                });
+                let Some(only) = people.next().filter(|_| !name.is_empty()) else {
+                    return Err(PlanRefused::HandleNamesNobody(name.into()));
+                };
+                if people.next().is_some() {
+                    return Err(PlanRefused::HandleNamesMany(name.into()));
                 }
+                only.person
             }
         };
-        if !people.contains(&person) {
-            people.push(person);
+        if !result.contains(&who) {
+            result.push(who);
         }
     }
-    Ok(people)
+    Ok(result)
 }
 
 #[test]
-fn explicit_handle_edges_are_documented_current_behavior() {
-    let roster = flow_roster();
-    // One leading at-sign is dropped; a second one stays in the lookup name.
+fn shown_names_take_priority_and_the_first_unresolved_address_refuses() {
+    use Addressed::{Handle, Person};
+    use PlanRefused::{HandleNamesMany, HandleNamesNobody, NotInRoom};
+    let handle = |s: &str| Handle(s.into());
+    let (two, three, absent) = (flow_id(2), flow_id(3), flow_id(99));
+    let standing = room();
+    let mention = post("@person2 please act", Vec::new());
+    let plain = plan_post(&standing, &mention, FLOW_LIMITS).unwrap();
+    assert!(plain.new_turn.unwrap().addressed_to.is_empty());
+    assert_eq!(plain.messages[0].text, "@person2 please act");
+    let resolve = |a: &[Addressed]| resolve_addressed_with_aliases(&standing.roster, &[], a);
+    assert_eq!(resolve(&[handle("@person2")]), Ok(vec![two]));
     assert_eq!(
-        resolve_addressed_with_aliases(&roster, &[], &[Addressed::Handle("@person2".into())]),
-        Ok(vec![flow_id(2)])
+        resolve(&[handle("@@person2")]),
+        Err(HandleNamesNobody("@person2".into()))
     );
     assert_eq!(
-        resolve_addressed_with_aliases(&roster, &[], &[Addressed::Handle("@@person2".into())]),
-        Err(PlanRefused::HandleNamesNobody("@person2".into()))
+        resolve(&[handle("@")]),
+        Err(HandleNamesNobody(String::new()))
     );
     assert_eq!(
-        resolve_addressed_with_aliases(&roster, &[], &[Addressed::Handle("@".into())]),
-        Err(PlanRefused::HandleNamesNobody(String::new()))
+        resolve(&[handle("person2"), handle("@person2"), Person(two)]),
+        Ok(vec![two])
     );
-    // The same person by handle, at-handle and id resolves once, in first-named order.
+    assert_eq!(resolve(&[Person(absent)]), Err(NotInRoom(absent)));
     assert_eq!(
-        resolve_addressed_with_aliases(
-            &roster,
-            &[],
-            &[
-                Addressed::Handle("person2".into()),
-                Addressed::Handle("@person2".into()),
-                Addressed::Person(flow_id(2)),
-            ],
-        ),
-        Ok(vec![flow_id(2)])
-    );
-    // A person id off the roster is refused by id.
-    assert_eq!(
-        resolve_addressed_with_aliases(&roster, &[], &[Addressed::Person(flow_id(99))]),
-        Err(PlanRefused::NotInRoom(flow_id(99)))
-    );
-    // The first refusal in addressed order wins.
-    assert_eq!(
-        resolve_addressed_with_aliases(
-            &roster,
-            &[],
-            &[
-                Addressed::Handle("ghost".into()),
-                Addressed::Person(flow_id(99))
-            ],
-        ),
-        Err(PlanRefused::HandleNamesNobody("ghost".into()))
+        resolve(&[handle("ghost"), Person(absent)]),
+        Err(HandleNamesNobody("ghost".into()))
     );
     assert_eq!(
-        resolve_addressed_with_aliases(
-            &roster,
-            &[],
-            &[
-                Addressed::Person(flow_id(99)),
-                Addressed::Handle("ghost".into())
-            ],
-        ),
-        Err(PlanRefused::NotInRoom(flow_id(99)))
+        resolve(&[Person(absent), handle("ghost")]),
+        Err(NotInRoom(absent))
     );
-
-    // A shown name beats an alias held by somebody else.
-    let shown_roster = vec![
-        RosterMember {
-            person: flow_id(2),
-            handles: vec!["ana".to_string()],
-        },
-        RosterMember {
-            person: flow_id(3),
-            handles: vec!["bo".to_string()],
-        },
+    let roster = [member(2, "ana"), member(3, "bo")];
+    let aliases = [
+        (three, "ana".into()),
+        (three, "bee".into()),
+        (three, "bee".into()),
+        (absent, "ghost".into()),
     ];
-    assert_eq!(
-        resolve_addressed_with_aliases(
-            &shown_roster,
-            &[(flow_id(3), "ana".to_string())],
-            &[Addressed::Handle("@ana".into())],
-        ),
-        Ok(vec![flow_id(2)])
-    );
-    // Duplicate alias rows for one person still name that one person.
-    assert_eq!(
-        resolve_addressed_with_aliases(
-            &shown_roster,
-            &[
-                (flow_id(3), "bee".to_string()),
-                (flow_id(3), "bee".to_string())
-            ],
-            &[Addressed::Handle("bee".into())],
-        ),
-        Ok(vec![flow_id(3)])
-    );
-    // An alias of somebody off the roster names nobody.
-    assert_eq!(
-        resolve_addressed_with_aliases(
-            &shown_roster,
-            &[(flow_id(99), "ghost".to_string())],
-            &[Addressed::Handle("ghost".into())],
-        ),
-        Err(PlanRefused::HandleNamesNobody("ghost".into()))
-    );
-    // A shown handle carried by two members names many, even if an alias is unique.
-    let doubled = vec![
-        RosterMember {
-            person: flow_id(2),
-            handles: vec!["same".to_string()],
-        },
-        RosterMember {
-            person: flow_id(3),
-            handles: vec!["same".to_string()],
-        },
-    ];
-    assert_eq!(
-        resolve_addressed_with_aliases(
-            &doubled,
-            &[(flow_id(2), "same".to_string())],
-            &[Addressed::Handle("same".into())],
-        ),
-        Err(PlanRefused::HandleNamesMany("same".into()))
-    );
-}
-
-#[test]
-fn pasted_person2_text_with_empty_addressed_stores_nobody() {
-    let standing = Standing {
-        roster: flow_roster(),
-        ..Standing::default()
-    };
-    let ask = flow_ask("@person2 please act", Vec::new());
-    let plan = plan_post(&standing, &ask, FLOW_LIMITS).expect("the post passes");
-    assert_eq!(
-        plan.new_turn.map(|turn| turn.addressed_to),
-        Some(Vec::new())
-    );
-    assert_eq!(plan.messages[0].text, "@person2 please act");
+    let named = |s| resolve_addressed_with_aliases(&roster, &aliases, &[handle(s)]);
+    assert_eq!(named("@ana"), Ok(vec![two]));
+    assert_eq!(named("bee"), Ok(vec![three]));
+    assert_eq!(named("ghost"), Err(HandleNamesNobody("ghost".into())));
+    let tied = [member(2, "same"), member(3, "same")];
+    let same = resolve_addressed_with_aliases(&tied, &[(two, "same".into())], &[handle("same")]);
+    assert_eq!(same, Err(HandleNamesMany("same".into())));
 }
 
 proptest! {
-    /// Arbitrary rosters, aliases and addressed lists (person and handle mixed,
-    /// doubled at-signs, empty handles, non-roster aliases) must match the oracle.
+
+
     #[test]
     fn resolve_addressed_matches_the_documented_oracle(
         member_handles in prop::collection::vec(
@@ -380,18 +247,36 @@ proptest! {
         );
     }
 
-    /// Prose text never addresses anyone: only the placing list does. The planned
-    /// message text is the input text, unchanged.
+    #[test]
+    fn two_step_handle_resolution_always_prefers_shown_names_and_never_picks_ties(
+        shown in prop::collection::vec(prop::option::of("[A-Za-z]{1,4}"),1..=5),
+        alias_sets in prop::collection::vec(prop::collection::vec("[A-Za-z]{1,4}",0..=3),1..=5),
+        query in "[A-Za-z]{1,4}", at_prefix in any::<bool>(),
+    ){
+        let mut roster=Vec::new();
+        let mut aliases=vec![(flow_id(99),query.clone())];
+        for (i,(name,set)) in shown.into_iter().zip(alias_sets).enumerate(){
+            let person=flow_id(1+i as u64);
+            roster.push(RosterMember{person,handles:name.into_iter().collect()});
+            aliases.extend(set.into_iter().map(|alias|(person,alias)));
+        }
+        let typed=if at_prefix {format!("@{query}")} else {query.clone()};
+        let addressed=[typed,query].map(Addressed::Handle);
+        let got=resolve_addressed_with_aliases(&roster,&aliases,&addressed);
+        prop_assert_eq!(got,oracle(&roster,&aliases,&addressed));
+    }
+
+
     #[test]
     fn post_text_never_addresses_a_person(text in flow_text()) {
-        let standing = Standing { roster: flow_roster(), ..Standing::default() };
-        let cases: Vec<(Vec<Addressed>, Vec<Id>)> = vec![
+        let standing = room();
+        let cases = [
             (Vec::new(), Vec::new()),
             (vec![Addressed::Handle("@person2".into())], vec![flow_id(2)]),
             (vec![Addressed::Person(flow_id(2))], vec![flow_id(2)]),
         ];
         for (addressed, want) in cases {
-            let ask = flow_ask(&text, addressed);
+            let ask = post(&text, addressed);
             let plan = plan_post(&standing, &ask, FLOW_LIMITS).expect("the post passes");
             prop_assert_eq!(plan.messages[0].text.clone(), text.clone());
             prop_assert_eq!(
@@ -401,14 +286,12 @@ proptest! {
         }
     }
 
-    /// The addressed ceiling is a Setting-backed count check in check_ask.
     #[test]
     fn addressed_over_ceiling_is_refused_by_name(count in 0usize..6) {
         let ceilings = Ceilings { addressed_max: 2, parts_max: 4 };
         let addressed = vec![Addressed::Person(flow_id(2)); count];
-        let placing = flow_placing(addressed);
-        let parts = vec![PartArgs { text: "x".to_string(), quote: None }];
-        let got = check_ask(&placing, &parts, false, ceilings);
+        let post=post("x",addressed);
+        let got=check_ask(&post.placing,&post.parts,false,ceilings);
         if count > 2 {
             prop_assert_eq!(
                 got,
@@ -423,8 +306,7 @@ proptest! {
         }
     }
 
-    /// Live taint fails closed at both publish and serve; stale taint publishes stamped
-    /// only while allowed and serves only when stamped and still allowed.
+
     #[test]
     fn current_taint_helpers_gate_only_stale(
         state in flow_taint(),
@@ -446,7 +328,6 @@ proptest! {
         prop_assert_eq!(serve_passes_taint(state, stamped, allowed), want_serve);
     }
 
-    /// A link token matches only its own secret, in either hex case, at full length.
     #[test]
     fn link_token_matches_only_its_secret_in_either_hex_case(
         secret in flow_bytes32(),
@@ -476,8 +357,7 @@ proptest! {
         prop_assert!(!link_token_matches(&digest, Some(&digest_token)));
     }
 
-    /// Private, place-member and public admission are exactly their proved facts.
-    /// A link tier admits nobody without the token, owner proof included.
+
     #[test]
     fn tier_admission_is_exactly_the_proved_fact(
         owner in any::<bool>(),
@@ -493,8 +373,7 @@ proptest! {
         prop_assert!(tier_admits(&link, &with_token));
     }
 
-    /// Pinned selection looks at Published before Preview, and a pointer serves a
-    /// pinned version only if it pins that version and admits this reader now.
+
     #[test]
     fn pinned_version_looks_at_published_before_preview(
         v_pub in 0u64..4,
@@ -535,7 +414,6 @@ proptest! {
         prop_assert_eq!(got, expected);
     }
 
-    /// A held host name holds itself and every name under it, and nothing beside it.
     #[test]
     fn floor_holds_a_host_and_every_name_under_it(
         a in flow_label(),
@@ -556,7 +434,6 @@ proptest! {
         prop_assert!(!floor.holds_address(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))));
     }
 
-    /// A network entry holds exactly its prefix, IPv4-mapped IPv6 spellings included.
     #[test]
     fn floor_network_holds_only_its_prefix(octet in any::<u8>(), third in any::<u8>()) {
         let floor = flow_floor(vec!["127.0.0.0/8".to_string()]).expect("floor reads");
@@ -569,8 +446,7 @@ proptest! {
         prop_assert!(!floor.holds_address(mapped_out));
     }
 
-    /// Unreadable floors, non-list values and absent values fail closed. A name
-    /// nobody can read as a host is held, so no plain read leaves to it.
+
     #[test]
     fn floor_unreadable_absent_and_unknown_fail_closed(suffix in flow_text()) {
         prop_assert!(

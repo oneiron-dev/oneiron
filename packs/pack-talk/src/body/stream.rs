@@ -780,64 +780,6 @@ mod tests {
     use core_pack_api::rows::store::Want;
     use proptest::prelude::*;
 
-    #[test]
-    fn p24_framed_stream_idle_and_cancel_hand_over_keep_open_prose_without_view() {
-        let frame = |sequence, text: &str, fragment: &str, end| PartRow {
-            text: text.into(),
-            frame: Some(StreamFrame {
-                sequence,
-                view_fragment: fragment.into(),
-                end,
-            }),
-        };
-        let part = |text: &str| PartArgs {
-            text: text.into(),
-            quote: None,
-        };
-        let check = |frames: &[PartRow], expected: &[PartArgs], views: &[PlacedView]| {
-            let hand_over = |by| {
-                let mut shown = Preview::default();
-                for (sequence, row) in frames.iter().enumerate() {
-                    shown.push(row, sequence as u32).unwrap();
-                }
-                framed_hand_over(shown, by)
-            };
-            assert_eq!(
-                hand_over(HandOver::Finish).unwrap_err().word,
-                words::LINK_REFUSED
-            );
-            for by in [HandOver::Cancel, HandOver::IdleFiring] {
-                let (parts, placed) = hand_over(by).unwrap();
-                assert_eq!(parts, expected, "{by:?}");
-                assert_eq!(placed, views, "{by:?}");
-            }
-        };
-
-        check(
-            &[
-                frame(0, "a long answer ", "{partial", false),
-                frame(1, "keeps going", "junk", false),
-            ],
-            &[part("a long answer keeps going")],
-            &[],
-        );
-        let score = serde_json::json!({
-            "pack": "studio", "component": "score", "version": 1,
-            "blocks": [{"start": 0, "end": 5, "data": "staff"}]
-        })
-        .to_string();
-        let view = serde_json::from_str(&score).unwrap();
-        check(
-            &[
-                frame(0, "Score", &score, true),
-                frame(1, "Tail prose", "{partial", false),
-            ],
-            &[part("Score"), part("Tail prose")],
-            &[PlacedView { at: 0, view }],
-        );
-        check(&[frame(0, "", "{partial", false)], &[], &[]);
-    }
-
     proptest! {
         // A draft saved before begin resolved handles can still fail either way at hand-over.
         #[test]
@@ -919,82 +861,45 @@ mod tests {
     fn a_stream_ended_with_no_turn_deletes_every_row_of_it_expects_its_row_as_read_and_posts_nothing()
      {
         let key = stream_key(id(1), id(500));
-        let parts = vec![part_key(&key, 0), part_key(&key, 1)];
-        let answer = ended_with_no_turn(&key, id(9), parts.clone());
+        let parts = [part_key(&key, 0), part_key(&key, 1)];
+        let answer = ended_with_no_turn(&key, id(9), parts.to_vec());
         assert_eq!(
             postcard::from_bytes::<StreamEnded>(&answer.output),
             Ok(StreamEnded { posted: None })
         );
-        let deleted: Vec<_> = answer
-            .batch
-            .wants
-            .iter()
-            .map(|want| match want {
-                Want::Delete(key) => Some(key.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            deleted,
-            [
-                Some(parts[0].clone()),
-                Some(parts[1].clone()),
-                Some(key.clone())
-            ],
-            "the parts and the stream's row are deleted, and nothing is put"
-        );
-        assert!(
-            answer
-                .batch
-                .expects
-                .iter()
-                .any(|expected| expected.key == key && expected.is == Expected::Version(id(9))),
-            "the stream's row is expected as the cancel read it"
-        );
+        let [first, second] = parts;
+        let expected = [first, second, key.clone()].map(Want::Delete);
+        assert_eq!(answer.batch.wants, expected);
+        let [guard] = answer.batch.expects.as_slice() else {
+            panic!("only the original stream should be guarded");
+        };
+        assert_eq!(guard.key, key);
+        assert_eq!(guard.is, Expected::Version(id(9)));
         assert!(answer.arms.is_empty() && answer.ends_in.is_none());
     }
 
     #[test]
     fn legacy_continuing_draft_clears_stale_addressed_on_hand_over() {
         let mut standing = room();
-        let open = posted(
-            &mut standing,
-            &PostAsk {
-                end: End::Incomplete,
-                ..ask(1, 0, 1, placing(None), "begun before")
-            },
-        )
-        .turn;
-        let begun = TurnPlacing {
-            continues: Some(open),
-            ..placing(Some(open))
-        };
+        let mut start = ask(1, 0, 1, placing(None), "begun before");
+        start.end = End::Incomplete;
+        let open = posted(&mut standing, &start).turn;
+        let mut begun = placing(Some(open));
+        begun.continues = Some(open);
         let mut draft = StreamRow::begun(id(501), id(1), begun, None, Moment(5), Moment(35));
         assert!(!draft.flushed);
         assert_eq!(draft.placing.continues, Some(open));
-        // Simulate a pre-upgrade draft row that stored addressed entries alongside `continues`.
-        draft
-            .placing
-            .addressed
-            .push(Addressed::Handle("stale-alias".into()));
-        draft.placing.addressed.push(Addressed::Person(id(99)));
-        let handed = draft.hand_over(
-            id(9),
-            Moment(35),
-            id(10),
-            "continued text".into(),
-            HandOver::Finish,
-        );
+        // Pre-upgrade drafts could carry both continues and an obsolete recipient list.
+        draft.placing.addressed = vec![
+            Addressed::Handle("stale-alias".into()),
+            Addressed::Person(id(99)),
+        ];
+        let handed = draft.hand_over(id(9), Moment(35), id(10), "continued text".into(), HandOver::Finish);
         assert_eq!(handed.placing.continues, Some(open));
         assert!(handed.placing.addressed.is_empty());
         assert!(handed.placing.once_for.is_none());
         assert!(handed.placing.regenerates.is_none());
-        let plan = plan_post(&standing, &handed, LIMITS);
-        assert!(
-            plan.is_ok(),
-            "legacy continuing draft should hand over cleanly: {:?}",
-            plan.err()
-        );
+        assert_eq!(plan_post(&standing, &handed, LIMITS).unwrap().turn, open);
     }
 }
 

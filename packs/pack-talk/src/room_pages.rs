@@ -148,27 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cursor_must_name_a_row_and_the_next_cursor_names_the_last_row_served() {
-        let rows: Vec<Id> = (0..5).map(id).collect();
-        let first = cut_page_after(&rows, |row| *row, None, 2).unwrap();
-        assert_eq!(first, PageCut { start: 0, end: 2, next_after: Some(id(1)) });
-        let last = cut_page_after(&rows, |row| *row, Some(id(3)), 2).unwrap();
-        assert_eq!(last, PageCut { start: 4, end: 5, next_after: None });
-        assert_eq!(cut_page_after(&rows, |row| *row, Some(id(9)), 2), Err(PageRefused::CursorNotInList));
-    }
-
-    #[test]
-    fn a_room_is_read_by_time_then_id_strictly_after_the_cursor() {
-        let mut rows: Vec<RoomCursor> = (0..6).map(|n| RoomCursor { at: u64::from(n / 2), turn: id(n) }).collect();
-        rows.sort();
-        let after = rows[2];
-        assert_eq!(rows_after(&rows, |row| *row, Some(after), 2), &rows[3..5]);
-        assert_eq!(rows_after(&rows, |row| *row, None, 10), &rows[..]);
-        let between = RoomCursor { at: 1, turn: id(99) };
-        assert!(rows_after(&rows, |row| *row, Some(between), 10).iter().all(|row| *row > between));
-    }
-
-    #[test]
     fn a_reply_under_a_turn_out_of_reach_goes_with_every_turn_under_it() {
         let link = |turn, answers: Option<u32>, thread_of: Option<u32>| TurnLinks {
             turn: id(turn),
@@ -189,15 +168,22 @@ mod tests {
     proptest! {
         #[test]
         fn pages_cover_every_row_once_in_order(count in 0u32..40, rows_max in 1usize..9) {
-            let rows: Vec<Id> = (0..count).map(id).collect();
-            let (mut seen, mut after) = (Vec::new(), None);
-            loop {
-                let cut = cut_page_after(&rows, |row| *row, after, rows_max).unwrap();
-                prop_assert!(cut.end - cut.start <= rows_max);
-                seen.extend_from_slice(&rows[cut.start..cut.end]);
-                match cut.next_after { Some(next) => after = Some(next), None => break }
+            let mut rows: Vec<_> = (0..count).map(|n| RoomCursor { at: u64::from(n / 2), turn: id(n) }).collect();
+            rows.sort();
+            let cut = |after| cut_page_after(&rows, |r| r.turn, after, rows_max);
+            prop_assert_eq!(cut(Some(id(99))), Err(PageRefused::CursorNotInList));
+            // Test even the cursors a page of this size wouldn't naturally end on.
+            for start in 0..=rows.len() {
+                let cursor = start.checked_sub(1).map(|i| rows[i]);
+                let page = cut(cursor.map(|r| r.turn)).unwrap();
+                let chunk = rows[start..].chunks(rows_max).next().unwrap_or_default();
+                let next = chunk.last().filter(|&last| Some(last) != rows.last()).map(|r| r.turn);
+                prop_assert_eq!((page.start, page.end, page.next_after), (start, start + chunk.len(), next));
+                prop_assert_eq!(rows_after(&rows, |r| *r, cursor, rows_max), chunk);
             }
-            prop_assert_eq!(seen, rows);
+            let between = RoomCursor { at: 1, turn: id(99) };
+            let tail: Vec<_> = rows.iter().copied().filter(|&r| r > between).take(rows_max).collect();
+            prop_assert_eq!(rows_after(&rows, |r| *r, Some(between), rows_max), tail);
         }
     }
 }

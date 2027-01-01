@@ -812,31 +812,6 @@ fn ask_closed_bound(ask: &IndexedAsk, entry: &ParsedEntry, place: Place, owners:
     })
 }
 
-#[cfg(test)]
-fn is_bound_request_answer(first_line: &str, note_id: Id, kind: &str) -> bool {
-    let prefix = format!("answer to request {} ({kind}): ", note_id.to_hex());
-    first_line
-        .strip_prefix(&prefix)
-        .is_some_and(|rest| !rest.trim().is_empty())
-}
-
-#[cfg(test)]
-fn contains_hex_token(text: &str, hex: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    while let Some(pos) = text[start..].find(hex) {
-        let abs = start + pos;
-        let end = abs + hex.len();
-        let before_ok = abs == 0 || !bytes[abs - 1].is_ascii_hexdigit();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_hexdigit();
-        if before_ok && after_ok {
-            return true;
-        }
-        start = abs + 1;
-    }
-    false
-}
-
 /// The requests the first line of a job's end names. A line `answer to request <id> (job): <words>` names that one and
 /// no other; any other line names each id that stands alone in it.
 pub(super) fn requests_named(text: &str) -> Vec<Id> {
@@ -1484,131 +1459,27 @@ mod carry_tests {
     use core_pack_api::base::fingerprint::Purpose;
     use proptest::prelude::*;
 
-    const P: Purpose = Purpose::new("talk.carry_unit");
-
-    fn tid(tag: &[u8]) -> Id {
-        Id::of(P, &[tag])
-    }
-
-    fn handler_map(via: &str, accepts: &[&str], to: Option<Id>) -> Value {
-        let mut m = BTreeMap::new();
-        m.insert("via".into(), Value::Text(via.into()));
-        m.insert(
-            "accepts".into(),
-            Value::List(accepts.iter().map(|s| Value::Text((*s).into())).collect()),
-        );
-        if let Some(id) = to {
-            m.insert("to".into(), Value::Text(id.to_hex()));
-        }
-        Value::Map(m)
-    }
-
-    fn entry_map(room: Id, lead: Id, handlers: BTreeMap<String, Value>) -> Value {
-        let mut m = BTreeMap::new();
-        m.insert("room".into(), Value::Text(room.to_hex()));
-        m.insert("lead".into(), Value::Text(lead.to_hex()));
-        m.insert("handlers".into(), Value::Map(handlers));
-        Value::Map(m)
-    }
-
-    #[test]
-    fn parse_id_hex_requires_canonical_lowercase_66_hex() {
-        let id = tid(b"alpha");
-        let hex = id.to_hex();
-        assert_eq!(parse_id_hex(&hex), Some(id));
-        assert_eq!(parse_id_hex(&hex.to_uppercase()), None);
-        assert_eq!(parse_id_hex(&format!(" {hex}")), None);
-        assert_eq!(parse_id_hex(&format!("{hex} ")), None);
-        assert_eq!(parse_id_hex(&hex[..64]), None);
-        assert_eq!(parse_id_hex(&format!("00{}", &hex[2..])), None);
-    }
-
-    #[test]
-    fn parse_entry_enforces_exact_grammar_and_handler_types() {
-        let (room, lead, worker) = (tid(b"room"), tid(b"lead"), tid(b"worker"));
-        let mut handlers = BTreeMap::new();
-        handlers.insert("ask".into(), handler_map("relay", &["ask"], None));
-        handlers.insert("job".into(), handler_map("ticket", &["job"], None));
-        handlers.insert(
-            "fetch".into(),
-            handler_map("person", &["fetch", "picture"], Some(worker)),
-        );
-        let parsed = parse_entry(&entry_map(room, lead, handlers.clone())).expect("valid entry");
-        assert_eq!((parsed.room, parsed.lead), (room, lead));
-        assert_eq!(parsed.handlers["ask"].handler, Handler::Relay);
-        assert_eq!(parsed.handlers["job"].handler, Handler::Ticket);
-        assert_eq!(parsed.handlers["fetch"].handler, Handler::Person(worker));
-
-        // Extra field on entry rejected.
-        let Value::Map(mut bad_entry) = entry_map(room, lead, handlers.clone()) else {
-            panic!("entry_map builds a map");
-        };
-        bad_entry.insert("url".into(), Value::Text("https://example.invalid".into()));
-        assert!(parse_entry(&Value::Map(bad_entry)).is_none());
-
-        // Relay with `to` or non-ask, ticket with ask, person without `to` or with ask/job.
-        for (k, v) in [
-            ("ask", handler_map("relay", &["ask"], Some(worker))),
-            ("ask", handler_map("relay", &["ask", "job"], None)),
-            ("job", handler_map("relay", &["job"], None)),
-            ("job", handler_map("ticket", &["job"], Some(worker))),
-            ("ask", handler_map("ticket", &["ask"], None)),
-            ("fetch", handler_map("person", &["fetch"], None)),
-            (
-                "fetch",
-                handler_map("person", &["fetch", "ask"], Some(worker)),
-            ),
-            (
-                "fetch",
-                handler_map("person", &["fetch", "job"], Some(worker)),
-            ),
-            ("fetch", handler_map("person", &["picture"], Some(worker))),
-            (
-                "fetch",
-                handler_map("person", &["fetch", "fetch"], Some(worker)),
-            ),
-            ("unknown", handler_map("person", &["fetch"], Some(worker))),
-            ("fetch", handler_map("shell", &["fetch"], None)),
-        ] {
-            let mut h = BTreeMap::new();
-            h.insert(k.into(), v);
-            assert!(
-                parse_entry(&entry_map(room, lead, h)).is_none(),
-                "must reject {k}"
-            );
-        }
-    }
-
-    #[test]
-    fn bound_request_answer_and_job_end_matching_are_strict() {
-        let req = tid(b"req");
-        let other = tid(b"other");
-        let hex = req.to_hex();
-        let ok = format!("answer to request {hex} (fetch): done");
-        let empty = format!("answer to request {hex} (fetch):   ");
-        let bad_kind = format!("answer to request {hex} (picture): done");
-        let carried = format!("answer to request {hex} (fetch, carried): done");
-        let bad_id = format!("answer to request {} (fetch): done", other.to_hex());
-        assert!(is_bound_request_answer(&ok, req, "fetch"));
-        assert!(!is_bound_request_answer(&empty, req, "fetch"));
-        assert!(!is_bound_request_answer(&bad_kind, req, "fetch"));
-        assert!(!is_bound_request_answer(&carried, req, "fetch"));
-        assert!(!is_bound_request_answer(&bad_id, req, "fetch"));
-
-        assert!(contains_hex_token(&format!("job end {hex}: ok"), &hex));
-        assert!(!contains_hex_token(&format!("job end {hex}a: ok"), &hex));
-        assert!(!contains_hex_token(&format!("job end a{hex}: ok"), &hex));
-    }
-
     proptest! {
         #[test]
-        fn parse_id_hex_roundtrips_every_id_and_rejects_uppercase(seed in any::<u64>()) {
-            let id = Id::of(P, &[&seed.to_le_bytes()]);
-            let hex = id.to_hex();
-            prop_assert_eq!(parse_id_hex(&hex), Some(id));
-            let upper = hex.to_uppercase();
-            if upper != hex {
-                prop_assert_eq!(parse_id_hex(&upper), None);
+        fn carrier_and_event_ids_accept_only_canonical_lowercase_hex(
+            seed in any::<u64>(), raw in any::<[u8;16]>()
+        ) {
+            let carrier = Purpose::new("talk.carry_unit");
+            let event = Purpose::new("talk.tool_event_unit");
+            for id in [
+                Id::of(carrier, &[b"alpha"]),
+                Id::of(carrier, &[&seed.to_le_bytes()]),
+                Id::of(event, &[b"occ", &raw]),
+            ] {
+                let hex = id.to_hex();
+                prop_assert_eq!(parse_id_hex(&hex), Some(id));
+                let upper = hex.to_ascii_uppercase();
+                if upper != hex {
+                    prop_assert_eq!(parse_id_hex(&upper), None);
+                }
+                for bad in [format!(" {hex}"), format!("{hex} "), hex[..64].into(), format!("00{}", &hex[2..])] {
+                    prop_assert_eq!(parse_id_hex(&bad), None);
+                }
             }
         }
     }

@@ -1,11 +1,9 @@
-//! A session of another program kept in the vault (`talk.session.ingest`): its messages in their own order with every
-//! part, its bytes whole, linked to the room's turn it worked from, read by the people of the place.
+//! Imported sessions retain raw revisions, work links and scoped search entries.
 
 mod laboratory;
 
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
 use core_gate::core_body::part_a::scope::{MAKE_ROOM, Nothing, READ_ROOMS, ScopeRoom};
-use core_pack_api::ActInput;
 use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::rows::conversation::*;
 use core_pack_api::rows::memory::{RecordBody, Source};
@@ -97,15 +95,23 @@ impl Kept {
         loop {
             args.offset = Some(bytes.len() as u64);
             let read = self.read(&args);
+            assert_eq!(read["kind"], named["kind"]);
             bytes.extend(of_json::<Vec<u8>>(read["bytes"].clone()));
             if read["next"].is_null() {
                 assert_eq!(named["length"], bytes.len());
                 return bytes;
             }
             assert_eq!(read["next"], bytes.len());
+            assert!(
+                Some(bytes.len() as u64) > args.offset,
+                "a chunk must advance the cursor"
+            );
         }
     }
     fn found(&mut self, who: LetIn, word: &str) -> Vec<SearchHit> {
+        self.search(self.lab.room.place, who, word)
+    }
+    fn search(&mut self, place: Place, who: LetIn, word: &str) -> Vec<SearchHit> {
         let query = SearchQuery {
             words: Some(word.into()),
             vector: None,
@@ -113,7 +119,7 @@ impl Kept {
             limit: 0,
             inside: Vec::new(),
         };
-        self.lab.done(Some(who.key), SEARCH, &query)
+        self.lab.done_at(place, Some(who.key), SEARCH, &query)
     }
 }
 
@@ -134,16 +140,11 @@ fn source_order_keeps_parts_and_reasoning_out_of_speech() {
     assert_eq!(turns[1]["search"][0]["text"], "complete result");
 }
 
-/// From the room's turn to the session it started, its long output and its bytes, to the helper it spawned; a thought is
-/// found by its words and named as a thought, after a restart too.
 #[test]
 fn a_place_reader_follows_the_link_and_searches_an_exact_thought_after_reopen() {
     let mut k = Kept::open();
     k.lab.set(keys::MESSAGE_SPLIT_AT, json!(16384));
-    let turn = k
-        .lab
-        .post(Some(k.seat.key), k.lab.to(&[]), "work pointer")
-        .turn;
+    let turn = k.lab.say(Some(k.seat.key), "work pointer").turn;
     let result = "  complete tool output 🌊\n".repeat(2000);
     let mut source = session(&result);
     let room = k.lab.room.id;
@@ -153,7 +154,7 @@ fn a_place_reader_follows_the_link_and_searches_an_exact_thought_after_reopen() 
     assert_eq!((parent.added, parent.conversation), (3, child.conversation));
     let conversation = ConversationId(child.conversation);
     let key = session_key(conversation, SessionId(child.session));
-    let rows = k.lab.stored();
+    let rows = k.lab.vault.rows_and_reopen();
     let (_, row) = rows.iter().find(|(stored, _)| *stored == key).unwrap();
     assert_eq!(
         (row.stamp.who, row.place),
@@ -207,8 +208,7 @@ fn a_place_reader_follows_the_link_and_searches_an_exact_thought_after_reopen() 
     );
 }
 
-/// A helper kept before its parent is anchored when the parent comes; the same file again adds nothing, a longer one
-/// adds its tail and keeps the bytes of before; the erase takes all of it.
+// The child can arrive before its parent. Only the matching branch may attach it.
 #[test]
 fn late_parent_retry_append_branch_and_erasure() {
     let mut k = Kept::open();
@@ -284,8 +284,7 @@ proptest::proptest! {
     }
 }
 
-/// A sealed span is masked for every reader but the one who kept it and the Owner, and found by nobody; a page goes on
-/// in the revision it was begun in.
+// An earlier cursor must continue to apply its original revision's sealed spans.
 #[test]
 fn continuation_keeps_its_revision_and_only_a_match_is_masked() {
     let mut k = Kept::open();
@@ -343,126 +342,70 @@ fn conversation_within(lab: &mut Lab, conversation: Id) -> Option<Within> {
     body.within
 }
 
-/// A cross-place work link never adopts another place's room as the conversation's roster.
 #[test]
 fn cross_place_room_link_never_sets_conversations_roster() {
     let mut k = Kept::open();
-    let room_a = k.lab.room;
-    let turn_a = k
-        .lab
-        .post(Some(k.seat.key), k.lab.to(&[]), "work at place A")
-        .turn;
-    let link_a = RoomLink {
-        room: room_a.id,
-        turn: turn_a,
-    };
-
-    let place_b = world("other");
-    let room_b = k.lab.make_room(place_b);
-    k.lab.enter(room_b);
-    k.lab.vault.give(
-        Holder::person(k.seat.person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(place_b),
-    );
-    k.lab.allow(k.seat, &[powers::SESSION_INGEST]);
-    k.lab.join(k.seat);
-    let reader_b = k.lab.person("reader-b");
-    k.lab.vault.give(
-        Holder::person(k.reader.person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(place_b),
-    );
-
     let mut source = session("cross-place output");
-    source.links.push(link_a);
-    let ingested = k.ingest(&source);
-    assert_eq!(
-        conversation_within(&mut k.lab, ingested.conversation),
-        Some(Within::Room(room_b.id))
-    );
+    let turn = k.lab.say(Some(k.seat.key), "work at place A").turn;
+    source.links.push(RoomLink {
+        room: k.lab.room.id,
+        turn,
+    });
 
-    let start = ReadSessionArgs::start(ingested.session);
-    let read_b: SessionRead = k.lab.done(Some(reader_b.key), verbs::READ_SESSION, &start);
-    assert_eq!(read_b.0["messages"].as_array().unwrap().len(), 3);
-    assert_eq!(k.found(reader_b, "luminescentorchard").len(), 1);
-    k.lab
-        .refused(Some(k.reader.key), verbs::READ_SESSION, &start);
-    assert!(k.found(k.reader, "luminescentorchard").is_empty());
+    for (name, with_room) in [("other", true), ("roomless", false)] {
+        let place = world(name);
+        let member = |lab: &mut Lab, who: LetIn| {
+            lab.vault.give(
+                Holder::person(who.person),
+                Some(roles::MEMBER),
+                &[],
+                Reach::At(place),
+            );
+        };
+        member(&mut k.lab, k.seat);
+        k.lab.vault.give(
+            Holder::person(k.seat.person),
+            None,
+            &[powers::SESSION_INGEST],
+            Reach::At(place),
+        );
+        let (room, reader) = if with_room {
+            let room = k.lab.make_room(place);
+            k.lab.enter(room);
+            k.lab.join(k.seat);
+            member(&mut k.lab, k.reader);
+            (Some(Within::Room(room.id)), k.lab.person("reader-b"))
+        } else {
+            (None, k.lab.vault.let_in("reader-c", Some(place)))
+        };
+        let kept: Ingested = k
+            .lab
+            .done_at(place, Some(k.seat.key), verbs::SESSION_INGEST, &source);
+        assert_eq!(conversation_within(&mut k.lab, kept.conversation), room);
+        let start = ReadSessionArgs::start(kept.session);
+        let read: SessionRead = k
+            .lab
+            .done_at(place, Some(reader.key), verbs::READ_SESSION, &start);
+        assert_eq!(read.0["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(k.search(place, reader, "luminescentorchard").len(), 1);
 
-    // At a place with no room of its own, place A's room is still never adopted.
-    let place_c = world("roomless");
-    k.lab.vault.give(
-        Holder::person(k.seat.person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(place_c),
-    );
-    k.lab.vault.give(
-        Holder::person(k.seat.person),
-        None,
-        &[powers::SESSION_INGEST],
-        Reach::At(place_c),
-    );
-    let reader_c = k.lab.vault.let_in("reader-c", Some(place_c));
-    let ingested_c: Ingested = decode(
-        &done(
+        if with_room {
+            // A place member who can read the original turn is still outside the new room.
             k.lab
-                .call_at(place_c, Some(k.seat.key), verbs::SESSION_INGEST, &source),
-            &verbs::SESSION_INGEST,
-        )
-        .0,
-    );
-    assert_eq!(
-        conversation_within(&mut k.lab, ingested_c.conversation),
-        None
-    );
-    let read_c: SessionRead = decode(
-        &done(
-            k.lab.call_at(
-                place_c,
-                Some(reader_c.key),
-                verbs::READ_SESSION,
-                &ReadSessionArgs::start(ingested_c.session),
-            ),
-            &verbs::READ_SESSION,
-        )
-        .0,
-    );
-    assert_eq!(read_c.0["messages"].as_array().unwrap().len(), 3);
-    let hits_c: Vec<SearchHit> = decode(
-        &done(
-            k.lab.call_at(
-                place_c,
-                Some(reader_c.key),
-                SEARCH,
-                &SearchQuery {
-                    words: Some("luminescentorchard".into()),
-                    vector: None,
-                    tables: Vec::new(),
-                    limit: 0,
-                    inside: Vec::new(),
-                },
-            ),
-            &SEARCH,
-        )
-        .0,
-    );
-    assert_eq!(hits_c.len(), 1);
+                .refused(Some(k.reader.key), verbs::READ_SESSION, &start);
+            assert!(k.found(k.reader, "luminescentorchard").is_empty());
+        }
+    }
 }
 
-/// A room returned by `scope.read_rooms` with `in_now: false` (ingester left) is skipped, alone at its place or
-/// listed before the room at the same place that the ingester is in.
 #[test]
 fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     let mut k = Kept::open();
     k.lab.vault.give(
-        core_pack_api::decls::grant::Holder::person(k.seat.person),
+        Holder::person(k.seat.person),
         None,
         &[core_pack_api::act_power_name("scope.read_rooms").unwrap()],
-        core_pack_api::decls::grant::Reach::Vault,
+        Reach::Vault,
     );
 
     // Ingester leaves the room at its place; scope.read_rooms still lists it with `in_now: false`.
@@ -471,8 +414,7 @@ fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     let seen: Vec<ScopeRoom> = k.lab.done(Some(k.seat.key), READ_ROOMS, &Nothing);
     assert!(seen.iter().any(|r| r.room == left_room.id && !r.in_now));
 
-    // Skipping the left room leaves `within: None`, so the Gate refuses writing a roomless
-    // conversation at the room's place instead of silently adopting the left room's roster.
+    // A roomless conversation cannot be written at an occupied room's place.
     let word = k.lab.refused(
         Some(k.seat.key),
         verbs::SESSION_INGEST,
@@ -482,17 +424,12 @@ fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     assert!(k.lab.rows(&TABLE_CONVERSATION).is_empty());
     assert!(k.found(k.reader, "luminescentorchard").is_empty());
 
-    // `scope.make_room` keeps a place to one room, so two stand at one place when two machines each made theirs before
-    // they heard of the other. The seat joins both.
+    // Independent machines can create two rooms at one place before exchanging.
     let place = inside(left_room.place, "made on two machines");
     let mut second = k.lab.vault.pair_a_second_machine();
     second.reopen(); // a member's role is in force on a joined copy from its next open
     let made_here = k.lab.make_room(place).id;
-    let frame = ActInput {
-        place: Some(place),
-        args: raw(&Nothing),
-        ..ActInput::default()
-    };
+    let frame = proofs_host::openings::at(place, &Nothing);
     let made = second.call_frame_signed(Some(k.reader.key), MAKE_ROOM, frame, place);
     let made_there: Id = decode(&done(made, &MAKE_ROOM).0);
     k.lab.vault.exchange_with(&mut second);
@@ -503,9 +440,8 @@ fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
         k.lab.join(k.seat);
     }
 
-    // The leave is stamped by a clock an hour ahead, so the ingest falls inside the seat's stay in the left room and
-    // the Gate would take either roster: `in_now` alone tells them apart. A leave stamped before the ingest closes the
-    // place to the seat whichever room is named, for every room at a row's place must admit its reader.
+    // A future-dated departure leaves both rosters valid at ingestion time.
+    // Only `in_now` distinguishes the active room from the one the seat left.
     let now = k.lab.vault.now();
     k.lab.vault.machine.later(3_600_000);
     k.lab.enter(left_room);
@@ -561,7 +497,6 @@ fn imported_session_read_binding_survives_message_moving_to_new_turn() {
     assert_eq!(k.bytes(start.session, field), thought.as_bytes());
 }
 
-/// Large split fields record whether the original value was a string or JSON value.
 #[test]
 fn large_split_string_and_json_object_preserve_distinct_value_kinds() {
     let mut k = Kept::open();
@@ -591,85 +526,53 @@ fn large_split_string_and_json_object_preserve_distinct_value_kinds() {
 
     let read = k.read(&ReadSessionArgs::start(ingested.session));
     let parts = read["messages"][0]["parts"].as_array().unwrap();
-    let (str_desc, obj_desc, arr_desc) = (
-        &parts[0]["output"],
-        &parts[1]["output"],
-        &parts[2]["output"],
-    );
-    assert_eq!(str_desc["kind"], "string");
-    assert_eq!(obj_desc["kind"], "json");
-    assert_eq!(arr_desc["kind"], "json");
-    assert_eq!(str_desc["length"], obj_desc["length"]);
-    assert_ne!(str_desc["binding"], obj_desc["binding"]);
+    assert_eq!(parts.len(), 3);
+    let [string, object_pin] = [0, 1].map(|i| &parts[i]["output"]);
+    assert_eq!(string["length"], object_pin["length"]);
+    assert_ne!(string["binding"], object_pin["binding"]);
 
-    let str_chunk = k.read(&ReadSessionArgs {
-        binding: Some(of_json(str_desc["binding"].clone())),
-        offset: Some(0),
-        ..ReadSessionArgs::start(ingested.session)
-    });
-    let obj_chunk = k.read(&ReadSessionArgs {
-        binding: Some(of_json(obj_desc["binding"].clone())),
-        offset: Some(0),
-        ..ReadSessionArgs::start(ingested.session)
-    });
-    assert_eq!(str_chunk["kind"], "string");
-    assert_eq!(obj_chunk["kind"], "json");
-
-    let str_kind: PayloadKind = of_json(str_desc["kind"].clone());
-    let obj_kind: PayloadKind = of_json(obj_desc["kind"].clone());
-    let arr_kind: PayloadKind = of_json(arr_desc["kind"].clone());
-    let restored_str = str_kind
-        .into_value(k.bytes(ingested.session, str_desc))
-        .unwrap();
-    let restored_obj = obj_kind
-        .into_value(k.bytes(ingested.session, obj_desc))
-        .unwrap();
-    let restored_arr = arr_kind
-        .into_value(k.bytes(ingested.session, arr_desc))
-        .unwrap();
-
-    assert_eq!(restored_str, Value::String(text));
-    assert_eq!(restored_obj, object);
-    assert_eq!(restored_arr, array);
-    assert_ne!(restored_str, restored_obj);
+    let originals = [
+        ("string", Value::String(text)),
+        ("json", object),
+        ("json", array),
+    ];
+    for (part, (kind, expected)) in parts.iter().zip(originals) {
+        let output = &part["output"];
+        assert_eq!(output["kind"], kind);
+        let payload: PayloadKind = of_json(output["kind"].clone());
+        let bytes = k.bytes(ingested.session, output);
+        assert_eq!(payload.into_value(bytes).unwrap(), expected);
+    }
 }
 
-/// An empty raw snapshot reads back as 0 bytes and never falls back to an older version.
 #[test]
 fn empty_raw_version_reads_as_empty_and_never_falls_back_to_older_bytes() {
     let mut k = Kept::open();
     let mut source = session("raw shrink");
-    source.raw = b"abc".to_vec();
-    let v0 = k.ingest(&source);
-
-    source.raw.clear();
-    let v1 = k.ingest(&source);
-    assert_eq!(v1.session, v0.session);
-    k.lab.vault.reopen();
-
-    let read = k.read(&ReadSessionArgs::start(v1.session));
-    let versions = read["versions"].as_array().unwrap();
-    assert_eq!(versions.len(), 2);
-    assert_eq!(read["raw"]["length"], 0);
-    assert_eq!(k.bytes(v1.session, &read["raw"]), b"");
-    assert_eq!(k.bytes(v1.session, &versions[1]), b"");
-    assert_eq!(k.bytes(v1.session, &versions[0]), b"abc");
-
-    let past_end = ReadSessionArgs {
-        binding: Some(of_json(read["raw"]["binding"].clone())),
-        offset: Some(1),
-        ..ReadSessionArgs::start(v1.session)
-    };
-    k.lab
-        .refused(Some(k.reader.key), verbs::READ_SESSION, &past_end);
-
-    source.raw = b"xyz".to_vec();
-    k.ingest(&source);
-    let after = k.read(&ReadSessionArgs::start(v1.session));
-    let versions = after["versions"].as_array().unwrap();
-    assert_eq!(versions.len(), 3);
-    assert_eq!(k.bytes(v1.session, &versions[0]), b"abc");
-    assert_eq!(k.bytes(v1.session, &versions[1]), b"");
-    assert_eq!(k.bytes(v1.session, &versions[2]), b"xyz");
-    assert_eq!(k.bytes(v1.session, &after["raw"]), b"xyz");
+    let versions = [b"abc".as_slice(), b"", b"xyz"];
+    source.raw = versions[0].to_vec();
+    let session = k.ingest(&source).session;
+    for i in 1..versions.len() {
+        source.raw = versions[i].to_vec();
+        assert_eq!(k.ingest(&source).session, session);
+        if i == 1 {
+            k.lab.vault.reopen();
+        }
+        let read = k.read(&ReadSessionArgs::start(session));
+        let saved = read["versions"].as_array().unwrap();
+        assert_eq!(saved.len(), i + 1);
+        for (item, original) in saved.iter().zip(versions) {
+            assert_eq!(k.bytes(session, item), original);
+        }
+        assert_eq!(k.bytes(session, &read["raw"]), versions[i]);
+        if versions[i].is_empty() {
+            let past_end = ReadSessionArgs {
+                binding: Some(of_json(read["raw"]["binding"].clone())),
+                offset: Some(1),
+                ..ReadSessionArgs::start(session)
+            };
+            k.lab
+                .refused(Some(k.reader.key), verbs::READ_SESSION, &past_end);
+        }
+    }
 }

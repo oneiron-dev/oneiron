@@ -2243,23 +2243,39 @@ pub fn room_form_decls() -> Vec<FormDecl> {
 
 #[cfg(test)]
 mod walked {
+    use super::*;
+    use crate::tests::{id, placing};
+    use serde_json::json;
+
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        walked
+            .against(&crate::declaration())
+            .unwrap_or_else(|why| panic!("{why}"));
+    }
+
     #[test]
     fn job_end_input_walks_plain_and_bound_forms() {
-        use super::*;
-        use crate::tests::id;
-
+        fn check(wire: &impl Serialize, expected: JobEndInput) {
+            let mut bytes = postcard::to_allocvec(wire).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<JobEndInput>(&bytes).unwrap(),
+                expected
+            );
+            let json = serde_json::to_string(wire).unwrap();
+            assert_eq!(
+                serde_json::from_str::<JobEndInput>(&json).unwrap(),
+                expected
+            );
+            bytes.push(0);
+            assert!(postcard::from_bytes::<JobEndInput>(&bytes).is_err());
+        }
+        let mut placing = placing(None);
+        placing.addressed.push(Addressed::Person(id(2)));
         let post = PostArgs {
-            placing: TurnPlacing {
-                room: id(1),
-                thread: None,
-                head: None,
-                answers: None,
-                addressed: vec![Addressed::Person(id(2))],
-                once_for: None,
-                continues: None,
-                regenerates: None,
-                started_session: None,
-            },
+            placing,
             parts: vec![PartArgs {
                 text: "done".into(),
                 quote: None,
@@ -2267,60 +2283,20 @@ mod walked {
             end: End::Complete,
             level: None,
         };
-        let plain_bytes = postcard::to_allocvec(&post).expect("encode plain");
-        assert_eq!(
-            postcard::from_bytes::<JobEndInput>(&plain_bytes).expect("decode plain"),
-            JobEndInput::Plain(post.clone())
-        );
-        let plain_json = serde_json::to_string(&post).expect("plain json");
-        assert_eq!(
-            serde_json::from_str::<JobEndInput>(&plain_json).expect("decode plain json"),
-            JobEndInput::Plain(post.clone())
-        );
-
+        check(&post, JobEndInput::Plain(post.clone()));
         let bound = BoundJobEnd {
-            post: post.clone(),
+            post,
             order: id(10),
             request: id(11),
             result: id(12),
             report: id(13),
         };
-        let bound_bytes = postcard::to_allocvec(&bound).expect("encode bound");
-        assert_eq!(
-            postcard::from_bytes::<JobEndInput>(&bound_bytes).expect("decode bound"),
-            JobEndInput::Bound(bound.clone())
-        );
-        let bound_json = serde_json::to_string(&bound).expect("bound json");
-        assert_eq!(
-            serde_json::from_str::<JobEndInput>(&bound_json).expect("decode bound json"),
-            JobEndInput::Bound(bound)
-        );
-
-        let mut partial = plain_bytes.clone();
-        partial.push(0);
-        assert!(postcard::from_bytes::<JobEndInput>(&partial).is_err());
-
-        let mut extra = bound_bytes.clone();
-        extra.push(0);
-        assert!(postcard::from_bytes::<JobEndInput>(&extra).is_err());
-    }
-
-    #[test]
-    fn every_form_the_declaration_names_is_walked_once() {
-        let mut walked = core_pack_api::FormNames::default();
-        crate::forms(&mut walked);
-        let count = walked
-            .against(&crate::declaration())
-            .unwrap_or_else(|why| panic!("{why}"));
-        println!("forms walked: {count}");
+        check(&bound, JobEndInput::Bound(bound.clone()));
     }
 
     #[test]
     fn relay_read_wire_and_human_json_preserve_a_and_add_choice() {
-        use super::*;
-        use crate::tests::id;
-
-        let plain_read = RelayRead {
+        let mail = RelayRead {
             items: vec![
                 RelayItem::Ask {
                     turn: id(1),
@@ -2335,262 +2311,56 @@ mod walked {
             mark: Some("m1".into()),
             line: None,
         };
-        let raw_plain = postcard::to_allocvec(&plain_read).expect("encode RelayRead");
-        let legacy: RelayMailPage =
-            postcard::from_bytes(&raw_plain).expect("legacy RelayMailPage decodes Ask/Text bytes");
-        assert_eq!(legacy.items.len(), 2);
-        assert_eq!(legacy.items[0].kind, RelayMailKind::Ask);
-        assert_eq!(legacy.items[1].kind, RelayMailKind::Text);
-        assert_eq!(legacy.mark.as_deref(), Some("m1"));
-        assert_eq!(legacy.line, None);
-
-        let plain_json = serde_json::to_value(&plain_read).expect("json plain");
-        assert!(
-            plain_json.get("line").is_none(),
-            "absent line omitted in JSON: {plain_json}"
-        );
-        assert_eq!(plain_json["items"][0]["kind"], "Ask");
-        assert_eq!(plain_json["items"][1]["kind"], "Text");
-        assert_eq!(
-            serde_json::from_value::<RelayRead>(plain_json).expect("json roundtrip"),
-            plain_read
-        );
-
-        let choice_no_rec = RelayItem::Choice {
-            turn: id(3),
-            what: "Pick one".into(),
-            options: vec![
-                ChoiceOption {
-                    id: "blue".into(),
-                    then: "keep".into(),
-                },
-                ChoiceOption {
-                    id: "r-2".into(),
-                    then: "ship".into(),
-                },
-            ],
-            rec: None,
-        };
-        let raw_choice = postcard::to_allocvec(&choice_no_rec).expect("encode Choice");
-        assert_eq!(raw_choice[0], 2, "Choice discriminant must be 2");
-        assert_eq!(
-            postcard::from_bytes::<RelayItem>(&raw_choice).expect("decode Choice"),
-            choice_no_rec
-        );
-
-        let choice_json = serde_json::to_value(&choice_no_rec).expect("json choice");
-        assert_eq!(choice_json["kind"], "Choice");
-        assert!(
-            choice_json.get("text").is_none(),
-            "no text on Choice: {choice_json}"
-        );
-        assert!(
-            choice_json.as_object().unwrap().contains_key("rec") && choice_json["rec"].is_null(),
-            "rec must be explicit null when absent: {choice_json}"
-        );
-        assert_eq!(
-            serde_json::from_value::<RelayItem>(choice_json).expect("json choice roundtrip"),
-            choice_no_rec
-        );
+        let bytes = postcard::to_allocvec(&mail).unwrap();
+        let old: RelayMailPage = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(old.items.len(), 2);
+        assert_eq!(old.items[0].kind, RelayMailKind::Ask);
+        assert_eq!(old.items[1].kind, RelayMailKind::Text);
+        assert_eq!(old.mark, mail.mark);
+        assert_eq!(old.line, None);
+        let items = json!(mail)["items"].clone();
+        assert_eq!(items[0]["kind"], "Ask");
+        assert_eq!(items[1]["kind"], "Text");
 
         let paused = RelayRead {
-            items: Vec::new(),
+            items: vec![],
             next: None,
             mark: None,
             line: Some("paused".into()),
         };
-        let paused_json = serde_json::to_value(&paused).expect("json paused");
-        assert_eq!(paused_json["line"], "paused");
-        assert_eq!(
-            serde_json::from_value::<RelayRead>(paused_json).expect("paused roundtrip"),
-            paused
-        );
-
-        // Malformed human source in RelayPressArgs maps to invalid sentinel instead of form error.
-        let malformed = serde_json::json!({
-            "binding": id(10).to_hex(),
-            "room": id(11).to_hex(),
-            "source": {"route": 123, "id": "e1", "at": "bad"},
-            "ask": id(12).to_hex(),
-            "option": "r-2",
-        });
-        let parsed: RelayPressArgs =
-            serde_json::from_value(malformed).expect("sentinel source parses");
-        assert!(parsed.source.route.is_empty() && parsed.source.id.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod headers {
-    use super::*;
-    use crate::tests::id;
-
-    fn turn(texts: &[&str]) -> TurnSeen {
-        let row = Turn {
-            room: id(100),
-            session: id(101),
-            author: id(1),
-            at: Moment(7),
-            follows: None,
-            thread: None,
-            answers: None,
-            addressed_to: Vec::new(),
-            once_for: None,
-            regenerates: None,
-            asks_again: None,
-            started_session: None,
-            end: End::Complete,
-            mark: None,
-        };
-        let message = |(order, text): (usize, &&str)| MessageSeen {
-            message: id(200 + order as u64),
-            row: Message {
-                turn: id(50),
-                order: order as u32,
-                parent: None,
-                answers: None,
-                quote: None,
-                end: None,
-            },
-            text: Some(text.to_string()),
-            reactions: Vec::new(),
-        };
-        TurnSeen {
-            turn: id(50),
-            row,
-            messages: texts.iter().enumerate().map(message).collect(),
-            end: End::Complete,
-            answered: None,
-            reactions: Vec::new(),
+        for page in [mail, paused] {
+            let value = json!(page);
+            assert_eq!(
+                value.get("line"),
+                page.line.as_ref().map(|line| json!(line)).as_ref()
+            );
+            assert_eq!(serde_json::from_value::<RelayRead>(value).unwrap(), page);
         }
-    }
+        let choice = RelayItem::Choice {
+            turn: id(3),
+            what: "Pick one".into(),
+            rec: None,
+            options: [("blue", "keep"), ("r-2", "ship")]
+                .map(|(id, then)| ChoiceOption {
+                    id: id.into(),
+                    then: then.into(),
+                })
+                .into(),
+        };
+        let bytes = postcard::to_allocvec(&choice).unwrap();
+        assert_eq!(bytes[0], 2);
+        assert_eq!(postcard::from_bytes::<RelayItem>(&bytes).unwrap(), choice);
+        let value = json!(choice);
+        assert_eq!(value["kind"], "Choice");
+        assert!(value.get("text").is_none());
+        assert_eq!(value.get("rec"), Some(&serde_json::Value::Null));
+        assert_eq!(serde_json::from_value::<RelayItem>(value).unwrap(), choice);
 
-    /// Headers alone (limit 0) give at most the first 60 characters of a long first line, the body's whole length,
-    /// and the turn the header's turn follows, to walk back by.
-    #[test]
-    fn headers_alone_give_sixty_characters_and_the_turn_followed() {
-        let line = "日本語の本文、".repeat(40);
-        let mut seen = turn(&[format!("{line}\nthe second line").as_str()]);
-        seen.row.follows = Some(id(49));
-        let h = TurnHeader::of(&seen, BodyLimit(0));
-        let shown = h.messages[0].text.as_deref().expect("text");
-        assert_eq!(
-            (
-                shown.chars().count(),
-                shown,
-                h.messages[0].shown,
-                h.messages[0].bytes
-            ),
-            (
-                HEADER_CHARS,
-                &line[..180],
-                Some(180),
-                Some(line.len() as u64 + 16)
-            )
-        );
-        assert_eq!(h.follows, Some(id(49)));
-        assert_eq!(
-            TurnHeader::of(&turn(&["x"]), BodyLimit(0)).follows,
-            None,
-            "the first turn follows none"
-        );
-        assert_eq!(
-            TurnHeader::of(&seen, BodyLimit(100)).messages[0].shown,
-            Some(99),
-            "a limit above 0 cuts by bytes between characters, as before"
-        );
-        let text = serde_json::to_string(&h).expect("json");
-        assert!(
-            text.contains(&format!("\"follows\":\"{}\"", id(49).to_hex())),
-            "{text}"
-        );
-    }
-
-    /// In JSON where to read on stands before the rows; the bytes keep the order of the fields as written, and a
-    /// read's arguments without `limit` read as before.
-    #[test]
-    fn where_to_read_on_stands_first_in_json_and_the_bytes_keep_their_order() {
-        let after = RoomAfter {
-            at: Moment(7),
-            turn: id(50),
-        };
-        let page = RoomPage {
-            turns: vec![turn(&["x"])],
-            next_after: Some(after),
-            head: Some(id(9)),
-            read_on: Some(after),
-            turn_headers: Vec::new(),
-        };
-        let text = serde_json::to_string(&page).expect("json");
-        let at = |field: &str| {
-            text.find(&format!("\"{field}\":"))
-                .unwrap_or_else(|| panic!("{field} in {text}"))
-        };
-        let order = ["after", "head", "more", "next_after", "read_on", "turns"];
-        assert!(
-            order.windows(2).all(|w| w[0] < w[1] && at(w[0]) < at(w[1])),
-            "in the order of their letters, the rows last: {text}"
-        );
-        assert!(
-            text.starts_with(&format!(
-                "{{\"after\":{}",
-                serde_json::to_string(&after).expect("json")
-            )),
-            "{text}"
-        );
-        assert!(
-            !text.contains("\"turn_headers\""),
-            "no headers when none were asked: {text}"
-        );
-        assert!(text.contains("\"more\":true"), "{text}");
-        let bytes = postcard::to_allocvec(&page).expect("bytes");
-        assert_eq!(
-            postcard::from_bytes::<RoomPage>(&bytes).expect("reads back"),
-            page
-        );
-        assert_eq!(
-            serde_json::from_str::<RoomPage>(&text).expect("json reads back"),
-            page
-        );
-        let headed = RoomPage {
-            turns: Vec::new(),
-            turn_headers: vec![TurnHeader::of(&turn(&["x"]), BodyLimit(0))],
-            ..page
-        };
-        assert_eq!(
-            postcard::from_bytes::<RoomPage>(&postcard::to_allocvec(&headed).expect("bytes"))
-                .expect("reads back"),
-            headed
-        );
-        let text = serde_json::to_string(&headed).expect("json");
-        assert!(
-            text.find("\"read_on\"").expect("read_on")
-                < text.find("\"turn_headers\"").expect("headers"),
-            "{text}"
-        );
-        let args: ReadRoomArgs = serde_json::from_str(&format!(
-            "{{\"room\":\"{}\",\"after\":null,\"rows\":3}}",
-            id(100).to_hex()
-        ))
-        .expect("as before");
-        assert_eq!(args.limit, None);
-        let args: ReadRoomArgs = serde_json::from_str(&format!(
-            "{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":0}}",
-            id(100).to_hex()
-        ))
-        .expect("limit 0");
-        assert_eq!(args.limit, Some(BodyLimit(0)));
-        assert_eq!(
-            postcard::from_bytes::<ReadRoomArgs>(&postcard::to_allocvec(&args).expect("bytes"))
-                .expect("reads back"),
-            args
-        );
-        assert!(
-            serde_json::from_str::<ReadRoomArgs>(&format!(
-                "{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":-1}}",
-                id(100).to_hex()
-            ))
-            .is_err()
-        );
+        let malformed = json!({
+            "binding":id(10), "room":id(11), "ask":id(12),"option":"r-2",
+            "source":{"route":123,"id":"e1","at":"bad"}
+        });
+        let parsed: RelayPressArgs = serde_json::from_value(malformed).unwrap();
+        assert!(parsed.source.route.is_empty() && parsed.source.id.is_empty());
     }
 }

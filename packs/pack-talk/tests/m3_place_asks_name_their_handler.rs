@@ -1,19 +1,20 @@
-//! `talk.read.place_asks`: every open ask and request of a place once, the oldest first. The Owner's signed Setting
-//! `talk.carry` names who handles each kind there, and the read tells for each item its handler or why it waits.
+//! Scope and routing for `talk.read.place_asks`.
 
 mod laboratory;
+#[path = "laboratory/watch.rs"]
+mod watch;
 
 use core_gate::core_body::part_a::setting::SET;
 use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::setting::place_key;
 use laboratory::*;
 use pack_talk::forms::*;
-use pack_talk::kept_forms::{conversation_row_key, turn_row_key};
+use pack_talk::kept_forms::turn_row_key;
 use pack_talk::{keys, kinds, powers, verbs, words};
 use proofs_host::setting_key_power;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use watch::{Access, watched};
 
 struct Office {
     lab: Lab,
@@ -32,16 +33,6 @@ fn office() -> Office {
     }
 }
 
-/// The key of a place in `talk.carry`.
-fn place_key(place: Place) -> String {
-    let axis = |axis| match axis {
-        Axis::Whole => "*".to_string(),
-        Axis::One(id) => id.to_hex(),
-    };
-    let axes = [place.facet, place.relationship, place.project].map(axis);
-    format!("{}:{}", place.world.to_hex(), axes.join(":"))
-}
-
 fn person(kind: &str, who: LetIn) -> Value {
     json!({"via": "person", "accepts": [kind], "to": who.person})
 }
@@ -50,7 +41,7 @@ impl Office {
     fn entry(&self, handlers: Value) -> (String, Value) {
         let entry =
             json!({"room": self.lab.room.id, "lead": self.lead.person, "handlers": handlers});
-        (place_key(self.lab.room.place), entry)
+        (place_key(&self.lab.room.place), entry)
     }
 
     /// The Owner signs `talk.carry` with these handlers for the room: the revision the read tells.
@@ -127,8 +118,6 @@ impl Office {
     }
 }
 
-/// Items of one moment stand in the order of their ids. With no rule the answer keeps the bytes of before the rules;
-/// with one it says the same items and one decision for each.
 #[test]
 fn place_asks_projects_open_items_once_oldest_first() {
     for indexed in [true, false] {
@@ -162,7 +151,7 @@ fn place_asks_projects_open_items_once_oldest_first() {
         assert_eq!(raw(&read), raw(&PlaceAsks { items }));
         o.carry(o.handlers());
         for n in 0..3 {
-            o.lab.post(None, o.lab.to(&[]), &format!("chatter {n}"));
+            o.lab.say(None, &format!("chatter {n}"));
         }
         let routed = o.read();
         assert_eq!(routed.items, read.items);
@@ -172,7 +161,6 @@ fn place_asks_projects_open_items_once_oldest_first() {
     }
 }
 
-/// An item closes by the answer of the one it was given to, whole and to the lead alone; nothing else closes it.
 #[test]
 fn place_asks_omits_closed_foreign_and_writer_only_items() {
     for indexed in [true, false] {
@@ -213,6 +201,9 @@ fn place_asks_omits_closed_foreign_and_writer_only_items() {
         for (who, to, request, kind, end) in [
             (peer, &to[..], fetch, "fetch", End::Complete),
             (o.fetcher, &to, fetch, "job", End::Complete),
+            (o.fetcher, &to, fetch, "picture", End::Complete),
+            (o.fetcher, &to, fetch, "fetch, carried", End::Complete),
+            (o.fetcher, &to, id("wrong request"), "fetch", End::Complete),
             (o.fetcher, &to, fetch, "fetch", End::Incomplete),
             (
                 o.fetcher,
@@ -225,6 +216,12 @@ fn place_asks_omits_closed_foreign_and_writer_only_items() {
         ] {
             o.answer(who, to, request, kind, end);
         }
+        let blank = format!("answer to request {} (fetch):   ", fetch.to_hex());
+        o.lab.post(Some(o.fetcher.key), o.lab.to(&to), &blank);
+        let token = job.to_hex();
+        for extra in [format!("{token}a"), format!("a{token}")] {
+            o.lab.job_end(by, &format!("job end {extra}: done"));
+        }
         let part = half(
             placing(room, None),
             &format!("job end {}: running", job.to_hex()),
@@ -235,8 +232,6 @@ fn place_asks_omits_closed_foreign_and_writer_only_items() {
     }
 }
 
-/// Each item is told its own route under the revision the Owner signed, and nothing of another place's rule. A rule
-/// that anyone but the Owner set routes nothing.
 #[test]
 fn place_asks_shows_only_matched_route_and_revision() {
     let mut o = office();
@@ -245,9 +240,11 @@ fn place_asks_shows_only_matched_route_and_revision() {
         o.request(o.lead, "job"),
         o.request(o.lead, "fetch"),
     ];
-    let (key, entry) = o.entry(o.handlers());
+    let mut valid = o.handlers();
+    valid["fetch"]["accepts"] = json!(["fetch", "picture"]);
+    let (key, entry) = o.entry(valid);
     let other = json!({"room": id("other room"), "lead": id("other lead"), "handlers": {}});
-    let both = json!({(key): entry, (place_key(world("other"))): other});
+    let both = json!({(key): entry, (place_key(&world("other"))): other});
     o.lab.set(keys::CARRY, both.clone());
     let read = o.read();
     let handlers = [
@@ -289,7 +286,6 @@ fn place_asks_shows_only_matched_route_and_revision() {
     }
 }
 
-/// An item no one may handle stays in the list with the reason it waits.
 #[test]
 fn place_asks_unrouted_item_stays_with_reason() {
     let mut o = office();
@@ -342,15 +338,38 @@ fn place_asks_unrouted_item_stays_with_reason() {
     let unnamed = o.read_of(None);
     let wrong = Decision::Wait(WrongRoom);
     assert!(!unnamed.items.is_empty() && unnamed.decisions.iter().all(|d| d.decision == wrong));
-    for (via, accepts) in [("ticket", json!(["ask"])), ("relay", json!("ask"))] {
-        let bad = o.carry(json!({"ask": {"via": via, "accepts": accepts}}));
-        let wait = (Some(bad), Decision::Wait(InvalidRule));
-        assert!(o.decisions().values().all(|told| *told == wait), "{via}");
+    let to = o.fetcher.person.0;
+    for (key, via, accepts, receiver) in [
+        ("ask", "ticket", json!(["ask"]), None),
+        ("ask", "relay", json!("ask"), None),
+        ("ask", "relay", json!(["ask"]), Some(to)),
+        ("ask", "relay", json!(["ask", "job"]), None),
+        ("job", "relay", json!(["job"]), None),
+        ("job", "ticket", json!(["job"]), Some(to)),
+        ("fetch", "person", json!(["fetch"]), None),
+        ("fetch", "person", json!(["fetch", "ask"]), Some(to)),
+        ("fetch", "person", json!(["fetch", "job"]), Some(to)),
+        ("fetch", "person", json!(["picture"]), Some(to)),
+        ("fetch", "person", json!(["fetch", "fetch"]), Some(to)),
+        ("unknown", "person", json!(["fetch"]), Some(to)),
+        ("fetch", "shell", json!(["fetch"]), None),
+    ] {
+        let mut handler = json!({"via":via,"accepts":accepts});
+        if let Some(id) = receiver {
+            handler["to"] = json!(id);
+        }
+        let revision = o.carry(json!({(key):handler}));
+        let decisions = o.decisions();
+        assert_eq!(decisions.len(), told.len());
+        let wait = (Some(revision), Decision::Wait(InvalidRule));
+        assert!(decisions.values().all(|d| *d == wait), "{key}/{via}");
     }
+    let (place, mut entry) = o.entry(o.handlers());
+    entry["url"] = json!("https://example.invalid");
+    o.lab.set(keys::CARRY, json!({(place):entry}));
+    assert_eq!(o.decisions()[&good].1, Decision::Wait(InvalidRule));
 }
 
-/// A new rule holds at the next read: the old handler's answer closes nothing, another lead starts anew, and no rule is
-/// the answer of before.
 #[test]
 fn place_asks_reroute_applies_without_restart() {
     let mut o = office();
@@ -382,7 +401,7 @@ fn place_asks_reroute_applies_without_restart() {
     assert_eq!(told[&new].1, o.to(Handler::Person(second.person.0)));
     o.lab.set(
         keys::CARRY,
-        json!({(place_key(world("other"))): {"room": id("r"), "lead": id("l"), "handlers": {}}}),
+        json!({(place_key(&world("other"))): {"room": id("r"), "lead": id("l"), "handlers": {}}}),
     );
     assert_eq!(
         o.decisions()[&new],
@@ -392,8 +411,6 @@ fn place_asks_reroute_applies_without_restart() {
     assert!(o.read().decisions.is_empty());
 }
 
-/// Keep a legacy ask's message keys visible but make the payloads unreadable. Decoding
-/// before the ANSWERED probe would lose those ids and report a fourth, empty ask.
 struct LegacyMessages<'a> {
     view: &'a dyn View,
     turn: RowKey,
@@ -435,7 +452,7 @@ impl View for LegacyMessages<'_> {
 fn asks_by_index_deletes_answered_ask_and_decodes_only_open_asks() {
     let mut o = office();
     let room = o.lab.room.id;
-    let prefix = [conversation_row_key(room).key.as_slice(), b"/index/k/"].concat();
+    let prefix = under(kinds::ROOM_INDEX, room, "/index/k/").key;
     let candidates = |o: &mut Office| {
         o.lab
             .rows(&kinds::ROOM_INDEX)
@@ -514,27 +531,6 @@ fn erasing_the_last_shown_answer_reopens_an_indexed_ask() {
     assert_eq!(o.open(), [ask.turn]);
 }
 
-/// The view a call is given, with the turns it reads by a scan counted.
-struct Counted<'a>(&'a dyn View, Arc<AtomicUsize>);
-
-impl View for Counted<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.0.get(key)
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let rows = self.0.scan(table, prefix);
-        if *table == kinds::TURN {
-            self.1.fetch_add(rows.len(), Ordering::SeqCst);
-        }
-        rows
-    }
-    fn seq(&self) -> u64 {
-        self.0.seq()
-    }
-}
-
-/// A room whose index of asks is of before the job ends reads its turns whole; its next post completes the index, and
-/// from then on no turn is scanned.
 #[test]
 fn place_asks_upgrades_legacy_asks_marker_and_serves_flat_indexed_job_ends() {
     let mut o = office();
@@ -544,15 +540,10 @@ fn place_asks_upgrades_legacy_asks_marker_and_serves_flat_indexed_job_ends() {
     o.lab
         .job_end(by, &format!("job end {}: done", ended.to_hex()));
     for n in 0..8 {
-        o.lab.post(None, o.lab.to(&[]), &format!("chatter {n}"));
+        o.lab.say(None, &format!("chatter {n}"));
     }
-    let index = [
-        conversation_row_key(o.lab.room.id).key.as_slice(),
-        b"/index/",
-    ]
-    .concat();
-    let marker = RowKey::new(kinds::ROOM_INDEX, [index.as_slice(), b"asks"].concat());
-    let ends = [index.as_slice(), b"j/"].concat();
+    let marker = under(kinds::ROOM_INDEX, o.lab.room.id, "/index/asks");
+    let ends = under(kinds::ROOM_INDEX, o.lab.room.id, "/index/j/").key;
     let (key, prefix, place) = (marker.clone(), ends.clone(), o.lab.room.place);
     o.lab.steps.next(verbs::TURN_POST, move |call| {
         let was = |row: &Row| Expected::Version(row.version());
@@ -578,16 +569,29 @@ fn place_asks_upgrades_legacy_asks_marker_and_serves_flat_indexed_job_ends() {
     done(o.lab.call(None, verbs::TURN_POST, &args), &verbs::TURN_POST);
 
     let scanned = |o: &mut Office| {
-        let count = Arc::new(AtomicUsize::new(0));
-        let counts = count.clone();
-        o.lab.steps.next(verbs::READ_PLACE_ASKS, move |call| {
-            call.answer_over(&Counted(call.view, counts))
+        let args = PlaceAsksArgs {
+            room: Some(o.lab.room.id),
+        };
+        let key = Some(o.carrier.key);
+        let (page, looks) = watched(&mut o.lab, verbs::READ_PLACE_ASKS, vec![], |lab| {
+            lab.done::<RoutedAsks>(key, verbs::READ_PLACE_ASKS, &args)
         });
-        assert_eq!(o.open(), [open]);
-        count.load(Ordering::SeqCst)
+        assert_eq!(
+            page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            [open]
+        );
+        looks
+            .into_iter()
+            .filter(|l| l.table == kinds::TURN)
+            .map(|l| match l.access {
+                Access::Scan(n) => n,
+                Access::Range => panic!("unexpected range scan of every turn"),
+                _ => 0,
+            })
+            .sum::<usize>()
     };
     assert!(scanned(&mut o) > 8);
-    o.lab.post(None, o.lab.to(&[]), "completes the index");
+    o.lab.say(None, "completes the index");
     let rows = o.lab.rows(&kinds::ROOM_INDEX);
     assert_eq!(
         rows.keys().filter(|key| key.key.starts_with(&ends)).count(),
@@ -597,7 +601,6 @@ fn place_asks_upgrades_legacy_asks_marker_and_serves_flat_indexed_job_ends() {
     assert_eq!(scanned(&mut o), 0);
 }
 
-/// The carrier's own words close only an ask of the room they stand in.
 #[test]
 fn place_asks_closes_non_return_room_ask_by_direct_answer_only() {
     let mut o = office();
