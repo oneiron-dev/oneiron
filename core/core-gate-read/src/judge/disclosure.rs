@@ -137,7 +137,7 @@ impl Audience {
         named_readers(&self.destination, &self.contacts, now)
     }
 
-    pub(super) fn active_reader_ids(&self, at: Moment) -> BTreeSet<Id> {
+    fn active_reader_ids(&self, at: Moment) -> BTreeSet<Id> {
         self.destination
             .members
             .iter()
@@ -147,7 +147,7 @@ impl Audience {
             .collect()
     }
 
-    pub(super) fn bind_rows_with_profile(
+    fn bind_rows_with_profile(
         &self,
         shown: &[Shown],
         at: Moment,

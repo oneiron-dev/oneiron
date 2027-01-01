@@ -1072,157 +1072,97 @@ mod tests {
     use core_pack_api::rows::store::{KindDecl, Shape};
     use core_pack_api::{BodyForm, Declaration, Version};
 
-    fn pack_with_source_level(
-        pack_name: &str,
-        key_name: &str,
-        risky: bool,
-        mut tweak: impl FnMut(&mut KeyDecl),
-    ) -> Declaration {
-        let pack = Name::parse(pack_name).unwrap();
-        let kind = Name::parse(&format!("{pack_name}.account")).unwrap();
-        let mut d = Declaration::new(pack, Version::new(0, 1, 0));
-        d.body = BodyForm::Compiled;
-        d.kinds = vec![KindDecl::new(kind.clone(), kind.clone(), Shape::Table)];
-        let mut key = KeyDecl::new(
-            Name::parse(key_name).unwrap(),
-            Value::Name(SOURCE_LEVEL_DEFAULT),
-            Value::Name(SOURCE_LEVEL_DEFAULT),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Row])
-        .rows_of(&[kind])
-        .sync(Sync::Install);
-        if risky {
-            key = key.risky();
-        }
-        tweak(&mut key);
-        d.keys = vec![key];
-        d
+    const MAIL: Name = Name::new("mail");
+    const ACCOUNT: Name = Name::new("mail.account");
+    const LEVEL: Name = Name::new("mail.source.level");
+
+    fn compiled(name: Name) -> Declaration {
+        let mut pack = Declaration::new(name, Version::new(0, 1, 0));
+        pack.body = BodyForm::Compiled;
+        pack
     }
 
-    fn core_decl_with_claim_keys(risky: bool) -> Declaration {
-        let mut core = Declaration::new(CORE, Version::new(0, 1, 0));
-        core.body = BodyForm::Compiled;
-        let mut sl = KeyDecl::new(
-            MEMORY_SOURCE_LEVELS,
-            Value::Map(BTreeMap::new()),
-            Value::Map(BTreeMap::new()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Vault]);
-        let mut ca = KeyDecl::new(
-            MEMORY_CLAIM_ADMISSION,
-            Value::Map(BTreeMap::new()),
-            Value::Map(BTreeMap::new()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Vault]);
-        if risky {
-            sl = sl.risky();
-            ca = ca.risky();
+    fn core(risky: bool) -> Declaration {
+        let mut core = compiled(CORE);
+        for name in [MEMORY_SOURCE_LEVELS, MEMORY_CLAIM_ADMISSION] {
+            let blank = Value::Map(BTreeMap::new());
+            let key = KeyDecl::new(name, blank.clone(), blank, CompareRule::NotComparable)
+                .at(&[PlaceKind::Vault]);
+            core.keys.push(if risky { key.risky() } else { key });
         }
-        core.keys = vec![sl, ca];
         core
+    }
+
+    fn level_key() -> KeyDecl {
+        let level = Value::Name(SOURCE_LEVEL_DEFAULT);
+        KeyDecl::new(LEVEL, level.clone(), level, CompareRule::NotComparable)
+            .at(&[PlaceKind::Row])
+            .rows_of(&[ACCOUNT])
+            .sync(Sync::Install)
+    }
+
+    fn mail(key: KeyDecl) -> Declaration {
+        let mut pack = compiled(MAIL);
+        pack.kinds
+            .push(KindDecl::new(ACCOUNT, ACCOUNT, Shape::Table));
+        pack.keys.push(key);
+        pack
     }
 
     #[test]
     fn recognizes_core_and_pack_keys_for_both_normal_and_risky_marks() {
         for risky in [false, true] {
-            let core = core_decl_with_claim_keys(risky);
-            let pack = pack_with_source_level("mail", "mail.source.level", risky, |_| {});
-            let tables = core_pack::put_together(&core, &[pack]).expect("tables build");
+            let key = level_key();
+            let pack = mail(if risky { key.risky() } else { key });
+            let tables = core_pack::put_together(&core(risky), &[pack]).unwrap();
+            for name in [MEMORY_SOURCE_LEVELS, MEMORY_CLAIM_ADMISSION] {
+                assert_eq!(
+                    recognize_claim_setting_key(&tables, &name),
+                    Some((ClaimSettingKind::CoreVault, CORE))
+                );
+            }
             assert_eq!(
-                recognize_claim_setting_key(&tables, &MEMORY_SOURCE_LEVELS),
-                Some((ClaimSettingKind::CoreVault, CORE))
+                recognize_claim_setting_key(&tables, &LEVEL),
+                Some((ClaimSettingKind::PackSourceRow, MAIL))
             );
-            assert_eq!(
-                recognize_claim_setting_key(&tables, &MEMORY_CLAIM_ADMISSION),
-                Some((ClaimSettingKind::CoreVault, CORE))
-            );
-            assert_eq!(
-                recognize_claim_setting_key(&tables, &Name::new("mail.source.level")),
-                Some((ClaimSettingKind::PackSourceRow, Name::new("mail")))
-            );
+            for absent in [
+                Name::new("memory.other"),
+                Name::new("nonexistent.source.level"),
+            ] {
+                assert_eq!(recognize_claim_setting_key(&tables, &absent), None);
+            }
         }
     }
 
     #[test]
-    fn rejects_forged_lookalikes_wrong_shapes_and_import_settles() {
-        let core = core_decl_with_claim_keys(false);
-
-        // 1. Suffix-only forgery: `evil.fake.source.level` owned by `evil` (not `evil.source.level`).
-        let forged_suffix = pack_with_source_level("evil", "evil.fake.source.level", true, |_| {});
-        // 2. Wrong default (`trusted` instead of `standard`).
-        let wrong_default = pack_with_source_level("baddef", "baddef.source.level", true, |k| {
-            k.default = Value::Name(Name::new("trusted"));
-        });
-        // 3. Wrong value type (Bool like `import.settles`, not Name).
-        let mut bad_type = Declaration::new(Name::new("badtype"), Version::new(0, 1, 0));
-        bad_type.body = BodyForm::Compiled;
-        bad_type.kinds = vec![KindDecl::new(
-            Name::new("badtype.acct"),
-            Name::new("badtype.acct"),
-            Shape::Table,
-        )];
-        bad_type.keys = vec![
-            core_decls::setting::import_settles_key(
-                Name::new("badtype.source.level"),
-                &[Name::new("badtype.acct")],
-            ),
-            core_decls::setting::import_settles_key(
-                Name::new("badtype.import.settles"),
-                &[Name::new("badtype.acct")],
-            ),
-        ];
-        // 4. Wrong place (Vault instead of Row).
-        let mut bad_place = Declaration::new(Name::new("badplace"), Version::new(0, 1, 0));
-        bad_place.body = BodyForm::Compiled;
-        bad_place.keys = vec![
-            KeyDecl::new(
-                Name::new("badplace.source.level"),
-                Value::Name(SOURCE_LEVEL_DEFAULT),
-                Value::Name(SOURCE_LEVEL_DEFAULT),
-                CompareRule::NotComparable,
-            )
-            .at(&[PlaceKind::Vault])
-            .sync(Sync::Install)
-            .risky(),
-        ];
-        // 5. Unrelated risky key.
-        let mut unrelated = Declaration::new(Name::new("other"), Version::new(0, 1, 0));
-        unrelated.body = BodyForm::Compiled;
-        unrelated.keys = vec![
-            KeyDecl::new(
-                Name::new("other.risky_switch"),
-                Value::Bool(true),
-                Value::Bool(true),
-                CompareRule::NotComparable,
-            )
-            .at(&[PlaceKind::Vault])
-            .risky(),
-        ];
-
-        let tables = core_pack::put_together(
-            &core,
-            &[forged_suffix, wrong_default, bad_type, bad_place, unrelated],
+    fn a_similar_name_or_different_declaration_does_not_enable_proposals() {
+        use core_decls::setting::import_settles_key;
+        let core = core(false);
+        let mut suffix = level_key().risky();
+        suffix.name = Name::new("mail.fake.source.level");
+        let mut wrong_default = level_key().risky();
+        wrong_default.default = Value::Name(Name::new("trusted"));
+        let vault = level_key().at(&[PlaceKind::Vault]).rows_of(&[]).risky();
+        let switch = KeyDecl::new(
+            Name::new("mail.risky_switch"),
+            Value::Bool(true),
+            Value::Bool(true),
+            CompareRule::NotComparable,
         )
-        .expect("tables build");
-
-        for rejected in [
-            "evil.fake.source.level",
-            "baddef.source.level",
-            "badtype.source.level",
-            "badtype.import.settles",
-            "badplace.source.level",
-            "other.risky_switch",
-            "memory.other",
-            "nonexistent.source.level",
+        .at(&[PlaceKind::Vault])
+        .risky();
+        for key in [
+            suffix,
+            wrong_default,
+            vault,
+            switch,
+            import_settles_key(LEVEL, &[ACCOUNT]),
+            import_settles_key(Name::new("mail.import.settles"), &[ACCOUNT]),
         ] {
-            assert_eq!(
-                recognize_claim_setting_key(&tables, &Name::new(rejected)),
-                None,
-                "{rejected} must NOT be recognized as a claim-setting key"
-            );
+            let name = key.name.clone();
+            let tables = core_pack::put_together(&core, &[mail(key)]).unwrap();
+            assert!(tables.keys.get(&name).is_some());
+            assert_eq!(recognize_claim_setting_key(&tables, &name), None, "{name}");
         }
     }
 }
