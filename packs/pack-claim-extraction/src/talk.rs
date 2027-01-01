@@ -12,11 +12,12 @@
 
 use crate::body::imported::{self, ImportedPart};
 use crate::forms::Speaker;
+use crate::note_policy::note_read;
 use crate::theirs;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::conversation::{MessageBody, TurnBody, turn_key};
 use core_pack_api::rows::memory::{
-    EntityBody, EntityId, MemoryCalls, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD, WriterClass,
+    EntityBody, EntityId, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD, WriterClass,
 };
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
@@ -45,7 +46,7 @@ pub struct TextSeen {
 pub enum NoText {
     /// A kind the pack does not read.
     NotRead,
-    /// Explicitly excluded by note policy (`notes.private_note`, or a `notes.note` whose policy forbids extraction).
+    /// Kept out by the note's policy in force (`notes.private_note`, or a `notes.note` `note_policy` gives no read of).
     Excluded,
     /// The turn names a message that does not name that turn back, or lies outside the turn's place.
     NotOfTheTurn,
@@ -60,23 +61,10 @@ pub fn said_of(text: &str) -> Id {
     Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.text_read"), &[text.as_bytes()])
 }
 
-/// Whether a real `notes.note` entity row may be read for extraction: excludes `writer_only` notes and any note
-/// whose extraction policy is `disabled` or `private_only` (including `diary` notes with no explicit override).
-fn note_entity_extractable(body: &EntityBody) -> bool {
-    if body.fields.get("level").map(String::as_str) == Some("writer_only") {
-        return false;
-    }
-    match body.fields.get("extraction").map(String::as_str) {
-        Some("disabled" | "private_only") => false,
-        Some(_) => true,
-        None => body.fields.get("kind").map(String::as_str) != Some("diary"),
-    }
-}
-
 /// Read document text only through Memory, applying the note policy before the read.
 fn read_entity_text(
     view: &dyn View,
-    memory: &dyn MemoryCalls,
+    core: &dyn CoreCalls,
     key: &RowKey,
     row: &Row,
 ) -> Result<(EntityBody, String), NoText> {
@@ -87,29 +75,49 @@ fn read_entity_text(
         return Err(NoText::Excluded);
     }
     let body = row.read::<EntityBody>().ok_or(NoText::NotRead)?;
-    if row.kind == theirs::NOTES_NOTE && !note_entity_extractable(&body) {
-        return Err(NoText::Excluded);
-    }
+    let read_as = if row.kind == theirs::NOTES_NOTE {
+        Some(note_read(view, core, key, row, &body.fields).ok_or(NoText::Excluded)?)
+    } else {
+        None
+    };
     let id = Id::from_stored(&key.key).ok_or(NoText::NotRead)?;
-    let text = memory
+    let text = core
+        .memory()
         .read_document(view, EntityId(id))
         .ok_or(NoText::NotRead)?;
-    if row.kind != theirs::NOTES_NOTE && text.trim().is_empty() {
-        return Err(NoText::NotRead);
+    match read_as {
+        Some(read_as) => Ok((body, read_as.of(&text).into_owned())),
+        None if text.trim().is_empty() => Err(NoText::NotRead),
+        None => Ok((body, text)),
     }
-    Ok((body, text))
+}
+
+/// A note stored as a Record, the shape from before a note was an entity: under the same policy as an entity. One that
+/// carries no fact at all names no kind and no policy to judge by: it was written before notes had either, and is read.
+fn read_record_note(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    key: &RowKey,
+    row: &Row,
+) -> Result<RecordBody, NoText> {
+    let mut body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
+    if !body.fields.is_empty() {
+        let read_as = note_read(view, core, key, row, &body.fields).ok_or(NoText::Excluded)?;
+        body.text = read_as.of(&body.text).into_owned();
+    }
+    Ok(body)
 }
 
 /// A text row as it stands now through the view: its version and the fingerprint of its text (a note's entity document
 /// or stand-in record, the record of an imported part, a turn's or a message's own text). `None`: not shown, or not a
 /// text row of a kind the pack reads.
-pub fn said_now(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey) -> Option<(Id, Id)> {
+pub fn said_now(view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Option<(Id, Id)> {
     let row = view.get(key)?;
     let text = if key.table == TABLE_ENTITY {
-        read_entity_text(view, memory, key, &row).ok()?.1
-    } else if key.table == TABLE_RECORD
-        && (row.kind == theirs::NOTES_NOTE || row.kind == theirs::CONVERSATION_PART)
-    {
+        read_entity_text(view, core, key, &row).ok()?.1
+    } else if key.table == TABLE_RECORD && row.kind == theirs::NOTES_NOTE {
+        read_record_note(view, core, key, &row).ok()?.text
+    } else if key.table == TABLE_RECORD && row.kind == theirs::CONVERSATION_PART {
         row.read::<RecordBody>()?.text
     } else if row.kind == theirs::TURN {
         row.read_in_form::<TurnBody>().ok()?.text
@@ -176,11 +184,10 @@ pub fn texts_of(
     heard: &BTreeSet<RowKey>,
 ) -> Result<Vec<TextSeen>, NoText> {
     if key.table == TABLE_ENTITY {
-        let memory = core.memory();
-        let (body, text) = read_entity_text(view, memory, key, row)?;
+        let (body, text) = read_entity_text(view, core, key, row)?;
         // Keep notes' own-writer rule. An importer is not proof of a document's speaker.
         let speaker = if row.kind == theirs::NOTES_NOTE {
-            speaker_of(memory.writer().filter(|w| w.id == row.stamp.who).map(|w| w.class))
+            speaker_of(core.memory().writer().filter(|w| w.id == row.stamp.who).map(|w| w.class))
         } else {
             Speaker::Unknown
         };
@@ -195,7 +202,7 @@ pub fn texts_of(
         }]);
     }
     if row.kind == theirs::NOTES_NOTE && key.table == TABLE_RECORD {
-        let body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
+        let body = read_record_note(view, core, key, row)?;
         return Ok(vec![TextSeen {
             text_row: key.clone(),
             place: row.place,
