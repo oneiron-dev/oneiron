@@ -1,50 +1,48 @@
-//! Real Memory writes, sight, erasure and caller-authorized plan legs.
-use core_gate::core_body::part_a::memory::{
-    PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, STATE_CLAIM, StateClaimInput,
+use pack::{
+    DfrRareAnchorIndex, LemmaSpanIndex, MemoryGraph, PartitionedGraphVault as Index,
+    SessionExchangeIndex, SubwordMorphIndex, TemporalPolarity, detect_temporal_polarity,
+    run_directive_rule_arm, run_gar_corpus_graph, run_rm3_lexical_round2, run_temporal_strata_ppr,
 };
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, powers};
-use core_pack_api::rows::memory::{EntityId, Source, Stake};
-use core_pack_api::rows::readers::Readers;
-use core_pack_api::rows::scope::{Moment, Place, Window, level};
-use core_pack_api::rows::store::RowKey;
-use forms_recall_ranking::{
-    ArmAsked, ArmRows, AskArgs, Clock, Decision, Leg, Mark, Next, Operation, Plan, PlanAsked,
-    Process, Reply, Round, TimeWindow,
-};
-use pack_recall_graph::{INPUT_REFUSED, arms::*, body, declaration};
-use proofs_host::{Build, LetIn, Reach, Vault, decode, done, openings::at, refused};
+use pack_recall_graph as pack;
 
-const Q: &str = "Kyoto ceramic espresso press";
-const RECORD: Name = Name::new("memory.record");
+#[path = "../../test_memory.rs"]
+mod memory;
+include!("../../recall_arm_cases.rs");
 
-fn world(label: &[u8]) -> Place {
-    Place::whole_world(Id::of(Purpose::new("recall_graph.test"), &[label]))
-}
-
-fn home() -> Place {
-    world(b"home")
-}
-
-fn vault() -> Vault {
-    let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
-    v.install(&declaration());
-    v
-}
-
-fn put(v: &mut Vault, origin: u8, text: &str, place: Place, level: u8) -> RowKey {
-    let input = PutRecordInput {
-        kind: RECORD,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::UserStated,
-        level,
-        written_from: vec![],
-        origin: vec![origin],
-        occurred: Some(Moment(100 * origin as u64)),
-    };
-    v.owner_at(PUT_RECORD, &input, place)
+const ARM_COUNT: usize = 13;
+const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+const TEST_PURPOSE: &str = "recall_graph.test";
+const TIMED_ARM: Name = GRAPH_PPR;
+const SCOPE_ARM: Name = EXACT_LEMMA_FUZZY;
+const KEEPER_ARMS: &[Name] = &[
+    EXACT_LEMMA_FUZZY,
+    SUBWORD_NGRAM_BM25,
+    DFR_RARE_ANCHOR,
+    GRAPH_PPR,
+];
+const ERASE_ARMS: &[Name] = &[
+    GRAPH_PPR,
+    GAR_CORPUS_GRAPH,
+    SUBWORD_NGRAM_BM25,
+    DFR_RARE_ANCHOR,
+    EXACT_LEMMA_FUZZY,
+    RM3_LEXICAL_R2,
+    EXCHANGE_SESSION_PPR,
+];
+const ROOM: [&str; 9] = [
+    "User: Kyoto ceramic espresso press",
+    "Assistant: burr grinder calibration",
+    "mountain railway",
+    "espresso recipes",
+    "tea ceremony in Kyoto",
+    "ceramic glaze",
+    "garden furniture",
+    "Always use a ceramic espresso press in Kyoto",
+    "press release",
+];
+const ERASE: fn(&mut Index, &str) -> bool = Index::erase_doc;
+fn index_scores(index: &Index, viewer: &ViewerSight) -> [Vec<(String, f32)>; 1] {
+    [index.search_for_viewer(viewer, GRINDER, 20)]
 }
 
 fn query() -> ArmAsked {
@@ -55,351 +53,73 @@ fn query() -> ArmAsked {
     }
 }
 
-fn bits(v: &mut Vault, reader: LetIn, name: Name, asked: &ArmAsked) -> Vec<(RowKey, u32)> {
-    let answer = v.call_at(Some(reader), name.clone(), asked, home());
-    let rows: ArmRows = decode(&done(answer, &name).0);
-    assert!(
-        rows.rows
-            .iter()
-            .all(|r| r.score.is_finite() && r.score > 0.0)
-    );
-    assert!(
-        rows.rows
-            .windows(2)
-            .all(|w| w[0].score > w[1].score || (w[0].score == w[1].score && w[0].key < w[1].key))
-    );
-    let unique: std::collections::BTreeSet<_> = rows.rows.iter().map(|r| &r.key).collect();
-    assert_eq!(rows.rows.len(), unique.len());
-    rows.rows
-        .into_iter()
-        .map(|r| (r.key, r.score.to_bits()))
-        .collect()
-}
-
-#[test]
-fn all_arms_require_both_read_sight_and_the_verb_and_refuse_bad_bytes() {
-    let mut v = vault();
-    let reader = v.let_in("reader", Some(home()));
-    let blind = v.let_in("no sight", None);
-    let no_arm = v.let_in("no arm", None);
-    v.give(Holder::person(blind.person), None, &ALL, Reach::At(home()));
-    v.give(
-        Holder::person(no_arm.person),
-        None,
-        &[powers::READ],
-        Reach::At(home()),
-    );
-    for name in ALL {
-        let asked = query();
-        assert!(bits(&mut v, reader, name.clone(), &asked).is_empty());
-        for person in [blind, no_arm] {
-            let answer = v.call_at(Some(person), name.clone(), &asked, home());
-            assert_eq!(
-                refused(answer).word.as_str(),
-                "grant.missing_power",
-                "{name}"
-            );
-        }
-        let mut frame = at(home(), &asked);
-        frame.args = vec![255];
-        assert_eq!(
-            refused(v.owner_frame(name, frame, home())).word,
-            INPUT_REFUSED
-        );
-    }
-}
-
-fn public_room() -> (Vault, LetIn) {
-    let mut v = vault();
-    let reader = v.let_in("visitor", Some(home()));
-    for (i, text) in [
-        "User: Kyoto ceramic espresso press",
-        "Assistant: burr grinder calibration",
-        "mountain railway",
-        "espresso recipes",
-        "tea ceremony in Kyoto",
-        "ceramic glaze",
-        "garden furniture",
-        "Always use a ceramic espresso press in Kyoto",
-        "press release",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        put(&mut v, i as u8 + 1, text, home(), level::PUBLIC);
-    }
-    (v, reader)
-}
-
-#[test]
-fn ft109_held_sealed_and_other_world_adversaries_change_no_score_bit() {
-    let (mut a, visitor_a) = public_room();
-    let (mut b, visitor_b) = public_room();
-    let keeper = b.let_in("keeper", Some(home()));
-    let held = put(&mut b, 20, Q, home(), level::PUBLIC);
-    let sealed = put(&mut b, 21, Q, home(), level::SEALED);
-    let away = put(&mut b, 22, Q, world(b"away"), level::PUBLIC);
-    b.hold_rows(
-        std::slice::from_ref(&held),
-        Readers::named([keeper.person.0]),
-    );
-    let mut asked = query();
-    asked.seeds = vec![held.clone(), sealed, away];
-    for name in ALL {
-        let clean = bits(&mut a, visitor_a, name.clone(), &query());
-        assert!(!clean.is_empty(), "{name}");
-        assert_eq!(
-            bits(&mut b, visitor_b, name.clone(), &query()),
-            clean,
-            "{name}"
-        );
-        assert_eq!(
-            bits(&mut b, visitor_b, name.clone(), &asked),
-            clean,
-            "{name}"
-        );
-        let visible_seed = clean[0].0.clone();
-        let mut from_one = query();
-        from_one.seeds = vec![visible_seed.clone()];
-        let mut mixed = asked.clone();
-        mixed
-            .seeds
-            .extend([visible_seed.clone(), visible_seed.clone()]);
-        let expanded = bits(&mut b, visitor_b, name.clone(), &mixed);
-        assert!(expanded.iter().all(|(key, _)| *key != visible_seed));
-        assert_eq!(
-            expanded,
-            bits(&mut a, visitor_a, name.clone(), &from_one),
-            "{name}"
-        );
-    }
-    for name in [
-        EXACT_LEMMA_FUZZY,
-        SUBWORD_NGRAM_BM25,
-        DFR_RARE_ANCHOR,
-        GRAPH_PPR,
-    ] {
-        let seen = bits(&mut b, keeper, name.clone(), &query());
-        assert!(seen.iter().any(|(key, _)| *key == held), "{name}");
-    }
-}
-
-#[test]
-fn erase_restores_a_fresh_vault_including_graph_and_session_neighbors() {
-    let (mut a, visitor_a) = public_room();
-    let (mut b, visitor_b) = public_room();
-    let key = put(&mut b, 12, Q, home(), level::PUBLIC);
-    let verbs = [
-        GRAPH_PPR,
-        GAR_CORPUS_GRAPH,
-        SUBWORD_NGRAM_BM25,
-        DFR_RARE_ANCHOR,
-        EXACT_LEMMA_FUZZY,
-        RM3_LEXICAL_R2,
-        EXCHANGE_SESSION_PPR,
-    ];
-    for name in verbs.clone() {
-        assert!(
-            bits(&mut b, visitor_b, name, &query())
-                .iter()
-                .any(|(id, _)| *id == key)
-        );
-    }
-    b.erase(&key, home());
-    for name in verbs {
-        let expected = bits(&mut a, visitor_a, name.clone(), &query());
-        assert_eq!(
-            bits(&mut b, visitor_b, name.clone(), &query()),
-            expected,
-            "{name}"
-        );
-    }
-}
-
 #[test]
 fn written_plan_reads_four_arms_and_follows_two_seeded_legs() {
-    use pack_recall_ranking as recall;
-    let mut v = Vault::open(
-        Build::default()
-            .with_pack(recall::declaration(), recall::body())
-            .with_pack(declaration(), body()),
-    );
-    v.install(&recall::declaration());
-    v.install(&declaration());
-    let anchor = put(&mut v, 1, Q, home(), level::PUBLIC);
-    let target = put(
-        &mut v,
-        2,
-        "Kyoto ceramic espresso press manual",
-        home(),
-        level::PUBLIC,
-    );
     let first = [
         SUBWORD_NGRAM_BM25,
         DFR_RARE_ANCHOR,
         GRAPH_PPR,
         EXCHANGE_SESSION_PPR,
-    ]
-    .map(Leg::from);
-    let second = [RM3_LEXICAL_R2, GAR_CORPUS_GRAPH].map(|read| Leg {
-        seeds: vec![anchor.clone()],
-        ..Leg::from(read)
-    });
-    let process = |next| {
-        Process::Fixed(Decision {
-            operations: vec![Operation::Blend {
-                weights: Default::default(),
-            }],
-            next,
-        })
-    };
-    let plan = Plan {
-        name: "graph".into(),
-        rounds: vec![
-            Round {
-                gather: first.into(),
-                process: process(Next::Again {
-                    gather: Some(second.into()),
-                }),
-            },
-            Round {
-                gather: vec![],
-                process: process(Next::Return),
-            },
-        ],
-    };
-    let args = AskArgs {
-        question: Q.into(),
-        inside: vec![home()],
-        kinds: vec![RECORD],
-        effort: Some("medium".into()),
-        plan: Some(PlanAsked::Written(plan)),
-        ..Default::default()
-    };
-    let reply: Reply = v.owner_at(recall::verbs::ASK, &args, home());
-    assert_eq!(reply.mark, Mark::Full, "{reply:?}");
-    let ran = reply.plan.unwrap();
-    assert!(ran.not_run.is_empty(), "{ran:?}");
-    assert_eq!(ran.legs.len(), 6);
-    for leg in &ran.legs[4..] {
-        assert_eq!((leg.round, leg.hits), (2, 1), "{ran:?}");
-    }
-    for key in [anchor, target] {
-        assert!(reply.rows.iter().any(|row| row.key == key));
-    }
+    ];
+    check_plan("graph", &first, [RM3_LEXICAL_R2, GAR_CORPUS_GRAPH]);
 }
 
 #[test]
-fn kinds_places_clocks_seeds_and_both_limits_narrow_the_answer() {
+fn graph_ppr_gamma_changes_scores_along_a_chain_with_unequal_degrees() {
     let mut v = vault();
-    let first = put(&mut v, 1, Q, home(), level::PUBLIC);
-    let second = put(&mut v, 2, Q, home(), level::PUBLIC);
-    put(&mut v, 3, Q, world(b"away"), level::PUBLIC);
-    let entity: RowKey = v.owner_at(
-        PUT_ENTITY,
-        &PutEntityInput {
-            kind: Name::new("memory.contact"),
-            origin: b"host".to_vec(),
-            label: Q.into(),
-            fields: Default::default(),
-            level: level::PRIVATE,
-            written_from: vec![],
-        },
-        home(),
+    let keys = fill(
+        &mut v,
+        (0..12).map(|i| {
+            (
+                home(),
+                format!("Station {i} connects to station {}", i + 1),
+                Some(Moment(i * 90_000)),
+            )
+        }),
     );
-    let claim: RowKey = v.owner_at(
-        STATE_CLAIM,
-        &StateClaimInput {
-            kind: Name::new("memory.claim"),
-            subject: EntityId(Id::from_stored(&entity.key).unwrap()),
-            predicate: Name::new("likes"),
-            value: Q.into(),
-            holds: Window::ALWAYS,
-            source: Source::UserStated,
-            stake: Stake::Ordinary,
-            level: level::PRIVATE,
-            written_from: vec![],
-            origin: b"favorite".to_vec(),
-        },
-        home(),
-    );
-    let mut ask = query();
-    ask.inside = vec![world(b"not-here")];
-    let mut get = |args: &ArmAsked| -> ArmRows { v.owner_at(EXACT_LEMMA_FUZZY, args, home()) };
-    assert!(get(&ask).rows.is_empty());
-    ask.inside = vec![home(), world(b"not-here")];
-    let all = get(&ask);
-    for key in [claim, entity] {
-        assert!(all.rows.iter().any(|r| r.key == key));
-    }
-    ask.kinds = vec![RECORD];
-    assert_eq!(get(&ask).rows.len(), 2);
-    for clock in [Clock::Occurred, Clock::Either, Clock::Learned, Clock::Both] {
-        ask.window = Some(TimeWindow {
-            from_ms: Some(100),
-            until_ms: Some(200),
-            clock,
-        });
-        let got = get(&ask);
-        if matches!(clock, Clock::Occurred | Clock::Either) {
-            assert_eq!(got.rows.len(), 1);
-            assert_eq!(got.rows[0].key, first);
-        } else {
-            assert!(got.rows.is_empty());
-        }
-    }
-    // The lab starts at 1,000 ms. Both records were learned after that
-    // point, but neither occurred in this window.
-    ask.window = Some(TimeWindow {
-        from_ms: Some(1000),
-        until_ms: None,
-        clock: Clock::Learned,
-    });
-    assert_eq!(get(&ask).rows.len(), 2);
-    ask.window = None;
-    ask.rows = Some(1);
-    assert!(get(&ask).stopped_at_limit);
-    ask.seeds = vec![first];
-    let rest = get(&ask);
-    assert_eq!(rest.rows[0].key, second);
-    assert!(!rest.stopped_at_limit);
-    ask.rows = None;
-    ask.seeds.clear();
-    ask.with.insert("max_corpus".into(), "1".into());
-    let cut = get(&ask);
-    assert_eq!(cut.rows.len(), 1);
-    assert!(cut.stopped_at_limit);
-    ask.question = "  ".into();
-    assert_eq!(get(&ask), ArmRows::default());
+    let mut neighbor = |gamma: &str| {
+        let ask = ArmAsked {
+            question: "station".into(),
+            seeds: vec![keys[0].clone()],
+            with: [("gamma".into(), gamma.into())].into(),
+            ..Default::default()
+        };
+        let hits: ArmRows = v.owner_at(GRAPH_PPR, &ask, home());
+        hits.rows.iter().find(|r| r.key == keys[1]).unwrap().score
+    };
+    assert!((neighbor("0.1") - neighbor("0.9")).abs() > 1e-5);
 }
 
 #[test]
 fn fix_hold_dfr_stopword_lemma_alignment() {
     let mut v = vault();
     let reader = v.let_in("reader", Some(home()));
-    let accountable = put(&mut v, 1, "accountable", home(), level::PUBLIC);
-    let _think = put(&mut v, 2, "think", home(), level::PUBLIC);
-
+    let docs = docs(&["accountable", "think"]);
+    let key = put(&mut v, 1, &docs[0], home(), level::PUBLIC);
+    put(&mut v, 2, &docs[1], home(), level::PUBLIC);
+    let lemma = LemmaSpanIndex::build(&docs);
+    let sub = SubwordMorphIndex::build(&docs);
+    let dfr = DfrRareAnchorIndex::build(&docs, &lemma);
     for q in [
         "What do others think about accountability?",
         "Who wanted to think about accountability?",
         "Is yours to think about accountability?",
         "Telling me to think about accountability?",
     ] {
-        let asked = ArmAsked {
+        let ask = ArmAsked {
             question: q.into(),
             rows: Some(10),
             ..Default::default()
         };
-        let hits = bits(&mut v, reader, DFR_RARE_ANCHOR, &asked);
-        assert!(
-            hits.iter().any(|(key, _)| *key == accountable),
-            "expected accountable in DFR Gate hits for {q:?}: {hits:?}"
-        );
         assert_eq!(
-            hits[0].0, accountable,
-            "expected accountable to rank #1 for {q:?}: {hits:?}"
+            read(&mut v, reader, DFR_RARE_ANCHOR, &ask).rows[0].key,
+            key,
+            "{q}"
         );
+        let (hits, signals) = dfr.search_with_signals(q, &lemma, &sub, 5);
+        assert_eq!(hits[0].0, 0, "{q}");
+        assert!(signals[&0][0] > 0.0, "{q}");
+        assert_eq!(signals.get(&1).map_or(0.0, |s| s[0]), 0.0, "{q}");
     }
 }
 
@@ -407,54 +127,377 @@ fn fix_hold_dfr_stopword_lemma_alignment() {
 fn fix_hold_temporal_strata_limit_flag_and_seeds() {
     let mut v = vault();
     let reader = v.let_in("reader", Some(home()));
-    let mut keys = Vec::with_capacity(85);
-    for i in 1..=85u8 {
-        let text = format!("Kyoto milestone {i} cohort{} plan", i % 8);
-        keys.push(put(&mut v, i, &text, home(), level::PUBLIC));
-    }
-
-    let mut run = |rows: Option<u32>, seeds: Vec<RowKey>| -> ArmRows {
-        let asked = ArmAsked {
+    let mut keys = Vec::new();
+    for (total, rows, n, expected, cut) in [
+        (85, None, 0, 64, true),
+        (85, Some(72), 0, 72, true),
+        (85, Some(80), 0, 80, true),
+        (85, Some(120), 0, 85, false),
+        (85, Some(64), 10, 64, true),
+        (85, Some(75), 10, 75, false),
+        (85, Some(96), 10, 75, false),
+        (96, Some(80), 0, 80, true),
+        (96, Some(80), 10, 80, true),
+        (96, Some(96), 10, 86, false),
+    ] {
+        for i in keys.len() as u8 + 1..=total {
+            let text = format!("Kyoto milestone {i} cohort{} plan", i % 8);
+            keys.push(put(&mut v, i, &text, home(), level::PUBLIC));
+        }
+        let ask = ArmAsked {
             question: "Kyoto milestone plan".into(),
             rows,
-            seeds,
+            seeds: keys[..n].to_vec(),
             ..Default::default()
         };
-        let answer = v.call_at(Some(reader), TEMPORAL_STRATA_PPR, &asked, home());
-        let got: ArmRows = decode(&done(answer, &TEMPORAL_STRATA_PPR).0);
+        let hits = read(&mut v, reader, TEMPORAL_STRATA_PPR, &ask);
+        assert_eq!((hits.rows.len(), hits.stopped_at_limit), (expected, cut));
+        let unique: BTreeSet<_> = hits.rows.iter().map(|r| &r.key).collect();
+        assert_eq!(unique.len(), expected);
+        for row in &hits.rows {
+            assert!(!ask.seeds.contains(&row.key) && row.score.is_finite() && row.score > 0.0);
+        }
+        assert!(hits.rows.windows(2).all(|w| w[0].score > w[1].score));
+    }
+}
+
+#[test]
+fn temporal_polarity_uses_word_boundaries() {
+    use TemporalPolarity::*;
+    for (q, polarity) in [
+        ("What do you know about the Kyoto trip?", Neutral),
+        ("Do you know the earliest plan?", Backward),
+        ("What is the plan now?", Forward),
+        ("Where do we stand now in Q4?", Forward),
+        ("Before and after the rollout", TimelineSpread),
+        ("Dive headfirst into hereafter notes", Neutral),
+        ("Do you know where we are now?", Forward),
+        ("What happened before?", Backward),
+        ("What happened after?", Forward),
+        (
+            "What was the consequence of unchanged tasks running concurrently?",
+            Neutral,
+        ),
+    ] {
+        assert_eq!(detect_temporal_polarity(q), polarity, "{q}");
+    }
+}
+
+#[test]
+fn unicode_typo_floor_is_shared_by_all_lexical_arms() {
+    let words = docs(&["東京", "사람", "код", "кота", "北京市区", "market", "αβγδε"]);
+    let lemma = LemmaSpanIndex::build(&words);
+    let sub = SubwordMorphIndex::build(&words);
+    let dfr = DfrRareAnchorIndex::build(&words, &lemma);
+    for (q, expected) in [
+        ("北京", None),
+        ("사과", None),
+        ("кот", None),
+        ("北京市", None),
+        ("кода", None),
+        ("東京", Some(0)),
+        ("사람", Some(1)),
+        ("код", Some(2)),
+        ("界arket", Some(5)),
+        ("αβγδζ", Some(6)),
+        ("markte", Some(5)),
+    ] {
+        for (arm, hits) in [
+            ("DFR", dfr.search_with_signals(q, &lemma, &sub, 20).0),
+            ("Subword", sub.search(q, 20)),
+            ("Lemma", lemma.search_lemma_fuzzy(q, 20)),
+        ] {
+            assert!(hits.iter().map(|h| h.0).eq(expected), "{q} {arm}: {hits:?}");
+            assert!(hits.iter().all(|h| h.1.is_finite() && h.1 > 0.0));
+        }
+    }
+}
+
+#[test]
+fn fuzzy_lemma_is_symmetric_for_one_scalar_edit() {
+    for (left, right, matched) in [
+        ("market", "界arket", true),
+        ("prefixnaïve", "prefixnaive", true),
+        ("prefix東京", "prefix東京都", true),
+        ("prefix界é", "prefixé界", true),
+        ("prefixa𐐀b", "prefixab", true),
+        ("résumé", "resume", false),
+        ("prefixab", "prefixa東京b", false),
+    ] {
+        for (text, q) in [(left, right), (right, left)] {
+            let index = LemmaSpanIndex::build(&docs(&[text]));
+            assert_eq!(
+                !index.search_lemma_fuzzy(q, 20).is_empty(),
+                matched,
+                "{q} {text}"
+            );
+        }
+    }
+}
+
+fn docs(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn diffusion_reaches_beyond_direct_links_and_gar_adds_one_hop() {
+    let texts: Vec<_> = (0..26)
+        .map(|i| format!("Station {i} connects to station {}", i + 1))
+        .collect();
+    let times: Vec<_> = (0..26).map(|i| i * 90).collect();
+    let graph = MemoryGraph::build(&texts, &times);
+    let seeds = [(0, 1.0)];
+    let (ppr, discover) = graph.run_ppr_both(&seeds, 0.24, 16, 26);
+    let heat = graph.run_heat_kernel(&seeds, 1.35, 5, 26);
+    let (gar, support) = run_gar_corpus_graph(&graph, &seeds, 26);
+    assert!(ppr.iter().any(|x| x.0 == 0));
+    assert!(!discover.iter().any(|x| x.0 == 0));
+    assert!(gar.iter().any(|&(id, s)| id != 0 && s > 0.0));
+    for hits in [ppr, discover, heat] {
         assert!(
-            got.rows
-                .iter()
-                .all(|r| r.score.is_finite() && r.score > 0.0)
+            hits.iter()
+                .any(|&(id, s)| id != 0 && s > 0.0 && !support.contains_key(&id))
         );
-        assert!(got.rows.windows(2).all(|w| w[0].score > w[1].score));
-        let unique: std::collections::BTreeSet<_> = got.rows.iter().map(|r| &r.key).collect();
-        assert_eq!(got.rows.len(), unique.len());
-        got
+    }
+}
+
+#[test]
+fn phase_follows_causal_direction_not_insertion_order() {
+    let texts = vec!["itinerary revision".into(); 3];
+    let graph = MemoryGraph::build(&texts, &[2000, 0, 1000]);
+    let neighbor = |q| {
+        graph
+            .run_temporal_phase_ppr(q, &[(2, 1.)], 3)
+            .into_iter()
+            .find(|x| x.0 != 2)
+            .unwrap()
+            .0
     };
+    assert_eq!(neighbor("before revision"), 1);
+    assert_eq!(neighbor("after revision"), 0);
+}
 
-    let default_ans = run(None, vec![]);
-    assert_eq!(default_ans.rows.len(), 64);
-    assert!(default_ans.stopped_at_limit);
+#[test]
+fn strata_cover_the_timeline_despite_a_dense_early_peak() {
+    let texts = vec!["milestone".into(); 16];
+    let times: Vec<u64> = (0..16).map(|i| i * 7 % 16).collect();
+    let graph = MemoryGraph::build(&texts, &times);
+    let base: Vec<_> = (0..16)
+        .map(|i| (i, 1.0 / (1.0 + times[i] as f32)))
+        .collect();
+    let ppr = graph.run_ppr(&[(0, 1.0)], 0.24, 16, 16, false);
+    let hits = run_temporal_strata_ppr("timeline", &texts, &base, &ppr, &graph, 8);
+    let mut epochs: Vec<_> = hits.iter().map(|&(id, _)| times[id] / 2).collect();
+    epochs.sort_unstable();
+    assert_eq!(epochs, (0..8).collect::<Vec<_>>());
+}
 
-    let explicit_72 = run(Some(72), vec![]);
-    assert_eq!(explicit_72.rows.len(), 72);
-    assert!(explicit_72.stopped_at_limit);
+#[test]
+fn strata_zero_evidence_and_same_pass_spacing() {
+    let texts = docs(&["cedar 2025"; 6]);
+    let graph = MemoryGraph::build(&texts, &[0, 1, 2, 3, 4, 5]);
+    for q in ["the", "timeline"] {
+        let hits = run_temporal_strata_ppr(q, &texts, &[], &[], &graph, 20);
+        assert!(hits.is_empty());
+    }
 
-    let explicit_120 = run(Some(120), vec![]);
-    assert_eq!(explicit_120.rows.len(), 85);
-    assert!(!explicit_120.stopped_at_limit);
+    let base: Vec<_> = (0..6).map(|i| (i, (6 - i) as f32)).collect();
+    let hits = run_temporal_strata_ppr("cedar", &texts, &base, &[], &graph, 20);
+    assert_eq!(hits.len(), 6);
+    // Each turn is its own bucket. Turn 1 is stronger than 4 but must wait for backfill.
+    assert_eq!((hits[0].0, hits[1].0, hits[2].0), (0, 4, 1));
+    assert!(hits.windows(2).all(|w| w[0].1 > w[1].1));
+    assert!((hits[0].1 - (0.58 + 0.08)).abs() < 1e-6);
+    assert_eq!(hits[1].1, hits[2].1.next_up());
+    assert!((hits[5].1 - (0.58 / 6.0 + 0.08)).abs() < 1e-6);
+}
 
-    let seeds: Vec<RowKey> = keys[..10].to_vec();
-    let seed_set: std::collections::BTreeSet<_> = seeds.iter().collect();
+#[test]
+fn span_no_same_position_double_count() {
+    let index = LemmaSpanIndex::build(&docs(&["paint", "paint painter"]));
+    let hits = index.search_span_proximity("paint painter", &[0, 1], 20);
+    assert_eq!(hits.len(), 2);
+    assert_eq!((hits[0].0, hits[1].0), (1, 0));
+    assert!(hits[0].1 > hits[1].1);
 
-    let seeded_64 = run(Some(64), seeds.clone());
-    assert_eq!(seeded_64.rows.len(), 64);
-    assert!(seeded_64.stopped_at_limit);
-    assert!(seeded_64.rows.iter().all(|r| !seed_set.contains(&r.key)));
+    // One position earns the single-token score scaled by exact + root coverage,
+    // without a second-position density or ordered-pair bonus.
+    let single = index.search_span_proximity("paint", &[0], 20)[0].1;
+    let paint = index.lemma_idf["paint"];
+    let painter = index.lemma_idf["painter"];
+    let coverage = (paint + 0.62 * painter) / (paint + painter);
+    assert!((f64::from(hits[1].1) - coverage * f64::from(single)).abs() < 1e-6);
+}
 
-    let seeded_75 = run(Some(75), seeds.clone());
-    assert_eq!(seeded_75.rows.len(), 75);
-    assert!(!seeded_75.stopped_at_limit);
-    assert!(seeded_75.rows.iter().all(|r| !seed_set.contains(&r.key)));
+#[test]
+fn lemma_and_edit_one_find_inflections_and_transpositions() {
+    let index = LemmaSpanIndex::build(&docs(&["blueprints", "harmonica", "billing"]));
+    assert_eq!(index.search_lemma_fuzzy("blueprint", 3)[0].0, 0);
+    assert_eq!(index.search_lemma_fuzzy("harmnoica", 3)[0].0, 1);
+}
+
+#[test]
+fn span_prefers_adjacent_ordered_concepts() {
+    let index = LemmaSpanIndex::build(&docs(&[
+        "press ceramic Kyoto",
+        "Kyoto museum ceramics exhibition ceramic painted teapot press",
+        "Kyoto ceramic press",
+    ]));
+    let hits = index.search_span_proximity("Kyoto ceramic press", &[0, 1, 2], 3);
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].0, 2);
+    assert!(hits[0].1 > hits[1].1);
+}
+
+#[test]
+fn conduct_separates_standing_instructions_and_preferences_from_prose() {
+    let texts = docs(&[
+        "Timeline date format and session reports",
+        "Always format dates as ISO when I ask about timelines",
+        "I prefer short sessions in bursts",
+    ]);
+    let index = LemmaSpanIndex::build(&texts);
+    let top = |q| run_directive_rule_arm(q, &texts, &index.active, &index, 3)[0].0;
+    assert_eq!(top("How should I format timeline dates?"), 1);
+    assert_eq!(top("Suggest a session schedule"), 2);
+}
+
+#[test]
+fn derivation_prefix_and_boundary_grams_rescue_distinct_hits() {
+    let index = SubwordMorphIndex::build(&docs(&[
+        "accountability",
+        "unverified",
+        "harmonica",
+        "bicycle",
+        "furniture",
+        "seating",
+    ]));
+    for (id, q) in ["accountable", "verified", "xarmonica"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(index.search(q, 6)[0].0, id, "{q}");
+    }
+}
+
+#[test]
+fn rare_head_beats_common_frame_bigrams() {
+    let texts = vec![
+            "Choose creators by audience fit and engagement, not follower count alone.".to_string(),
+            "Monitor buying should start with whether you need reference HDR accuracy or Mac workspace.".to_string(),
+            "Many creators choose their first camera based on lens ecosystem.".to_string(),
+            "How creators choose lighting depends on room size and desk depth.".to_string(),
+            "Creators should choose a microphone that rejects room reverb cleanly.".to_string(),
+            "Solo independence needs an accountability design, not just freedom.".to_string(),
+            "Design the current life against a blank-slate ideal, not past ambition.".to_string(),
+        ];
+    let lem = LemmaSpanIndex::build(&texts);
+    let sub = SubwordMorphIndex::build(&texts);
+    let dfr = DfrRareAnchorIndex::build(&texts, &lem);
+
+    // Rare-head anchor: "monitor" (df=1) beats generic frame words "choose" + "creator" (df=4)
+    let (hits, _) =
+        dfr.search_with_signals("How should I choose a creator monitor?", &lem, &sub, 5);
+    assert_eq!(
+        hits[0].0, 1,
+        "Rare head 'monitor' must rank #1 over generic 'choose creator' decoy!"
+    );
+}
+
+#[test]
+fn rm3_expands_through_a_rare_feedback_term() {
+    let index = SubwordMorphIndex::build(&docs(&[
+        "expedition catamaran",
+        "catamaran maintenance",
+        "bicycles",
+    ]));
+    let q = "expedition";
+    assert!(index.search(q, 3).iter().all(|x| x.0 != 1));
+    let hits = run_rm3_lexical_round2(q, &[(0, 1.0)], &index, 6, 12, 3);
+    assert!(hits.iter().any(|&(id, s)| id == 1 && s > 0.0));
+}
+
+#[test]
+fn exchanges_recover_replies_and_balance_sessions() {
+    let texts = docs(&[
+        "Assistant: take the ferry",
+        "User: island route?",
+        "User: next trip",
+        "User: return",
+    ]);
+    let turns = SessionExchangeIndex::build(&texts, &[10, 0, 1810, 3611], &[], None);
+    let (reply, _) = turns.run_exchange_session_arm("What did you recommend?", &[(1, 1.)], 2);
+    assert_eq!(reply[0].0, 0);
+    let (timeline, _) =
+        turns.run_exchange_session_arm("timeline of trips", &[(1, 1.), (2, 0.95), (3, 0.8)], 2);
+    assert_eq!([timeline[0].0, timeline[1].0], [1, 3]);
+    let split = SessionExchangeIndex::build(&texts, &[10, 0, 1810, 3611], &[], Some(&[1, 0, 1, 1]));
+    assert_eq!(split.partner[1], None);
+}
+
+#[test]
+fn deleting_an_interior_turn_matches_every_fresh_index_bit_for_bit() {
+    // The erased turn has the strongest seed weight and separates an exchange.
+    let score = |erase: bool| {
+        let mut texts = docs(&[
+            "User: espresso calibration",
+            "espresso calibrators espresso burr",
+            "Assistant: replace burrs",
+            "espresso machine",
+            "User: new grinder",
+            "Assistant: adjust burrs",
+            "roasting notes",
+            "dark roast",
+            "teapot",
+            "filter basket",
+        ]);
+        let mut times = vec![10, 20, 30, 100, 5000, 5010, 5020, 5030, 5040, 5050];
+        if !erase {
+            texts.remove(1);
+            times.remove(1);
+        }
+        let mut graph = MemoryGraph::build(&texts, &times);
+        let mut lemma = LemmaSpanIndex::build(&texts);
+        let mut sub = SubwordMorphIndex::build(&texts);
+        let mut dfr = DfrRareAnchorIndex::build(&texts, &lemma);
+        let mut sessions = SessionExchangeIndex::build(&texts, &times, &[], None);
+        let seeds = if erase {
+            assert!(graph.erase_doc(1));
+            lemma.erase_doc(1);
+            sub.erase_doc(1);
+            dfr.erase_doc(1);
+            sessions.erase_doc(1);
+            assert_eq!(graph.deg[1], 0.0);
+            assert!(graph.adj[1].is_empty() && graph.adj.iter().flatten().all(|e| e.0 != 1));
+            vec![(1, 9.0), (0, 1.0), (4, 0.8)]
+        } else {
+            vec![(0, 1.0), (3, 0.8)]
+        };
+        let q = "What did you recommend for espresso burr calibration?";
+        let (gar, flow) = run_gar_corpus_graph(&graph, &seeds, 20);
+        if erase {
+            assert_eq!(flow.get(&1).copied().unwrap_or_default(), 0.0);
+        }
+        [
+            graph.run_ppr(&seeds, 0.24, 16, 20, false),
+            gar,
+            lemma.search_lemma_fuzzy(q, 20),
+            sub.search(q, 20),
+            dfr.search_with_signals(q, &lemma, &sub, 20).0,
+            run_rm3_lexical_round2(q, &seeds, &sub, 6, 12, 20),
+            sessions.run_exchange_session_arm(q, &seeds, 20).0,
+        ]
+        .map(|hits| {
+            assert!(!hits.is_empty());
+            hits.into_iter()
+                .map(|(id, s)| {
+                    if erase {
+                        assert_ne!(id, 1);
+                    }
+                    (texts[id].clone(), s.to_bits())
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(score(true), score(false));
 }

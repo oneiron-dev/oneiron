@@ -16,16 +16,9 @@ mod terms;
 mod tests;
 
 use core_pack_api::base::register::{Name, Refusal};
-#[cfg(test)]
-use core_pack_api::{
-    CompiledBody, FileDecl, VerbMark,
-    decls::grant::roles::{DELEGATE, MEMBER, STEWARD},
-};
 use core_pack_api::{Declaration, Version};
 pub use corpus::forms;
 pub use dfr::DfrRareAnchorIndex;
-#[cfg(test)]
-use forms_recall_ranking::{ArmAsked, names};
 pub use graph::{MemoryGraph, TemporalPolarity, detect_temporal_polarity, run_gar_corpus_graph};
 pub use lemma::{LemmaSpanIndex, run_directive_rule_arm};
 pub use partitions::{PartitionedGraphVault, RowAccessMeta, ScopePartitionKey, ViewerSight};

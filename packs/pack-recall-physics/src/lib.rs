@@ -10,15 +10,8 @@ mod tests;
 mod triband;
 
 use core_pack_api::base::register::{Name, Refusal};
-#[cfg(test)]
-use core_pack_api::{
-    CompiledBody, FileDecl, VerbMark,
-    decls::grant::roles::{DELEGATE, MEMBER, STEWARD},
-};
 use core_pack_api::{Declaration, Version};
 pub use corpus::forms;
-#[cfg(test)]
-use forms_recall_ranking::{ArmAsked, names};
 pub use partitions::{PartitionedPhysicsVault, RowAccessMeta, ScopePartitionKey, ViewerSight};
 
 pub const PACK: Name = Name::new("recall_physics");
