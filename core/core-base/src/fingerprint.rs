@@ -303,6 +303,34 @@ mod tests {
     const P: Purpose = Purpose::new("test.thing");
     const Q: Purpose = Purpose::new("test.other");
 
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn purpose_separates(bytes in any::<Vec<u8>>()) {
+            prop_assert_ne!(Id::of(P, &[&bytes]), Id::of(Q, &[&bytes]));
+        }
+
+        #[test]
+        fn framing_keeps_parts_apart(bytes in prop::collection::vec(any::<u8>(), 1..256)) {
+            let joined = Id::of(P, &[&bytes]);
+            let before = Id::of(P, &[b"", &bytes]);
+            prop_assert_ne!(joined, before);
+            prop_assert_ne!(before, Id::of(P, &[&bytes[..1], &bytes[1..]]));
+        }
+
+        #[test]
+        fn same_parts_same_id(parts in prop::collection::vec(any::<Vec<u8>>(), 0..8)) {
+            let mut running = Fingerprinter::new(P);
+            for part in &parts {
+                running.part(part);
+            }
+            let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
+            prop_assert_eq!(running.finish(), Id::of(P, &parts));
+            prop_assert_eq!(Id::of_secret(P, &parts), running.finish());
+        }
+    }
+
     #[test]
     fn stored_form_round_trips_and_orders() {
         let a = Id::of(P, &[b"a"]);

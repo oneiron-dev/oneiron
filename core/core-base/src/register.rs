@@ -349,6 +349,7 @@ mod tests {
     fn names_are_checked() {
         assert!(Name::parse("memory.record.put").is_ok());
         assert!(Name::parse("a").is_ok());
+        assert!(Name::parse(&"0-_a".repeat(24)).is_ok());
         for bad in ["", ".", "a.", ".a", "a..b", "A", "a b", "é"] {
             assert!(Name::parse(bad).is_err(), "{bad:?} must not be a name");
         }
@@ -370,11 +371,9 @@ mod tests {
         struct Holder {
             n: Name,
         }
-        // serde round trip through the `String` form.
         let text: String = Name::new("store.stale").into();
         assert_eq!(Name::try_from(text).unwrap(), Name::new("store.stale"));
         assert!(Name::try_from("Not A Name".to_string()).is_err());
-        // The same through stored bytes: a name inside a record reads back, a bad one does not.
         let held = Holder { n: Name::new("store.stale") };
         let stored = crate::fingerprint::canonical_bytes(&held).unwrap();
         assert_eq!(rmp_serde::from_slice::<Holder>(&stored).unwrap(), held);
@@ -396,41 +395,27 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r.get(&Name::new("mail.send")), Some(&2));
         assert_eq!(r.owner_of(&Name::new("mail.send")), Some(&mail));
-        let names: Vec<_> = r.iter().map(|d| d.name.as_str().to_string()).collect();
+        let names: Vec<_> = r.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["mail.send", "vault.packs.put"], "sorted by name");
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    enum S {
-        Closed,
-        Open,
-    }
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    enum M {
-        Open,
-        Close,
-        Apply,
-    }
-    const INV: &[Invariant] = &[Invariant { id: "X-1", says: "one writer" }];
-    static LIFE: Life<S, M> = Life {
-        of: "test",
-        rows: &[
-            Row { from: S::Closed, by: M::Open, to: S::Open, keeps: &["X-1"] },
-            Row { from: S::Open, by: M::Close, to: S::Closed, keeps: &[] },
-            Row { from: S::Open, by: M::Apply, to: S::Open, keeps: &[] },
-        ],
-    };
-
     #[test]
     fn a_move_that_is_not_a_row_is_refused() {
-        assert_eq!(LIFE.go(S::Closed, M::Open, S::Open).unwrap(), S::Open);
-        assert_eq!(LIFE.only(S::Open, M::Close).unwrap(), S::Closed);
-        let err = LIFE.go(S::Closed, M::Apply, S::Closed).unwrap_err();
-        assert_eq!(err.word, WORD_NO_SUCH_MOVE);
-        assert!(LIFE.only(S::Closed, M::Close).is_err());
-        assert!(LIFE.allows(S::Open, M::Apply));
-        assert!(!LIFE.allows(S::Closed, M::Apply));
-        assert!(LIFE.faults(INV).is_empty());
-        assert_eq!(LIFE.faults(&[]).len(), 1, "an unknown invariant id is a fault of the table");
+        const LIFE: Life<bool, &str> = Life {
+            of: "test",
+            rows: &[
+                Row { from: false, by: "open", to: true, keeps: &["X-1"] },
+                Row { from: true, by: "close", to: false, keeps: &[] },
+                Row { from: true, by: "apply", to: true, keeps: &[] },
+            ],
+        };
+        assert!(LIFE.go(false, "open", true).unwrap());
+        assert!(!LIFE.only(true, "close").unwrap());
+        assert_eq!(LIFE.go(false, "apply", false).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        assert!(LIFE.only(false, "close").is_err());
+        assert!(LIFE.allows(true, "apply"));
+        assert!(!LIFE.allows(false, "apply"));
+        assert!(LIFE.faults(&[Invariant { id: "X-1", says: "one writer" }]).is_empty());
+        assert_eq!(LIFE.faults(&[]).len(), 1, "unknown invariant");
     }
 }

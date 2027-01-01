@@ -112,120 +112,55 @@ fn is_hex_with(text: &str, len: Option<usize>, digit_value: fn(u8) -> Option<u8>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::hex::*;
 
-    fn sample_bytes(count: usize) -> Vec<u8> {
-        (0..count)
-            .map(|index| u8::try_from(index * 37 % 256).unwrap())
-            .collect()
+    #[test]
+    fn hex_pairs_follow_the_lowercase_wire_alphabet() {
+        for byte in u8::MIN..=u8::MAX {
+            let digit = char::from(byte);
+            let value = digit.to_digit(16).map(|v| v as u8);
+            assert_eq!(nibble_any_case(byte), value);
+            assert_eq!(nibble(byte), value.filter(|_| !digit.is_ascii_uppercase()));
+            assert_eq!(encode(&[byte]), format!("{byte:02x}"));
+            assert_eq!(decode::<1>(&format!("{byte:02x}")), Some([byte]));
+        }
     }
 
     #[test]
-    fn round_trips_for_0_1_16_and_32_bytes() {
-        assert_eq!(encode(&[]), "");
-        assert_eq!(decode::<0>(""), Some([]));
-        assert_eq!(decode_vec(""), Some(Vec::new()));
-
-        let one = [0xa5u8];
-        assert_eq!(encode(&one), "a5");
-        assert_eq!(decode::<1>("a5"), Some(one));
-
-        let sixteen: [u8; 16] = sample_bytes(16).try_into().unwrap();
-        let text = encode(&sixteen);
-        assert_eq!(text.len(), 32);
-        assert_eq!(decode::<16>(&text), Some(sixteen));
-        assert_eq!(decode_vec(&text), Some(sixteen.to_vec()));
-
-        let thirty_two: [u8; 32] = sample_bytes(32).try_into().unwrap();
-        let text = encode(&thirty_two);
-        assert_eq!(text.len(), 64);
-        assert_eq!(decode::<32>(&text), Some(thirty_two));
-        assert_eq!(
-            decode_any_case::<32>(&text.to_uppercase()),
-            Some(thirty_two)
-        );
-        assert_eq!(decode_vec_any_case(&text), Some(thirty_two.to_vec()));
+    fn only_explicitly_permissive_decoders_take_mixed_case() {
+        for text in ["AbC0", "abc0", "ABC0"] {
+            assert_eq!(decode_any_case::<2>(text), Some([0xab, 0xc0]));
+            assert_eq!(decode_vec_any_case(text), Some(vec![0xab, 0xc0]));
+            assert_eq!(decode::<2>(text).is_some(), text == "abc0");
+            assert_eq!(decode_vec(text).is_some(), text == "abc0");
+        }
+        for text in ["a", "abc", "A", "g0", "G0", "0x", " a", "+a", "00zz", "é", "00é"] {
+            assert_eq!(decode::<1>(text), None);
+            assert_eq!(decode_any_case::<1>(text), None);
+            assert_eq!(decode_vec(text), None);
+            assert_eq!(decode_vec_any_case(text), None);
+        }
     }
 
     #[test]
-    fn decode_refuses_odd_and_wrong_lengths() {
-        assert_eq!(decode::<1>("a"), None);
-        assert_eq!(decode::<1>("abc"), None);
+    fn lengths_count_digits_for_abbreviations_and_pairs_for_bytes() {
+        fn check<const N: usize>(bytes: [u8; N]) {
+            let text = encode(&bytes);
+            assert_eq!(decode::<N>(&text), Some(bytes));
+            assert_eq!(decode_vec(&text), Some(bytes.to_vec()));
+            assert_eq!(decode_any_case::<N>(&text.to_uppercase()), Some(bytes));
+            assert_eq!(decode::<1>(&text), None);
+        }
+        check([]);
+        check([0xab; 16]);
+        check([0xfe; 32]);
         assert_eq!(decode::<2>("ab"), None);
-        assert_eq!(decode::<1>("abcd"), None);
-        assert_eq!(decode::<1>(""), None);
-        assert_eq!(decode_vec("abc"), None);
-        assert_eq!(decode_vec_any_case("A"), None);
-    }
-
-    #[test]
-    fn decode_refuses_uppercase_and_non_hex_bytes() {
-        assert_eq!(decode::<2>("AbC0"), None);
-        assert_eq!(decode::<1>("aF"), None);
-        assert_eq!(decode_vec("ABCD"), None);
-        assert_eq!(decode::<1>("g0"), None);
-        assert_eq!(decode::<1>("0x"), None);
-        assert_eq!(decode::<1>(" a"), None);
-        assert_eq!(decode::<1>("+a"), None);
-        assert_eq!(decode_vec("00zz"), None);
-        assert_eq!(decode_any_case::<1>("G0"), None);
-    }
-
-    #[test]
-    fn decode_refuses_a_multibyte_utf8_char() {
-        // "é" is two bytes (0xC3 0xA9), so it has the length of one hex pair.
-        assert_eq!("é".len(), 2);
-        assert_eq!(decode::<1>("é"), None);
-        assert_eq!(decode_any_case::<1>("é"), None);
-        assert_eq!(decode_vec("00é"), None);
-        assert!(!is_lower_hex("é", Some(2)));
-    }
-
-    #[test]
-    fn decode_any_case_accepts_mixed_case() {
-        assert_eq!(decode_any_case::<2>("AbC0"), Some([0xab, 0xc0]));
-        assert_eq!(decode_vec_any_case("AbC0"), Some(vec![0xab, 0xc0]));
-        assert_eq!(decode_any_case::<2>("abc0"), Some([0xab, 0xc0]));
-    }
-
-    #[test]
-    fn is_lower_hex_with_an_exact_length() {
-        assert!(is_lower_hex("00ff", Some(4)));
-        assert!(!is_lower_hex("00ff", Some(3)));
-        assert!(!is_lower_hex("00ff", Some(5)));
-        assert!(!is_lower_hex("00FF", Some(4)));
-        assert!(!is_lower_hex("00fg", Some(4)));
-    }
-
-    #[test]
-    fn is_lower_hex_with_no_length_takes_any_nonempty_count() {
-        assert!(is_lower_hex("a", None));
-        assert!(is_lower_hex("abc", None));
-        assert!(is_lower_hex("0123456789abcdef", None));
-        assert!(!is_lower_hex("abC", None));
-        assert!(!is_lower_hex("ab ", None));
-    }
-
-    #[test]
-    fn is_lower_hex_on_the_empty_string() {
-        assert!(!is_lower_hex("", None));
-        assert!(is_lower_hex("", Some(0)));
-        assert!(!is_lower_hex("", Some(2)));
-    }
-
-    #[test]
-    fn nibble_values_and_case_policy() {
-        for (digit, value) in b"0123456789abcdef".iter().zip(0u8..) {
-            assert_eq!(nibble(*digit), Some(value));
-            assert_eq!(nibble_any_case(*digit), Some(value));
-        }
-        for (digit, value) in b"ABCDEF".iter().zip(10u8..) {
-            assert_eq!(nibble(*digit), None);
-            assert_eq!(nibble_any_case(*digit), Some(value));
-        }
-        for digit in [b'g', b'G', b'x', b' ', b'/', b':', b'@', b'`', 0x00, 0xff] {
-            assert_eq!(nibble(digit), None);
-            assert_eq!(nibble_any_case(digit), None);
+        for text in ["", "a", "abc", "00ff", "0123456789abcdef", "ab ", "abC", "00fg", "é"] {
+            let valid = text.bytes().all(|b| b"0123456789abcdef".contains(&b));
+            assert_eq!(is_lower_hex(text, None), valid && !text.is_empty());
+            for len in 0..=text.len() + 2 {
+                assert_eq!(is_lower_hex(text, Some(len)), valid && text.len() == len);
+            }
         }
     }
 }
