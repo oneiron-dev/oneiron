@@ -14,7 +14,7 @@ use core_machine::{MachineClass, MachineId};
 use core_memory::index::{Embedder, WORK_VECTOR, encode_row_key, unnamed_space};
 use core_memory::shapes::{KIND_RECORD, RecordBody};
 use core_memory::stored::{Body, bytes};
-use core_memory::{NewRecord, Source, WriteContext, Writer, WriterClass, record_key};
+use core_memory::{Source, Writer, WriterClass, record_key};
 use core_pack_api::PortCall;
 use core_replica::{CarriedRow, MergeRule, Unit};
 use core_rows::memory::{RecordId, TABLE_RECORD};
@@ -65,25 +65,8 @@ fn notes() -> Pack {
         }
         let mut answer = says(&());
         if *run.verb == KEEP {
-            let writer = Writer {
-                id: run.cx.actor.id,
-                class: WriterClass::Human,
-            };
-            let cx = WriteContext {
-                writer,
-                at: run.cx.at,
-            };
-            let text: String = run.args();
-            let new = NewRecord {
-                place: run.cx.place,
-                origin: run.cx.act.to_stored().to_vec(),
-                text,
-                fields: Default::default(),
-                source: Source::UserStated,
-                level: level::PRIVATE,
-                written_from: Vec::new(),
-                occurred: None,
-            };
+            let cx = human_writer(run.cx);
+            let new = run.record(run.cx.act.to_stored().to_vec(), run.args());
             let kept = run
                 .core
                 .memory()
@@ -147,8 +130,7 @@ impl Indexed {
 
     /// The texts handed over in a tick, after which nothing is owed that could be done.
     fn embeds(&mut self) -> Vec<String> {
-        let report = self.lab.tick();
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let report = self.lab.tick_ok();
         assert!(
             !self.lab.gate.owes_work() && !report.more,
             "it does not spin"

@@ -12,7 +12,6 @@ use core_gate::CallAnswer;
 use core_gate::core_body::part_b::grant::{GIVE, RESUME};
 use core_gate::core_body::part_b::machine::READ as READ_MACHINES;
 use core_gate::open::vault_place;
-use core_gate::words::OPENING_REQUIRED;
 use core_grant::GrantState;
 use core_grant::words::{MISSING_POWER, OWN_WIDENING, PAUSED, UNKNOWN_GRANT};
 use core_rows::scope::Moment;
@@ -20,7 +19,7 @@ use core_rows::scope::Moment;
 const PAUSE: u64 = 3 * DAY_MS;
 
 fn lab() -> Lab {
-    let mut lab = Lab::rooted();
+    let mut lab = Lab::with_packs(vec![probe()]);
     lab.set(
         AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
         Value::Int(PAUSE as i64),
@@ -32,7 +31,8 @@ fn lab() -> Lab {
 fn reads(lab: &mut Lab, who: &Device) -> Option<Name> {
     match lab.call(who, READ_MACHINES, &()) {
         CallAnswer::Refused { refusal, .. } => Some(refusal.word),
-        _ => None,
+        CallAnswer::Done { .. } => None,
+        other => panic!("unexpected machine read: {other:?}"),
     }
 }
 

@@ -7,7 +7,6 @@ use super::bench::*;
 use super::item_04_machines::bench_b::{in_step, two_machines_in_step};
 use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
-use core_pack_api::{CoreCalls};
 use core_replica::{CarriedRow, MergeRule, Unit, holding_digest};
 use core_decls::grant::Holder;
 use core_rows::memory::{EntityBody, EntityId};
@@ -85,10 +84,7 @@ fn servedfloor_a_held_row_travels_and_comes_back_through_an_image_and_a_bring_in
     let fc = Folders::new();
     let mut c = opened(open_in(&fc, crate::open::Start::Joining, at(9_000)));
     let call_id = crate::CallId::of(&[b"bring the held row in"]);
-    let presented = core_people::Presented::Key {
-        key: a.keystore.public(&signing).expect("the owner's key"),
-        signature: a.keystore.sign(&signing, core_people::proof::PURPOSE_CALLER_PROOF, &c.challenge_for(call_id, at(9_100)).message()).expect("it signs"),
-    };
+    let presented = crate::laboratory::key_proof(&a.keystore, &signing, &c, call_id, at(9_100));
     c.bring_in_archive(files, call_id, &presented, at(9_100)).unwrap_or_else(|r| panic!("the owner's archive comes in: {r}"));
     let brought = c.store.snapshot().get(&key).expect("the held row came back from the archive");
     assert_eq!(brought.to_stored(), on_a.to_stored(), "readers, first stamp and bytes unchanged");

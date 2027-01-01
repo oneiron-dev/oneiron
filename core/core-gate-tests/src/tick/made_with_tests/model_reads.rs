@@ -1,135 +1,117 @@
-//! Needs CORR-MADE-WITH, PERSONA-N5-RECEIPT-READ and MR-SAID-DROP of the core wave: the three doors by which a body
-//! reads which model made a thing, each through a rooted vault in a temporary folder by `open`, `call` and `tick`
-//! only. The packs are those of need N4's proofs (`super`), each with verbs added that call one door and answer
-//! what it said: `model` reads its own notes; `forger` is a pack whose view does not give them, and whose body
-//! calls `model`'s read of a person's models (a body calling, so no person reads by hand).
-
 use super::*;
-use core_pack_api::{ModelOfAct, READ_MODELS_OF_ACTS};
+use crate::g1::quiet_tick;
+use crate::laboratory::{Pack, declared, decode, encode, pack_of, table, writes};
+use crate::open::vault_place;
+use crate::Gate;
+use core_base::fingerprint::Purpose;
+use core_decls::grant::powers;
+use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
+use core_pack_api::{
+    Access, Answer, Callers, ModelOfAct, PortCall, PortDecl, PortOperation,
+    READ_MODELS_OF_ACTS, Reach, Undo, WorkDecl, WorkTry,
+};
 use core_rows::scope::Moment;
+use core_rows::store::{Batch, Draft, View};
 
-pub(crate) const MADE_WITH_OF: Name = Name::new("model.made_with_of");
-const MODELS_OF: Name = Name::new("model.models_of");
-const SCAN: Name = Name::new("model.scan");
-const DROP_NOTE: Name = Name::new("model.drop_note");
-/// A verb a person calls: its body asks the model slot as the offer stands, inside the person's own act.
+const SCRIBE: Name = Name::new("model");
+const NOTE: Name = Name::new("model.note");
+const OFFER: Name = Name::new("model.offer");
+const MODEL: Name = Name::new("model.slot");
+const ASK: Name = Name::new("model.slot.ask");
+const ANSWER: Name = Name::new("model.answer");
 const ASK_NOW: Name = Name::new("model.ask_now");
-const FORGER_MADE_WITH_OF: Name = Name::new("forger.made_with_of");
+const MODELS_OF: Name = Name::new("model.models_of");
+const ORDER: Name = Name::new("model.order");
+const OFFER_MOVES: Name = Name::new("model.offer_moves");
+const TURN: Name = Name::new("model.turn");
+const DROP_NOTE: Name = Name::new("model.drop_note");
+const FORGER: Name = Name::new("forger");
 const FORGER_MODELS_OF: Name = Name::new("forger.models_of");
-/// The start of a turn's script that reads, in the pack's own work, the models of the person whose id follows in hex.
-const READ_IN_OWN_WORK: &str = "models_of:";
 
-pub(crate) fn reading_scribe() -> Declaration {
-    let mut d = scribe();
-    let read = |verb: Name| VerbDecl::read(verb, FORM, FORM);
-    d.verbs.extend([read(MADE_WITH_OF), read(MODELS_OF), read(SCAN)]);
-    d.verbs.push(VerbDecl::write(DROP_NOTE, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: DROP_NOTE }, &[KEEP]));
-    d.verbs.push(VerbDecl::write(ASK_NOW, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ASK_NOW }, &[KEEP]).calling(MODEL, ASK));
-    d
+fn home() -> Place {
+    world("model")
 }
 
-pub(crate) fn reading_forger() -> Declaration {
-    let mut d = forger();
-    d.verbs.extend([VerbDecl::read(FORGER_MADE_WITH_OF, FORM, FORM), VerbDecl::read(FORGER_MODELS_OF, FORM, FORM)]);
-    d.grant_asked.powers.insert(MODELS_OF);
-    d
+fn note_key(key: &str) -> RowKey {
+    RowKey::new(NOTE, key.as_bytes().to_vec())
 }
 
-/// A door's answer in the stored form: `MadeWith` leaves out its empty fields, which a coder by position cannot read.
-fn answered<T: serde::Serialize>(value: &T) -> Result<Answer, Refusal> {
-    Ok(Answer { output: core_rows::form::encode(value).expect("a door's answer encodes"), ..Answer::default() })
-}
-
-pub(crate) struct ReadingScribe;
-
-impl CompiledBody for ReadingScribe {
-    fn pin(&self) -> Pin {
-        reading_scribe().pin()
-    }
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        match name.as_str() {
-            "model.made_with_of" => {
-                let (key, version): (String, Id) = args_of(input)?;
-                answered(&core.made_with_of_version(view, &note_key(&key), version))
+pub(super) fn model() -> Pack {
+    let mut d = declared(SCRIBE, &[MODELS_OF]);
+    d.kinds = vec![table(&NOTE), table(&OFFER)];
+    d.ports_offered.push(PortDecl::new(MODEL, SCRIBE, SCRIBE)
+        .with(PortOperation::new(ASK, Reach::Inside, SCRIBE, SCRIBE)));
+    d.ports_filled.push(MODEL);
+    let mut answer = writes(&SCRIBE, &ANSWER).filling(MODEL, ASK);
+    answer.effects.push(EFFECT_A_MODEL_ANSWERS);
+    let mut work = writes(&SCRIBE, &TURN).calling(MODEL, ASK);
+    work.callers = Callers::CoreOnly;
+    work.access = Access::Write { class: core_checkin::classes::STANDING_GRANT_WORK, undo: Undo::Unstated };
+    d.verbs.extend([
+        writes(&SCRIBE, &ORDER), writes(&SCRIBE, &OFFER_MOVES), writes(&SCRIBE, &DROP_NOTE),
+        writes(&SCRIBE, &ASK_NOW).calling(MODEL, ASK), answer, work,
+    ]);
+    d.grant_asked.powers.extend([powers::WORK, TURN, ANSWER]);
+    d.work.push(WorkDecl::new(TURN));
+    pack_of(d, |run| {
+        let ask = || {
+            let model = run.view.get(&crate::laboratory::item(&OFFER)).unwrap().read::<String>().unwrap();
+            let slot = PortCall::new(MODEL, ASK).filled_by(SCRIBE);
+            run.core.call_port(&slot, &encode(&model), None).answered()
+        };
+        Ok(match run.verb.as_str() {
+            "model.answer" => Answer::default().served_by(&run.args::<String>(), None),
+            "model.ask_now" => {
+                ask()?;
+                Answer::default()
             }
+            "model.offer_moves" => run.put(&OFFER, &run.args::<String>()),
             "model.models_of" => {
-                let (person, after): (Id, Option<(Moment, Id)>) = args_of(input)?;
-                answered(&core.models_of_persons_acts(person, after).map_err(|r| r.word))
+                let (person, after) = run.args();
+                let models = run.core.models_of_persons_acts(person, after).map_err(|r| r.word);
+                // MadeWith omits empty fields and requires a named-field encoding.
+                Answer { output: core_rows::form::encode(&models).unwrap(), ..Answer::default() }
             }
-            "model.scan" => answered(&core.first_secret_pattern(args_of::<String>(input)?.as_bytes()).map_err(|r| r.word)),
-            "model.ask_now" => ScribeBody.steps(view, "ask", false, core),
-            "model.drop_note" => Ok(Answer { batch: Batch::new().delete(note_key(&args_of::<String>(input)?)), ..Answer::default() }),
-            // A turn of the pack's own work that reads the models of the person its script names, and notes whether
-            // the door answered acts or refused by its word (anything else notes neither).
-            "model.turn" if WorkTry::read(input).is_ok_and(|work| work.bytes.starts_with(READ_IN_OWN_WORK.as_bytes())) => {
-                let script = WorkTry::read(input)?.bytes;
-                let person = core_base::hex::decode_vec(&String::from_utf8_lossy(&script[READ_IN_OWN_WORK.len()..])).and_then(|stored| Id::from_stored(&stored)).ok_or_else(|| bad("no person"))?;
-                let note = match core.models_of_persons_acts(person, None) {
-                    Ok(acts) if !acts.is_empty() => "note:answered_in_own_work",
-                    Err(refusal) if refusal.word == core_pack_api::words::PERSONS_MODELS_NOT_SHOWN => "note:refused_in_own_work",
-                    _ => "note:neither_in_own_work",
+            "model.drop_note" => {
+                let batch = Batch::new().delete(note_key(&run.args::<String>()));
+                Answer { batch, ..Answer::default() }
+            }
+            "model.order" => {
+                let (key, target): (String, Option<Id>) = run.args();
+                Answer::default().enqueuing(TURN, key.as_bytes(), encode(&target))
+            }
+            "model.turn" => {
+                let target: Option<Id> = decode(&WorkTry::read(run.input)?.bytes);
+                let note = if let Some(person) = target {
+                    match run.core.models_of_persons_acts(person, None) {
+                        Ok(acts) if !acts.is_empty() => "answered_in_own_work",
+                        Err(r) if r.word == core_pack_api::words::PERSONS_MODELS_NOT_SHOWN => "refused_in_own_work",
+                        other => panic!("unexpected model read: {other:?}"),
+                    }
+                } else {
+                    ask()?;
+                    "work"
                 };
-                ScribeBody.steps(view, note, false, core)
+                let batch = Batch::new().put(Draft::of(note_key(note), NOTE, run.cx.place, &note));
+                Answer { batch, ..Answer::default() }
             }
-            _ => ScribeBody.call(name, cx, view, input, core),
-        }
-    }
-    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        ScribeBody.hook(hook, cx, view, point)
-    }
+            other => panic!("unexpected {other}"),
+        })
+    })
 }
 
-pub(crate) struct ReadingForger;
-
-impl CompiledBody for ReadingForger {
-    fn pin(&self) -> Pin {
-        reading_forger().pin()
-    }
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        match name.as_str() {
-            "forger.made_with_of" => {
-                let (key, version): (String, Id) = args_of(input)?;
-                answered(&core.made_with_of_version(view, &note_key(&key), version))
-            }
-            // The read of a person's models, asked of `model` by this body: the frame is handed on as it came.
-            "forger.models_of" => match core.call_verb(&MODELS_OF, input) {
-                core_pack_api::InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
-                other => Err(Refusal::new(Name::new("forger.inner_not_done"), format!("{other:?}"))),
-            },
-            _ => ForgerBody.call(name, cx, view, input, core),
-        }
-    }
-    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        ForgerBody.hook(hook, cx, view, point)
-    }
+fn forger() -> Pack {
+    let mut d = declared(FORGER, &[FORGER_MODELS_OF]);
+    d.grant_asked.powers.insert(MODELS_OF);
+    pack_of(d, |run| run.relay(&MODELS_OF, run.input))
 }
 
-fn opened_reading(dir: &tempfile::TempDir, ms: u64) -> Gate {
-    let args = OpenArgs {
-        store: StoreAt::Folder(dir.path().join("vault")),
-        keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
-        compiled: vec![reading_forger(), reading_scribe()],
-        bodies: vec![Arc::new(ReadingForger), Arc::new(ReadingScribe)],
-        ports: Ports::default(),
-        start: Start::OwnersKey,
-        first_person: "Ann".to_string(),
-        times: at(ms),
-    };
-    Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"))
+fn turn(gate: &mut Gate, key: &str, target: Option<Id>, ms: u64) {
+    done(call(gate, key, ORDER.as_str(), &(key, target), home(), at(ms)));
+    quiet_tick(gate, ms + 100);
+    assert!(core_run::pack_work_queued(&gate.store.snapshot()).is_empty());
 }
 
-fn installed_reading(dir: &tempfile::TempDir) -> Gate {
-    let mut gate = opened_reading(dir, 1_000);
-    assert!(gate.folded.rooted, "the vault is rooted");
-    for (n, pack) in [reading_forger(), reading_scribe()].into_iter().enumerate() {
-        let frame = ActInput { args: pack.encode(), ..ActInput::default() };
-        done(call_framed(&mut gate, &format!("install {}", pack.name), &Name::new("pack.install"), frame, vault_place(), at(1_100 + n as u64)));
-    }
-    quiet_tick(&mut gate, 1_150);
-    gate
-}
-
-/// The Owner calls `verb` with `args` under the call id `id`, and reads what the door said.
 fn ask<A: serde::Serialize, T: serde::Serialize + serde::de::DeserializeOwned>(gate: &mut Gate, id: &str, verb: &Name, args: &A, ms: u64) -> T {
     let (output, _) = done(call(gate, id, verb.as_str(), args, home(), at(ms)));
     core_rows::form::decode(&output).expect("the door's answer reads")
@@ -139,20 +121,13 @@ fn owner(gate: &Gate) -> Id {
     gate.folded.owners()[0].0
 }
 
-/// The door of need PERSONA-N5-RECEIPT-READ, read by its pack: the pack is judged whoever's hand starts the act.
-/// With no yes of the person's, neither the person's own hand nor an Owner's reads them; an Owner's hand never
-/// reads another person (Bob) nor one who is not in the vault (nor does the pack's own work), and the same word
-/// answers all of them. Under the person's yes the pack reads the acts a model answered in her own call (not a
-/// pack's own work), oldest first, page by page, in her own act and in the pack's own work; inside another person's
-/// act (Bob's, with a Grant to call the verb) it is refused. A body that calls the pack's verb is judged as well, and answers when both
-/// packs hold the yes. A take-back of the yes ends the read on every path.
 #[test]
 fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed_reading(&dir);
-    let (bob, bobs_device, bobs_key) = crate::g1::second_person(&mut gate);
-    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    turn(&mut gate, "pack work", "ask note:work", 2_100);
+    let mut gate = with_packs(&dir, &[forger(), model()]);
+    let bob = crate::g1::second_person(&mut gate);
+    done(call(&mut gate, "offer a", OFFER_MOVES.as_str(), &MODEL_A, home(), at(2_000)));
+    turn(&mut gate, "pack work", None, 2_100);
     done(call(&mut gate, "ask now", ASK_NOW.as_str(), &(), home(), at(2_300)));
     done(call(&mut gate, "ask again", ASK_NOW.as_str(), &(), home(), at(2_400)));
     let ann = owner(&gate);
@@ -160,7 +135,7 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     let read = |gate: &mut Gate, id: &str, person: Id, after: Option<(Moment, Id)>, ms: u64| -> Result<Vec<ModelOfAct>, Name> { ask(gate, id, &MODELS_OF, &(person, after), ms) };
     let not_shown = Err(core_pack_api::words::PERSONS_MODELS_NOT_SHOWN);
     assert_eq!(read(&mut gate, "ann reads, no yes", ann, None, 2_500), not_shown, "her own hand does not stand in for her yes to the pack");
-    assert_eq!(read(&mut gate, "the owner reads bob", bob.0, None, 2_510), not_shown, "an Owner's hand does not stand in for another person's yes");
+    assert_eq!(read(&mut gate, "the owner reads bob", bob.person.0, None, 2_510), not_shown, "an Owner's hand does not stand in for another person's yes");
     assert_eq!(read(&mut gate, "the owner reads a stranger", stranger, None, 2_520), not_shown, "a person who is not in the vault, alike");
 
     let yes = core_grant::fold::OwnDataGive { holder: core_decls::grant::pack_holder(&SCRIBE), powers: [READ_MODELS_OF_ACTS].into(), reach: core_decls::grant::Reach::Vault };
@@ -173,20 +148,20 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     assert_eq!(read(&mut gate, "ann reads on", ann, first, 2_710).map(|acts| shown(&acts)), Ok(vec![answered_at(2_400)]), "strictly after the first");
     let last = theirs.last().map(|m| (m.at, m.receipt));
     assert_eq!(read(&mut gate, "ann reads past the last", ann, last, 2_720), Ok(Vec::new()), "nothing after the last act");
-    assert_eq!(read(&mut gate, "the owner reads bob again", bob.0, None, 2_730), not_shown, "her yes is not bob's");
+    assert_eq!(read(&mut gate, "the owner reads bob again", bob.person.0, None, 2_730), not_shown, "her yes is not bob's");
 
     let in_own_work = |gate: &mut Gate, key: &str, person: Id, ms: u64| {
-        turn(gate, key, &format!("{READ_IN_OWN_WORK}{}", person.to_hex()), ms);
+        turn(gate, key, Some(person), ms);
         ["answered_in_own_work", "refused_in_own_work"].map(|note| gate.store.snapshot().get(&note_key(note)).is_some())
     };
     assert_eq!(in_own_work(&mut gate, "own work reads a stranger", stranger, 2_735), [false, true], "a person who is not in the vault, in the pack's own work too");
     done(call(&mut gate, "drop the refusal's note", DROP_NOTE.as_str(), &"refused_in_own_work".to_string(), home(), at(2_737)));
     assert_eq!(in_own_work(&mut gate, "own work reads", ann, 2_740), [true, false], "the pack with her yes, in its own work");
 
-    let to_call = core_decls::grant::Give::new(core_decls::grant::Holder::person(bob), None, [MODELS_OF].into(), core_decls::grant::Reach::At(home()), core_decls::grant::GrantKind::Ordinary);
+    let to_call = core_decls::grant::Give::new(bob.holder(), None, [MODELS_OF].into(), core_decls::grant::Reach::At(home()), core_decls::grant::GrantKind::Ordinary);
     done(call(&mut gate, "bob may call the verb", "grant.give", &to_call, vault_place(), at(2_750)));
-    let frame = ActInput { args: encoded(&(ann, None::<(Moment, Id)>)), ..ActInput::default() };
-    let by_bob = crate::g1::call_signed_at(&mut gate, &bobs_device, &bobs_key, "bob reads ann", &MODELS_OF, frame, home(), at(2_800));
+    let args = (ann, None::<(Moment, Id)>);
+    let by_bob = crate::laboratory::call_on_at(&mut gate, &bob, MODELS_OF, &args, home(), 2_800);
     let by_bob: Result<Vec<ModelOfAct>, Name> = core_rows::form::decode(&done(by_bob).0).expect("the door's answer reads");
     assert_eq!(by_bob, not_shown, "the pack with her yes, inside another person's act");
 

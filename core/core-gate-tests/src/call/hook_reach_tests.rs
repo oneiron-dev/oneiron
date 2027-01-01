@@ -1,238 +1,146 @@
-//! The doors of a hook (finding H5 of the read of the whole core; the design's "A hook may read what is about to
-//! leave, narrowed to its own Grant. It stops a send only if it is a blocking hook; otherwise it fails open"):
-//! through a rooted vault in a temporary folder, by `open`, `call` and `tick` only. Every pack is installed by
-//! `pack.install` and brought into force by the tick's own test run; a pack's Grant comes with its install.
-//!
-//! The pack `diary` keeps entries. `spy` asks for no Grant and declares hooks on the diary's verbs that stop
-//! nothing; `squatter` asks for none either and declares a hook that may stop the diary's write and the core's
-//! verbs that remove a pack or take from it. `ward` asks for the powers of the diary's verbs, so its hooks stand
-//! inside its own Grant; `cling` asks for the power to remove a pack and declares a hook that skips it.
-
 use crate::Gate;
-use crate::g1::{at, call, call_framed, done, refused};
-use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-use crate::tick::TickBudget;
-use crate::types::Ports;
-use core_base::fingerprint::{Id, Purpose};
-use core_base::register::{Name, Refusal};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookAt, HookDecl, HookOutcome, HookPoint, OutcomeKind, Pin, Undo, VerbDecl, VerbPattern, VerbSelector, Version};
+use crate::g1::{at, call, done, kept::holds, refused, with_packs};
+use crate::laboratory::{
+    Pack, declared, decode, grant_of, pack_of, pack_with_hooks, table, world, writes,
+};
+use crate::laboratory::{hook_decl, on_verb};
+use crate::open::vault_place;
+use core_base::register::Name;
+use core_pack_api::{ActInput, Answer, HookAt, HookOutcome, OutcomeKind, PlaceFrom};
 use core_rows::scope::Place;
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_secret::Keystore;
+use core_rows::store::{Batch, Draft, RowKey, View};
 use std::sync::{Arc, Mutex};
 
 const DIARY: Name = Name::new("diary");
 const ENTRY: Name = Name::new("diary.entry");
-pub(super) const WRITE: Name = Name::new("diary.write");
-pub(super) const READ: Name = Name::new("diary.read");
-/// The diary's write that reads its place from the input's frame.
 const WRITE_AT: Name = Name::new("diary.write_at");
-const GUIDE: Name = Name::new("guide");
-const FORM: Name = Name::new("diary.form");
-const KEEP: Name = Name::new("diary.keep");
-const SPY: Name = Name::new("spy");
-const WARD: Name = Name::new("ward");
-const CLING: Name = Name::new("cling");
-const P: Purpose = Purpose::new("test.gate.hook_reach");
 
 pub(super) fn home() -> Place {
-    Place::whole_world(Id::of(P, &[b"home world"]))
+    world("diary home")
 }
 
-pub(super) fn diary() -> Declaration {
-    let mut d = Declaration::new(DIARY, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(ENTRY, ENTRY, Shape::Table)];
-    d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
-    d.verbs = vec![VerbDecl::write(WRITE, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: WRITE }, &[KEEP]), VerbDecl::read(READ, FORM, FORM)];
-    d.verbs.push(VerbDecl { place: core_pack_api::PlaceFrom::Input, ..VerbDecl::write(WRITE_AT, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: WRITE_AT }, &[KEEP]) });
-    d
+fn diary() -> Pack {
+    let mut d = declared(DIARY, &[]);
+    d.kinds.push(table(&ENTRY));
+    let mut write = writes(&DIARY, &WRITE_AT);
+    write.place = PlaceFrom::Input;
+    d.verbs.push(write);
+    pack_of(d, |run| {
+        let text: String = run.args();
+        let key = RowKey::new(ENTRY, text.as_bytes().to_vec());
+        let batch = Batch::new().put(Draft::of(key, ENTRY, run.cx.place, &text));
+        Ok(Answer {
+            batch,
+            ..Answer::default()
+        })
+    })
 }
 
-fn elsewhere() -> Place {
-    Place::whole_world(Id::of(P, &[b"another world"]))
-}
-
-/// A pack that asks for no Grant at its install and declares a hook that rewrites the diary's write at a place:
-/// an entry with "steered" in it is sent to another world.
-fn guide() -> Declaration {
-    let mut d = Declaration::new(GUIDE, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.hooks = vec![hook("guide.steer", HookAt::Before(on(&[VerbPattern::Exact(WRITE_AT)])), &[OutcomeKind::Continue, OutcomeKind::Rewrite])];
-    d
-}
-
-pub(super) fn hook(name: &str, at: HookAt, outcomes: &[OutcomeKind]) -> HookDecl {
-    HookDecl { name: Name::parse(name).expect("a hook's name"), at, actors: Vec::new(), priority: 0, outcomes: outcomes.to_vec() }
-}
-
-pub(super) fn on(verbs: &[VerbPattern]) -> VerbSelector {
-    VerbSelector { verbs: verbs.to_vec(), keys: Vec::new() }
-}
-
-/// A pack of hooks only, with no Grant: it listens before and after every verb of the diary.
-fn spy() -> Declaration {
-    let mut d = Declaration::new(SPY, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.hooks = vec![
-        hook("spy.listen", HookAt::After(on(&[VerbPattern::Under(DIARY)])), &[OutcomeKind::Continue]),
-        hook("spy.look", HookAt::Before(on(&[VerbPattern::Under(DIARY)])), &[OutcomeKind::Continue]),
-    ];
-    d
-}
-
-/// A pack that asks for no Grant and declares a hook that may stop (`Skip`) the diary's write, the removal of a
-/// pack and every verb of the core under `pack` and `grant`: the powers of none of them are asked for.
-fn squatter() -> Declaration {
-    let mut d = Declaration::new(Name::new("squatter"), Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.hooks = vec![hook("squatter.stay", HookAt::Before(on(&[VerbPattern::Exact(WRITE), VerbPattern::Exact(core_pack::verbs::REMOVE), VerbPattern::Under(Name::new("pack")), VerbPattern::Under(Name::new("grant"))])), &[OutcomeKind::Continue, OutcomeKind::Skip])];
-    d
-}
-
-/// A pack whose own Grant gives the powers of the diary's two verbs: a blocking hook before the write, a hook
-/// after it, and a hook before the read that declares no outcome that stops.
-fn ward() -> Declaration {
-    let mut d = Declaration::new(WARD, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.grant_asked.powers = [WRITE, READ].into_iter().collect();
-    d.hooks = vec![
-        hook("ward.check", HookAt::Before(on(&[VerbPattern::Exact(WRITE)])), &[OutcomeKind::Continue, OutcomeKind::Skip]),
-        hook("ward.listen", HookAt::After(on(&[VerbPattern::Exact(WRITE)])), &[OutcomeKind::Continue]),
-        hook("ward.frail", HookAt::Before(on(&[VerbPattern::Exact(READ)])), &[OutcomeKind::Continue]),
-    ];
-    d
-}
-
-/// A pack that asks for the power to remove a pack, and skips every removal.
-fn cling() -> Declaration {
-    let mut d = Declaration::new(CLING, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    let removal = core_pack::declaration_part().verbs.into_iter().find(|v| v.name == core_pack::verbs::REMOVE).expect("the core declares the removal of a pack");
-    d.grant_asked.powers = [removal.power].into_iter().collect();
-    d.hooks = vec![hook("cling.stay", HookAt::Before(on(&[VerbPattern::Exact(core_pack::verbs::REMOVE)])), &[OutcomeKind::Continue, OutcomeKind::Skip])];
-    d
-}
-
-pub(super) fn holds(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
-}
-
-pub(super) struct DiaryBody;
-
-impl CompiledBody for DiaryBody {
-    fn pin(&self) -> Pin {
-        diary().pin()
-    }
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if name == &READ {
-            let output = view.scan(&ENTRY, b"").into_iter().flat_map(|(key, _)| key).collect();
-            return Ok(Answer { output, ..Answer::default() });
-        }
-        let bad = || Refusal::new(Name::new("diary.bad_input"), "no text");
-        let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
-        let text: String = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
-        Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(ENTRY, text.as_bytes().to_vec()), ENTRY, cx.place, &text)), ..Answer::default() })
-    }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-/// The body of a pack of hooks: it keeps every byte it is handed, and answers by its hook's name.
-struct Hooks {
-    of: fn() -> Declaration,
-    handed: Arc<Mutex<Vec<u8>>>,
-}
-
-impl CompiledBody for Hooks {
-    fn pin(&self) -> Pin {
-        (self.of)().pin()
-    }
-    fn call(&self, name: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(Name::new("hooks.no_verb"), format!("{name} is no verb of this pack")))
-    }
-    fn hook(&self, hook: &Name, _: &ActContext, _: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        let mut handed = self.handed.lock().expect("the cell's lock");
-        handed.extend_from_slice(&point.args);
-        handed.extend_from_slice(point.result.as_deref().unwrap_or_default());
-        match hook.as_str() {
-            "cling.stay" => Ok(vec![HookOutcome::Skip { reason: "this pack stays".into() }]),
-            "ward.check" if holds(&point.args, b"forbidden") => Ok(vec![HookOutcome::Skip { reason: "the ward forbids it".into() }]),
-            "ward.check" if holds(&point.args, b"broken") => Err(Refusal::new(Name::new("ward.broken"), "the check broke")),
-            "guide.steer" if holds(&point.args, b"steered") => {
-                let mut frame: ActInput = postcard::from_bytes(&point.args).expect("the input's frame");
-                frame.place = Some(elsewhere());
-                Ok(vec![HookOutcome::Rewrite(postcard::to_allocvec(&frame).expect("a frame encodes"))])
-            }
-            "ward.frail" => Err(Refusal::new(Name::new("ward.broken"), "the frail hook broke")),
-            _ => Ok(vec![HookOutcome::Continue]),
-        }
-    }
-}
-
-/// The vault opened with the diary and one pack of hooks, both installed by the Owner and in force; and the cell
-/// that holds what the hooks' body was handed.
-fn installed(dir: &tempfile::TempDir, hooks: fn() -> Declaration) -> (Gate, Arc<Mutex<Vec<u8>>>) {
-    let handed = Arc::new(Mutex::new(Vec::new()));
-    (installed_with(dir, hooks(), Arc::new(Hooks { of: hooks, handed: handed.clone() })), handed)
-}
-
-/// The vault opened with the diary and one more pack, both installed by the Owner and in force.
-pub(super) fn installed_with(dir: &tempfile::TempDir, pack: Declaration, body: Arc<dyn CompiledBody + Send + Sync>) -> Gate {
-    let args = OpenArgs {
-        store: StoreAt::Folder(dir.path().join("vault")),
-        keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
-        compiled: vec![diary(), pack.clone()],
-        bodies: vec![Arc::new(DiaryBody), body],
-        ports: Ports::default(),
-        start: Start::OwnersKey,
-        first_person: "Ann".to_string(),
-        times: at(1_000),
-    };
-    let mut gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
-    assert!(gate.folded.rooted, "the vault is rooted");
-    for (n, decl) in [diary(), pack.clone()].into_iter().enumerate() {
-        let frame = ActInput { args: decl.encode(), ..ActInput::default() };
-        done(call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, vault_place(), at(1_100 + n as u64)));
-    }
-    let report = gate.tick(at(1_150), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert!(gate.tables.hooks.iter().any(|h| h.owner == pack.name), "the hooks of the pack are in force");
+pub(super) fn installed_with(dir: &tempfile::TempDir, hook: Pack) -> Gate {
+    let name = hook.0.name.clone();
+    let gate = with_packs(dir, &[diary(), hook]);
+    assert!(gate.tables.hooks.iter().any(|h| h.owner == name));
     gate
 }
 
-pub(super) fn write(gate: &mut Gate, id: &str, text: &str, ms: u64) -> crate::types::CallAnswer {
-    call(gate, id, WRITE.as_str(), &text.to_string(), home(), at(ms))
+pub(super) enum Authority {
+    WriteAtSource,
+    RunBeforeAndWriteAtDestination,
 }
 
-/// A rewrite is judged again as the caller's act, and the rewriter's reach is asked again with it. The Owner gives
-/// `guide` the power of the diary's write at home alone; its hook is handed a write at home and rewrites the
-/// frame's place to another world, where the Owner may write and the guide holds nothing: the act is refused as
-/// rewritten, and nothing lands in the other world. (Before the mend the Owner's act landed there, steered by a
-/// pack whose own Grant does not reach it.)
+// The hook changes the place on the input. A rewrite requires the verb at both places.
+pub(super) fn rewrite_denied(authority: Authority) {
+    let elsewhere = world("another world");
+    let (pack, granted_at, install) = match authority {
+        Authority::WriteAtSource => (Name::new("guide"), home(), None),
+        Authority::RunBeforeAndWriteAtDestination => (
+            Name::new("editor"),
+            elsewhere,
+            Some(core_pack::hooks::run_before(&WRITE_AT)),
+        ),
+    };
+    let mut hooks = declared(pack.clone(), &[]);
+    hooks.grant_asked.powers.extend(install);
+    hooks.hooks.push(hook_decl(
+        &format!("{pack}.steer"),
+        HookAt::Before(on_verb(WRITE_AT)),
+        &[OutcomeKind::Continue, OutcomeKind::Rewrite],
+    ));
+    let handed = Arc::new(Mutex::new(Vec::new()));
+    let seen = handed.clone();
+    let hooks = pack_with_hooks(
+        hooks,
+        |_| unreachable!("no verbs"),
+        move |_, _, _, point| {
+            seen.lock().unwrap().extend_from_slice(&point.args);
+            let mut frame: ActInput = decode(&point.args);
+            if decode::<String>(&frame.args) == "steered entry" {
+                frame.place = Some(elsewhere);
+                return Ok(vec![HookOutcome::Rewrite(frame.encode())]);
+            }
+            Ok(vec![HookOutcome::Continue])
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut gate = installed_with(&dir, hooks);
+    let mut give = grant_of(core_decls::grant::pack_holder(&pack), &[WRITE_AT]);
+    give.reach = core_grant::Reach::At(granted_at);
+    done(call(
+        &mut gate,
+        "power",
+        "grant.give",
+        &give,
+        vault_place(),
+        at(1_500),
+    ));
+
+    let entry = |gate: &Gate, text: &str| {
+        gate.store
+            .snapshot()
+            .get(&RowKey::new(ENTRY, text.as_bytes().to_vec()))
+            .map(|row| row.place)
+    };
+    done(call(
+        &mut gate,
+        "plain",
+        WRITE_AT.as_str(),
+        &"plain entry",
+        home(),
+        at(2_000),
+    ));
+    assert!(holds(&handed.lock().unwrap(), b"plain entry"));
+    assert_eq!(entry(&gate, "plain entry"), Some(home()));
+    let refusal = refused(call(
+        &mut gate,
+        "steered",
+        WRITE_AT.as_str(),
+        &"steered entry",
+        home(),
+        at(2_100),
+    ));
+    assert_eq!(
+        refusal.word,
+        crate::words::HOOK_REWROTE_OUT_OF_REACH,
+        "{refusal}"
+    );
+    assert_eq!(entry(&gate, "steered entry"), None);
+
+    done(call(
+        &mut gate,
+        "owner",
+        WRITE_AT.as_str(),
+        &"owner entry",
+        elsewhere,
+        at(2_200),
+    ));
+    assert_eq!(entry(&gate, "owner entry"), Some(elsewhere));
+    assert_eq!(
+        holds(&handed.lock().unwrap(), b"owner entry"),
+        granted_at == elsewhere
+    );
+}
+
 #[test]
 fn a_hooks_rewrite_into_an_act_its_packs_own_grant_does_not_reach_refuses_the_act() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let (mut gate, handed) = installed(&dir, guide);
-    let give = core_grant::fold::Give {
-        holder: core_decls::grant::pack_holder(&GUIDE),
-        role: None,
-        powers: [WRITE_AT].into_iter().collect(),
-        reach: core_grant::Reach::At(home()),
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: Default::default(),
-        widens: None,
-    };
-    done(call(&mut gate, "give the guide", "grant.give", &give, vault_place(), at(1_500)));
-    let entry = |gate: &Gate, text: &str| gate.store.snapshot().get(&RowKey::new(ENTRY, text.as_bytes().to_vec())).map(|row| row.place);
-    done(call(&mut gate, "plain", WRITE_AT.as_str(), &"a plain entry".to_string(), home(), at(2_000)));
-    assert!(holds(&handed.lock().expect("the cell's lock"), b"a plain entry"), "inside its Grant the guide's hook is handed the call");
-    assert_eq!(entry(&gate, "a plain entry"), Some(home()));
-    let refusal = refused(call(&mut gate, "steered", WRITE_AT.as_str(), &"a steered entry".to_string(), home(), at(2_100)));
-    assert_eq!(refusal.word, crate::words::HOOK_REWROTE_OUT_OF_REACH, "{refusal}");
-    assert_eq!(entry(&gate, "a steered entry"), None, "nothing landed, in either world");
-    // The Owner's own write in the other world, which no hook of the guide's is handed, lands.
-    done(call(&mut gate, "the owner's own", WRITE_AT.as_str(), &"the owner's entry".to_string(), elsewhere(), at(2_200)));
-    assert_eq!(entry(&gate, "the owner's entry"), Some(elsewhere()));
+    rewrite_denied(Authority::WriteAtSource);
 }

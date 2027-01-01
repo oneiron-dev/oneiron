@@ -5,25 +5,23 @@
 use crate::laboratory::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_decls::grant::{GrantKind, Holder, Reach};
+use core_decls::grant::{GrantId, GrantKind, Reach};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
-use core_gate::Gate;
 use core_gate::call::call_across_change;
 use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, MAKE_ROOM, Nothing, RoomAdd};
 use core_gate::core_body::part_b::grant::{GIVE, TAKE_BACK};
 use core_gate::kinds::RELAY_SOURCE;
 use core_gate::open::vault_place;
-use core_grant::fold::{Give, TakeBack};
+use core_grant::fold::TakeBack;
 use core_pack_api::room_binding::{
     BoundVerbDecl, Ceiling, EventShape, EventSource, RoomBindArgs, RoomBindInput, RoomBinding,
     RoomBindingDecl, RoomBindingRow, RoomReadArgs, Watermark, binding_row_key,
     words as relay_words,
 };
 use core_pack_api::{Answer, PlaceFrom};
-use core_rows::scope::Moment;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 const PORCH: Name = Name::new("porch");
 const PORCH_BINDING: Name = Name::new("porch.binding");
@@ -45,6 +43,29 @@ struct SayArgs {
     text: String,
 }
 
+fn binding_row(args: RoomBindInput, binding: Id, giver: Id, place: Place, at: Moment) -> Batch {
+    let key = binding_row_key(PORCH_BINDING, &PORCH_CONV, args.room, binding);
+    let row = RoomBindingRow {
+        binding: RoomBinding {
+            binding,
+            grant: args.grant,
+            place,
+            room: args.room,
+            lead: args.lead,
+            giver,
+            route: args.route,
+            bound_watermark: Watermark {
+                at,
+                at_ids: Vec::new(),
+            },
+        },
+        ceiling: Ceiling::default(),
+    };
+    Batch::new()
+        .expect(key.clone(), Expected::Absent)
+        .put(Draft::new(key, PORCH_BINDING, place, row.encode()))
+}
+
 fn porch() -> Pack {
     let mut d = declared(PORCH, &[PORCH_READ]);
     d.kinds = vec![table(&PORCH_BINDING), table(&PORCH_NOTE)];
@@ -57,11 +78,11 @@ fn porch() -> Pack {
         )
         .risky(),
     ];
-    let mut bind = writes(&PORCH, &PORCH_BIND);
-    bind.place = PlaceFrom::Input;
-    let mut say = writes(&PORCH, &PORCH_SAY);
-    say.place = PlaceFrom::Input;
-    d.verbs.extend([bind, say]);
+    for verb in [PORCH_BIND, PORCH_SAY] {
+        let mut write = writes(&PORCH, &verb);
+        write.place = PlaceFrom::Input;
+        d.verbs.push(write);
+    }
     d.room_bindings = vec![RoomBindingDecl {
         kind: PORCH_BINDING,
         bind_verb: PORCH_BIND,
@@ -94,26 +115,7 @@ fn porch() -> Pack {
                     args.route.as_bytes(),
                 ],
             );
-            let row = RoomBindingRow {
-                binding: RoomBinding {
-                    binding: binding_id,
-                    grant: args.grant,
-                    place: run.cx.place,
-                    room: args.room,
-                    lead: args.lead,
-                    giver,
-                    route: args.route,
-                    bound_watermark: Watermark {
-                        at: run.cx.at,
-                        at_ids: Vec::new(),
-                    },
-                },
-                ceiling: Ceiling::default(),
-            };
-            let key = binding_row_key(PORCH_BINDING, &PORCH_CONV, args.room, binding_id);
-            let batch = Batch::new()
-                .expect(key.clone(), Expected::Absent)
-                .put(Draft::new(key, PORCH_BINDING, run.cx.place, row.encode()));
+            let batch = binding_row(args, binding_id, giver, run.cx.place, run.cx.at);
             Ok(Answer {
                 output: encode(&binding_id),
                 batch,
@@ -142,220 +144,136 @@ fn porch() -> Pack {
     })
 }
 
-fn give_delegate_with_powers(
-    lab: &mut Lab,
-    holder: Holder,
-    place: core_rows::scope::Place,
-    powers: &[Name],
-) -> core_grant::GrantId {
-    let ends = Moment(lab.clock + 600_000);
-    let give = Give {
-        holder,
-        role: None,
-        powers: powers.iter().cloned().collect(),
-        reach: Reach::At(place),
-        kind: GrantKind::Delegate { ends },
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
-    let receipt = lab.owner(GIVE, &give);
-    granted(&receipt)
-}
-
-fn give_delegate(
-    lab: &mut Lab,
-    holder: Holder,
-    place: core_rows::scope::Place,
-) -> core_grant::GrantId {
-    give_delegate_with_powers(lab, holder, place, &[PORCH_SAY])
-}
-
-fn plant_binding(
-    lab: &mut Lab,
-    place: core_rows::scope::Place,
+struct Seat {
+    place: Place,
     room: Id,
     lead: Id,
-    grant: core_grant::GrantId,
-    route: &str,
-) -> Id {
-    let binding_id = id(route);
-    let row = RoomBindingRow {
-        binding: RoomBinding {
-            binding: binding_id,
-            grant: grant.0,
-            place,
-            room,
-            lead,
-            giver: lab.owner.0,
-            route: route.into(),
-            bound_watermark: Watermark {
-                at: Moment(lab.clock),
-                at_ids: Vec::new(),
+    guest: Device,
+}
+
+impl Seat {
+    fn open() -> (Lab, Self) {
+        let mut lab = Lab::with_packs(vec![porch()]);
+        let place = world("porch-room");
+        let room = lab.read_at(OWNER, MAKE_ROOM, &Nothing, place);
+        let lead = lab.let_in_agent("lead", &[]).person.0;
+        let guest = lab.let_in_agent("guest", &[]);
+        for who in [lead, guest.person.0] {
+            let add = RoomAdd {
+                room,
+                who,
+                history: History::Full,
+                role: None,
+            };
+            done(lab.call_at(OWNER, ADD_TO_ROOM, &add, place));
+        }
+        (
+            lab,
+            Self {
+                place,
+                room,
+                lead,
+                guest,
             },
-        },
-        ceiling: Ceiling::default(),
-    };
-    let key = binding_row_key(PORCH_BINDING, &PORCH_CONV, room, binding_id);
-    let batch = Batch::new()
-        .expect(key.clone(), Expected::Absent)
-        .put(Draft::new(key, PORCH_BINDING, place, row.encode()));
-    lab.plant(batch);
-    binding_id
+        )
+    }
+
+    fn delegate(&self, lab: &mut Lab, route: &str, powers: &[Name]) -> RoomBindArgs {
+        let mut give = grant_of(self.guest.holder(), powers);
+        give.reach = Reach::At(self.place);
+        give.kind = GrantKind::Delegate {
+            ends: Moment(lab.clock + 600_000),
+        };
+        let grant = granted(&lab.owner(GIVE, &give)).0;
+        RoomBindArgs {
+            grant,
+            room: self.room,
+            lead: self.lead,
+            route: route.into(),
+        }
+    }
+
+    fn read(&self, binding: Id) -> RoomReadArgs {
+        RoomReadArgs {
+            binding,
+            room: self.room,
+            after: None,
+            page: None,
+            rows: None,
+        }
+    }
+
+    fn say(&self, binding: Id, route: &str) -> SayArgs {
+        let source = EventSource {
+            route: route.into(),
+            id: format!("event-{route}"),
+            at: Moment(123),
+        };
+        SayArgs {
+            binding,
+            room: self.room,
+            source,
+            text: "too late".into(),
+        }
+    }
+
+    fn revoke_before_commit(&self, lab: &mut Lab, grant: Id, verb: Name, args: &impl Serialize) {
+        let who = (verb == PORCH_SAY).then_some(&self.guest);
+        let mut request = lab.request_at(verb, args, self.place);
+        let mut take = lab.request_at(
+            TAKE_BACK,
+            &TakeBack {
+                grant: GrantId(grant),
+            },
+            vault_place(),
+        );
+        let t = lab.next();
+        request.presented = lab.proof(who, request.call, t);
+        take.presented = lab.proof(OWNER, take.call, t);
+        let answer = call_across_change(
+            &mut lab.gate,
+            request,
+            t,
+            |_| {},
+            |gate| {
+                done(gate.call(take, t));
+            },
+        );
+        assert_eq!(refused(answer).word, relay_words::RELAY_DENIED);
+        assert_no_event(lab);
+    }
+}
+
+fn assert_no_event(lab: &Lab) {
+    for table in [PORCH_NOTE, RELAY_SOURCE] {
+        assert!(lab.rows().scan(&table, b"").is_empty(), "{table}");
+    }
 }
 
 #[test]
 fn porch_bind_and_say_refuse_relay_denied_when_grant_is_taken_back_before_commit() {
-    let mut lab = Lab::with_packs(vec![porch()]);
-    let place = world("porch-room");
-    let room: Id = decode(&done(lab.call_at(OWNER, MAKE_ROOM, &Nothing, place)).0);
-    let lead = lab.let_in_agent("lead", &[]);
-    let guest = lab.let_in_agent("guest", &[]);
-    for who in [lead.person.0, guest.person.0] {
-        done(lab.call_at(
-            OWNER,
-            ADD_TO_ROOM,
-            &RoomAdd {
-                room,
-                who,
-                history: History::Full,
-                role: None,
-            },
-            place,
-        ));
-    }
+    let (mut lab, seat) = Seat::open();
+    let first = seat.delegate(&mut lab, "porch-1", &[PORCH_SAY]);
+    seat.revoke_before_commit(&mut lab, first.grant, PORCH_BIND, &first);
+    assert!(lab.rows().scan(&PORCH_BINDING, b"").is_empty());
 
-    // 1. Grant taken back between judgement and commit of `porch.bind` -> `relay.denied`, nothing lands.
-    let grant = give_delegate(&mut lab, guest.holder(), place);
-    let bind_args = RoomBindArgs {
-        grant: grant.0,
-        room,
-        lead: lead.person.0,
-        route: "porch-1".into(),
-    };
-    let frame = lab.frame(&PORCH_BIND, encode(&bind_args), place);
-    let mut bind_req = lab.request(PORCH_BIND, frame, place);
-    let take_frame = lab.frame(&TAKE_BACK, encode(&TakeBack { grant }), vault_place());
-    let mut take_req = lab.request(TAKE_BACK, take_frame, vault_place());
-    let t = lab.next();
-    bind_req.presented = lab.proof(OWNER, bind_req.call, t);
-    take_req.presented = lab.proof(OWNER, take_req.call, t);
-    let answer = call_across_change(
-        &mut lab.gate,
-        bind_req,
-        t,
-        |_| {},
-        move |gate: &mut Gate| {
-            done(gate.call(take_req, t));
-        },
-    );
-    assert_eq!(refused(answer).word, relay_words::RELAY_DENIED);
-    assert!(lab.rows().scan(&PORCH_BINDING, &[]).is_empty());
-
-    // 2. Grant taken back between judgement and commit of `porch.say` -> `relay.denied`, nothing lands.
-    let grant2 = give_delegate(&mut lab, guest.holder(), place);
-    let bind_args2 = RoomBindArgs {
-        grant: grant2.0,
-        room,
-        lead: lead.person.0,
-        route: "porch-2".into(),
-    };
-    let binding: Id = decode(&done(lab.call_at(OWNER, PORCH_BIND, &bind_args2, place)).0);
-    let say_args = SayArgs {
-        binding,
-        room,
-        source: EventSource {
-            route: "porch-2".into(),
-            id: "e1".into(),
-            at: Moment(123),
-        },
-        text: "too late".into(),
-    };
-    let say_frame = lab.frame(&PORCH_SAY, encode(&say_args), place);
-    let mut say_req = lab.request(PORCH_SAY, say_frame, place);
-    let take_frame2 = lab.frame(
-        &TAKE_BACK,
-        encode(&TakeBack { grant: grant2 }),
-        vault_place(),
-    );
-    let mut take_req2 = lab.request(TAKE_BACK, take_frame2, vault_place());
-    let t2 = lab.next();
-    say_req.presented = lab.proof(Some(&guest), say_req.call, t2);
-    take_req2.presented = lab.proof(OWNER, take_req2.call, t2);
-    let answer2 = call_across_change(
-        &mut lab.gate,
-        say_req,
-        t2,
-        |_| {},
-        move |gate: &mut Gate| {
-            done(gate.call(take_req2, t2));
-        },
-    );
-    assert_eq!(refused(answer2).word, relay_words::RELAY_DENIED);
-    assert!(lab.rows().scan(&PORCH_NOTE, &[]).is_empty());
-    assert!(lab.rows().scan(&RELAY_SOURCE, &[]).is_empty());
+    let second = seat.delegate(&mut lab, "porch-2", &[PORCH_SAY]);
+    let binding = lab.read_at(OWNER, PORCH_BIND, &second, seat.place);
+    let say = seat.say(binding, &second.route);
+    seat.revoke_before_commit(&mut lab, second.grant, PORCH_SAY, &say);
 }
 
 #[test]
 fn porch_refuses_reserved_and_unknown_uninstalled_grant_powers_at_bind_and_call() {
-    let mut lab = Lab::with_packs(vec![porch()]);
-    let place = world("porch-powers");
-    let room: Id = decode(&done(lab.call_at(OWNER, MAKE_ROOM, &Nothing, place)).0);
-    let lead = lab.let_in_agent("lead", &[]);
-    let guest = lab.let_in_agent("guest", &[]);
-    for who in [lead.person.0, guest.person.0] {
-        done(lab.call_at(
-            OWNER,
-            ADD_TO_ROOM,
-            &RoomAdd {
-                room,
-                who,
-                history: History::Full,
-                role: None,
-            },
-            place,
-        ));
-    }
-
-    // Control: a Delegate Grant holding only live bound powers of `porch.binding` binds and runs.
-    let good_grant =
-        give_delegate_with_powers(&mut lab, guest.holder(), place, &[PORCH_READ, PORCH_SAY]);
-    let good_binding: Id = decode(
-        &done(lab.call_at(
-            OWNER,
-            PORCH_BIND,
-            &RoomBindArgs {
-                grant: good_grant.0,
-                room,
-                lead: lead.person.0,
-                route: "porch-ok".into(),
-            },
-            place,
-        ))
-        .0,
-    );
-    let ok: bool = decode(
-        &done(lab.call_at(
-            Some(&guest),
-            PORCH_READ,
-            &RoomReadArgs {
-                binding: good_binding,
-                room,
-                after: None,
-                page: None,
-                rows: None,
-            },
-            place,
-        ))
-        .0,
-    );
+    let (mut lab, seat) = Seat::open();
+    let place = seat.place;
+    let good = seat.delegate(&mut lab, "porch-ok", &[PORCH_READ, PORCH_SAY]);
+    let live = lab.read_at(OWNER, PORCH_BIND, &good, place);
+    let ok: bool = lab.read_at(&seat.guest, PORCH_READ, &seat.read(live), place);
     assert!(ok);
-    let bindings_after_control = lab.rows().scan(&PORCH_BINDING, &[]).len();
-    assert_eq!(bindings_after_control, 1);
+    assert_eq!(lab.rows().scan(&PORCH_BINDING, b"").len(), 1);
 
-    // 1. Reserved power (`setting.key.*`) and unknown/uninstalled non-reserved powers
-    //    (`extra.power`, `wallet.spend`) are refused with `relay.denied` at BOTH bind time
-    //    and bound call time (read & write, tested via a planted binding row).
-    for (idx, extra) in [
+    for (n, extra) in [
         PORCH_RISKY_POWER,
         Name::new("extra.power"),
         Name::new("wallet.spend"),
@@ -363,77 +281,38 @@ fn porch_refuses_reserved_and_unknown_uninstalled_grant_powers_at_bind_and_call(
     .into_iter()
     .enumerate()
     {
-        let bad_grant = give_delegate_with_powers(
-            &mut lab,
-            guest.holder(),
-            place,
-            &[PORCH_READ, PORCH_SAY, extra.clone()],
-        );
-        let route = format!("porch-bad-{idx}");
-        let bind_ans = lab.call_at(
-            OWNER,
-            PORCH_BIND,
-            &RoomBindArgs {
-                grant: bad_grant.0,
-                room,
-                lead: lead.person.0,
-                route: route.clone(),
-            },
-            place,
-        );
+        let powers = [PORCH_READ, PORCH_SAY, extra.clone()];
+        let args = seat.delegate(&mut lab, &format!("bad-{n}"), &powers);
+        let bind = lab.call_at(OWNER, PORCH_BIND, &args, place);
         assert_eq!(
-            refused(bind_ans).word,
+            refused(bind).word,
             relay_words::RELAY_DENIED,
-            "bind must refuse extra power {extra}"
+            "bind {extra}"
         );
-        assert_eq!(
-            lab.rows().scan(&PORCH_BINDING, &[]).len(),
-            bindings_after_control + idx,
-            "failed bind must land no binding row for {extra}"
-        );
+        assert_eq!(lab.rows().scan(&PORCH_BINDING, b"").len(), 1 + n);
 
-        // Even if a binding row for that Grant already exists in the store (e.g. from an older
-        // build), both bound read (`porch.read`) and bound write (`porch.say`) refuse `relay.denied`.
-        let planted = plant_binding(&mut lab, place, room, lead.person.0, bad_grant, &route);
-        let read_ans = lab.call_at(
-            Some(&guest),
-            PORCH_READ,
-            &RoomReadArgs {
-                binding: planted,
-                room,
-                after: None,
-                page: None,
-                rows: None,
-            },
+        // A binding from an earlier build must be checked again at use.
+        let old = id(&args.route);
+        let row = binding_row(
+            decode(&encode(&args)),
+            old,
+            lab.owner.0,
             place,
+            Moment(lab.clock),
         );
+        lab.plant(row);
+        let read = lab.call_at(&seat.guest, PORCH_READ, &seat.read(old), place);
         assert_eq!(
-            refused(read_ans).word,
+            refused(read).word,
             relay_words::RELAY_DENIED,
-            "bound read must refuse extra power {extra}"
+            "read {extra}"
         );
-
-        let say_ans = lab.call_at(
-            Some(&guest),
-            PORCH_SAY,
-            &SayArgs {
-                binding: planted,
-                room,
-                source: EventSource {
-                    route,
-                    id: format!("ev-{idx}"),
-                    at: Moment(200 + idx as u64),
-                },
-                text: "blocked".into(),
-            },
-            place,
-        );
+        let say = lab.call_at(&seat.guest, PORCH_SAY, &seat.say(old, &args.route), place);
         assert_eq!(
-            refused(say_ans).word,
+            refused(say).word,
             relay_words::RELAY_DENIED,
-            "bound write must refuse extra power {extra}"
+            "write {extra}"
         );
-        assert!(lab.rows().scan(&PORCH_NOTE, &[]).is_empty());
-        assert!(lab.rows().scan(&RELAY_SOURCE, &[]).is_empty());
+        assert_no_event(&lab);
     }
 }

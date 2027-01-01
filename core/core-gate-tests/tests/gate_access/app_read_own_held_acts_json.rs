@@ -41,7 +41,7 @@ fn walked_json_shows_only_the_callers_waiting_acts_in_order() {
         let kind = core_memory::shapes::KIND_RECORD;
         let key = lab.keep(who, kind, text, world(text));
         let ask = held(lab.call_at(who, memory::ERASE, &key, world(text))).0;
-        let act = core_gate::call::read_held(&lab.rows(), &ask).unwrap().0;
+        let act = lab.pending(ask);
         let place = world(text);
         serde_json::json!({"verb": memory::ERASE, "place": place, "since": lab.clock, "ask": act.ask})
     };

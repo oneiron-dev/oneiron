@@ -4,6 +4,7 @@
 //! land together, or none of them does. Any other machine gives none, as before: what is put there gets its number from
 //! the home, at the tick after the row arrived.
 
+use crate::laboratory::model_ids::{LONG, NUMBER, SHORT, number, numbers, owed};
 use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -14,7 +15,6 @@ use core_gate::tick::TickBudget;
 use core_gate::view::Reader;
 use core_gate::words::STALE;
 use core_gate::{CallAnswer, Gate, Receipt, ReceiptId};
-use core_memory::index::decode_row_key;
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::Answer;
 use core_rows::conversation::{
@@ -24,15 +24,9 @@ use core_rows::conversation::{
 use core_rows::memory::TABLE_RECORD;
 use core_rows::readers::Readers;
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window, level};
-use core_rows::store::{Batch, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
-
-const LONG: Name = Name::new("gate.model_long");
-const NUMBER: Name = Name::new("gate.model_number");
-const SHORT: Name = Name::new("gate.model_short");
-/// The work a commit owes for a row whose number waits for the tick.
-const OWED: Name = Name::new("gate.model_ids");
+use std::collections::BTreeSet;
 
 const TALKER: Name = Name::new("talker");
 const BEGIN: Name = Name::new("talker.begin");
@@ -147,36 +141,10 @@ fn post(lab: &mut Lab, verb: Name, turns: &[&str]) -> Receipt {
     done(posted(lab, verb, turns)).1
 }
 
-/// The number of `id` on this machine, which names it back.
-fn number(gate: &Gate, id: Id) -> Option<String> {
-    let view = gate.store_snapshot();
-    let word = Gate::model_id(&view, id)?;
-    assert_eq!(Gate::resolve_model_id(&view, &word), Some(id), "{word}");
-    Some(word)
-}
-
 /// How many turns had a number once the turn `name` had its own.
 fn nth(gate: &Gate, name: &str) -> u64 {
     let word = number(gate, turn(name).0).unwrap();
     word.strip_prefix("tn").unwrap().parse().unwrap()
-}
-
-/// The rows of the numbers on this machine.
-fn numbers(gate: &Gate) -> BTreeMap<RowKey, Row> {
-    let view = gate.store_snapshot();
-    let rows = [LONG, NUMBER, SHORT].into_iter().flat_map(|table| {
-        let rows = view.scan(&table, b"").into_iter();
-        rows.map(move |(key, row)| (RowKey::new(table.clone(), key), row))
-    });
-    rows.collect()
-}
-
-/// The rows whose numbers wait for a tick of this machine.
-fn owed(gate: &Gate) -> Vec<RowKey> {
-    let markers = gate.store.markers(&OWED).into_iter();
-    markers
-        .map(|marker| decode_row_key(&marker.key).unwrap())
-        .collect()
 }
 
 /// Ten posts are ten commits. Each turn has a number of its own from the commit that put it, and no tick has to come.
@@ -198,7 +166,7 @@ fn ten_posts_issue_short_numbers_in_ten_commits() {
     }
     assert_eq!((lab.gate.seq(), given.len()), (before + 10, 10));
 
-    assert_eq!(owed(&lab.gate), []);
+    assert_eq!(owed(&lab.gate).next(), None);
     let numbered = numbers(&lab.gate);
     lab.rest();
     assert_eq!(numbers(&lab.gate), numbered, "a tick gives none of them");
@@ -227,7 +195,7 @@ fn one_commit_numbers_all_that_its_rows_name() {
     assert_eq!(given, [last + 1, last + 2, last + 3]);
     let high = lab.rows().get(&RowKey::new(NUMBER, "tn")).unwrap();
     assert_eq!(high.read_in_form::<u64>().unwrap(), last + 3);
-    assert_eq!(owed(&lab.gate), []);
+    assert_eq!(owed(&lab.gate).next(), None);
 }
 
 /// The numbers are the machine's own upkeep, in the commit of a post as at a tick. The receipt names them, for they
@@ -253,7 +221,7 @@ fn a_refused_commit_consumes_no_number() {
     let refusal = refused(posted(&mut lab, SAY_ON_NOTHING, &["lost"]));
     assert_eq!(refusal.word, STALE);
     assert_eq!(numbers(&lab.gate), stood);
-    assert_eq!(owed(&lab.gate), []);
+    assert_eq!(owed(&lab.gate).next(), None);
 
     post(&mut lab, SAY, &["kept"]);
     assert_eq!(nth(&lab.gate, "kept"), last + 1);
@@ -269,13 +237,13 @@ fn a_number_that_cannot_be_told_yet_is_owed() {
     post(&mut lab, SAY, &["early"]);
     lab.rest();
     assert_eq!(number(&lab.gate, turn("early").0), None);
-    assert_eq!(owed(&lab.gate), [key_of("early")]);
+    assert!(owed(&lab.gate).eq([key_of("early")]));
 
     let came = Draft::in_form(high, NUMBER, vault_place(), &last).unwrap();
     lab.plant(Batch::new().put(came));
     lab.rest();
     assert_eq!(nth(&lab.gate, "early"), last + 1);
-    assert_eq!(owed(&lab.gate), []);
+    assert_eq!(owed(&lab.gate).next(), None);
 }
 
 /// The pair of a private thing is read by its holders alone, and so are the lines of the receipt that name it. The high
@@ -325,13 +293,14 @@ fn a_machine_that_gives_no_numbers_waits_for_the_home() {
     peer.tick(lab.next(), TickBudget::default());
     let (_, id) = Gate::model_subject(&peer.tables, &KIND_RECORD, &key).unwrap();
     assert_eq!(number(&peer, id), None);
-    assert_eq!((numbers(&peer), owed(&peer)), (stood, vec![]));
+    assert_eq!(numbers(&peer), stood);
+    assert_eq!(owed(&peer).next(), None);
 
     lab.exchange(&mut peer);
     assert_eq!(number(&lab.gate, id), None);
-    assert!(owed(&lab.gate).contains(&key));
+    assert!(owed(&lab.gate).any(|owed| owed == key));
     lab.rest();
-    assert_eq!(owed(&lab.gate), []);
+    assert_eq!(owed(&lab.gate).next(), None);
     let word = number(&lab.gate, id);
     assert!(word.is_some());
     lab.exchange(&mut peer);

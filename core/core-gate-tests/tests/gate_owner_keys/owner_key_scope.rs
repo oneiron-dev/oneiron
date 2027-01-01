@@ -10,7 +10,6 @@ use core_gate::core_body::part_a::scope::*;
 use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::core_body::part_b::people::{LET_BACK_IN, LetBackInArgs, PUT_OUT, PutOutArgs};
 use core_gate::open::vault_place;
-use core_gate::words::OPENING_REQUIRED;
 use core_pack_api::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use core_people::acts::PutOutHow;
 use core_rows::scope::{Axis, Moment, Place, Window};
@@ -42,8 +41,8 @@ impl Rooms {
     fn new(mut lab: Lab) -> (Rooms, Device) {
         lab.people_move_without_an_ask();
         let hana = lab.let_in("Hana", &[powers::READ, powers::WORK]);
-        let room = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, place("room"))).0);
-        let thread = decode(&done(lab.call_at(&hana, START_THREAD, &room, place("thread"))).0);
+        let room = lab.read_at(&hana, MAKE_ROOM, &Nothing, place("room"));
+        let thread = lab.read_at(&hana, START_THREAD, &room, place("thread"));
         (Rooms { lab, room, thread }, hana)
     }
 
@@ -145,7 +144,7 @@ fn owner_key_scope() {
             "{kind}"
         );
     }
-    let mut add = |r: &mut Rooms, who: &str| {
+    let add = |r: &mut Rooms, who: &str| {
         let at = Moment(r.lab.clock + 50);
         let line = r
             .roster()
@@ -338,8 +337,7 @@ fn opening_signal_scope() {
         contact: id("contact"),
         sights: vec![],
     };
-    let ans = r.lab.call(&nora, GIVE_CONTACT_SCOPE, &sights);
-    r.lab.assert_held_for_power(ans, &GIVE_CONTACT_SCOPE);
+    r.lab.assert_needs_power(&nora, GIVE_CONTACT_SCOPE, &sights);
     r.lab.give_role(nora.holder(), roles::MEMBER);
     r.lab.open_to_all(&GIVE_CONTACT_SCOPE, true);
     done(r.lab.call(&nora, GIVE_CONTACT_SCOPE, &sights));

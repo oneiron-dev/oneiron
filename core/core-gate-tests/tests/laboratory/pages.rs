@@ -10,11 +10,9 @@ use core_gate::{CallAnswer, Gate, Receipt, ReceiptEnd};
 use core_pack_api::Answer;
 use core_rows::document::DocumentId;
 use core_rows::layout::{CellValue, ContainerId, DocumentLayout, LayoutChange};
-use core_rows::memory::{
-    EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass,
-};
-use core_rows::scope::{Place, level};
-use core_rows::store::{DocumentForm, KindDecl, RowKey, Shape};
+use core_rows::memory::{EntityId, Source};
+use core_rows::scope::Place;
+use core_rows::store::{KindDecl, RowKey};
 use serde::Serialize;
 
 const PAGES: Name = Name::new("pages");
@@ -26,12 +24,7 @@ pub const TITLE_PAGE: Name = Name::new("pages.title");
 
 /// A page: an entity with a text, whose words the index holds, laid out as a map.
 fn page_kind() -> KindDecl {
-    let shape = Shape::Entity {
-        document: Some(DocumentForm::Text),
-    };
-    let mut kind = KindDecl::new(PAGE, TABLE_ENTITY, shape).laid_out_as(DocumentLayout::Map);
-    kind.indexed.words = true;
-    kind
+    super::text_kind(PAGE).laid_out_as(DocumentLayout::Map)
 }
 
 /// The page of this name.
@@ -49,24 +42,9 @@ pub fn pages() -> Pack {
         let (name, text): (String, Option<String>) = run.args();
         let (memory, kind, view) = (run.core.memory(), page_kind(), run.view);
         let head = DocumentId::head(page(&name));
-        let by = WriteContext {
-            writer: Writer {
-                id: run.cx.actor.id,
-                class: WriterClass::Human,
-            },
-            at: run.cx.at,
-        };
+        let by = super::human_writer(run.cx);
         let batch = if *run.verb == PUT_PAGE {
-            let new = NewEntity {
-                origin: name.into_bytes(),
-                place: run.cx.place,
-                label: "a page".into(),
-                fields: Default::default(),
-                level: level::PRIVATE,
-                document: text,
-                source: Source::UserStated,
-                written_from: Vec::new(),
-            };
+            let new = run.entity(name.into_bytes(), "a page", text);
             memory.put_entity(view, &kind, &by, new)?.1
         } else {
             let at = memory.read_layout(view, &kind, head, None, None)?.version;

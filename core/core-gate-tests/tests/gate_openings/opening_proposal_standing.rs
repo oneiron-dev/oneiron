@@ -34,7 +34,7 @@ fn opening_proposal_standing() {
     let scribe = lab.join("Scribe", &invited, secret);
     for who in [&bob, &scribe] {
         let (_, waits) = lab.asks_opening(who, &WRITE, None);
-        let act = core_gate::call::read_held(&lab.rows(), &waits).unwrap().0;
+        let act = lab.pending(waits);
         assert!(act.under.is_empty(), "no Grant gives it");
         lab.give(who.holder(), &[powers::READ]);
         let verbs: Vec<VerbListed> = lab.read(who, LIST_VERBS, &Nothing);

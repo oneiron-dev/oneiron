@@ -37,7 +37,7 @@ fn pact(home: &mut Lab, peer: &Lab) -> (PactId, PactSignedTerms) {
 
 #[test]
 fn owner_key_pacts() {
-    let (mut home, peer) = (Lab::rooted(), Lab::rooted());
+    let (mut home, peer) = (Lab::with_packs(vec![probe()]), Lab::rooted());
     let (standing, _) = pact(&mut home, &peer);
     let reads = Closed::Says(vec![0]);
     home.opens_by_its_key(

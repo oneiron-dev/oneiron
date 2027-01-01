@@ -1,5 +1,5 @@
-//! A paid request whose payer waits for its answer (MW-1). The payer names a row of its own to the fill that sends, so
-//! the request is held back for the payer; the payer ends only with the answer, so the request leaves while it waits.
+//! MW-1. A paid request bound to a row of the payer must leave while that
+//! payer is still waiting for the fill to deliver its answer.
 
 use crate::laboratory::*;
 use core_base::fingerprint::Id;
@@ -24,7 +24,7 @@ const FILL: Name = Name::new("sender.fill");
 const WIRE: Name = Name::new("sender.wire");
 const SEND: Name = Name::new("sender.wire.send");
 /// What the payer asks: words that no other row of the vault holds.
-const ASKED: &[u8] = b"quorvath mindlewick";
+const ASKED: &str = "quorvath mindlewick";
 
 /// The far side: it answers whatever reaches it, and counts it.
 #[derive(Default)]
@@ -78,17 +78,11 @@ fn payer() -> Pack {
         let version = run.view.get(&item(&ORDER)).unwrap().version();
         let bound = BoundEnvelope::of_row(item(&ORDER), version, run.cx.actor.id);
         let slot = PortCall::new(SLOT, ASK).filled_by(SENDER);
-        ends_with(run.core.call_port(&slot, ASKED, Some(&bound)))
+        ends_with(run.core.call_port(&slot, ASKED.as_bytes(), Some(&bound)))
     })
 }
 
-/// [`FILL`] sends what it is asked, and waits for the far side's answer.
-fn sender() -> Pack {
-    sender_whose_answer(false)
-}
-
-/// The same, whose answer is kept, or is not and is handed over once.
-fn sender_whose_answer(is_not_kept: bool) -> Pack {
+fn sender(answer_not_kept: bool) -> Pack {
     let mut d = declared(SENDER, &[]);
     d.ports_filled = vec![SLOT];
     let send = PortOperation::new(SEND, Reach::EffectOutside, SENDER, SENDER).awaited();
@@ -97,7 +91,7 @@ fn sender_whose_answer(is_not_kept: bool) -> Pack {
         .filling(SLOT, ASK)
         .calling(WIRE, SEND);
     d.verbs = vec![VerbDecl {
-        answer_not_kept: is_not_kept,
+        answer_not_kept,
         ..fill
     }];
     d.grant_asked.powers.insert(FILL);
@@ -110,17 +104,21 @@ fn sender_whose_answer(is_not_kept: bool) -> Pack {
     })
 }
 
+fn vault(wire: Arc<dyn OutsidePort + Send + Sync>, answer_not_kept: bool) -> Lab {
+    let ports = move || Ports {
+        outside: [(WIRE, wire.clone())].into(),
+        ..Ports::default()
+    };
+    let packs = vec![payer(), sender(answer_not_kept)];
+    let mut lab = Lab::open_on(Rooting::Rooted, packs, Arc::new(ports));
+    lab.owner(WRITE, &1u64);
+    lab
+}
+
 #[test]
 fn a_paid_request_leaves_while_its_payer_waits_for_the_answer() {
     let far = Arc::new(Far::default());
-    let wire = far.clone();
-    let ports = move || Ports {
-        outside: [(WIRE, wire.clone() as Arc<_>)].into(),
-        ..Ports::default()
-    };
-    let packs = vec![payer(), sender()];
-    let mut lab = Lab::open_on(Rooting::Rooted, packs, Arc::new(ports));
-    lab.owner(WRITE, &1u64);
+    let mut lab = vault(far.clone(), false);
     let paid = lab.reserved(PAY, 5);
     held(lab.tell_reserved(&paid));
     assert_eq!(far.0.load(SeqCst), 0, "nothing leaves inside the act");
@@ -157,33 +155,21 @@ impl OutsidePort for Slow {
     }
 }
 
-/// What is asked stands on the rows of the acts that wait and on the send's own, and a tick writes these to a file
-/// meanwhile. Nothing keeps it: with the answer handed over no file holds it. The answer goes to the sender and from it
-/// to the payer, and the files are written once for both. The file of before stays, though a row in it is old by then.
 #[test]
 fn what_was_asked_leaves_every_file_with_the_answer_and_a_file_of_before_stays() {
     let far = Arc::new(Slow::default());
-    let wire = far.clone();
-    let ports = move || Ports {
-        outside: [(WIRE, wire.clone() as Arc<_>)].into(),
-        ..Ports::default()
-    };
-    let packs = vec![payer(), sender_whose_answer(true)];
-    let mut lab = Lab::open_on(Rooting::Rooted, packs, Arc::new(ports));
-    lab.owner(WRITE, &1u64);
+    let mut lab = vault(far.clone(), true);
     let before = lab.writes_a_file();
     lab.owner(WRITE, &2u64);
     let paid = lab.reserved(PAY, 5);
     held(lab.tell_reserved(&paid));
     let meanwhile = lab.writes_a_file();
     assert_eq!((before.len(), meanwhile.len()), (1, 2));
-    let waiting = lab.unpacked();
-    assert!(waiting.holds(ASKED));
+    let waiting = lab.assert_on_disk(&[ASKED], true);
 
     far.answers.store(true, SeqCst);
     lab.rest();
-    let ended = lab.unpacked();
-    assert!(!ended.holds(ASKED));
+    let ended = lab.assert_on_disk(&[ASKED], false);
     // Each file that is written has a head of the journal: one for what was new, one for the file that held it.
     assert_eq!(ended.generation - waiting.generation, 2);
     assert_eq!(done(lab.tell_reserved(&paid)).0, answer());

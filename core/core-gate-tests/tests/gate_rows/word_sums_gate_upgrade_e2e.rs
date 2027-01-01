@@ -6,7 +6,7 @@ use core_base::register::Name;
 use core_decls::grant::powers;
 use core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
 use core_decls::setting::Value;
-use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
+use core_gate::core_body::part_a::memory::{SEARCH, SearchHit};
 use core_memory::index::term_id;
 use core_pack::verbs::ACCEPT_UPGRADE;
 use core_pack_api::{ActInput, Version};
@@ -62,15 +62,9 @@ fn a_compiled_packs_new_build_refiles_only_at_the_owners_accept_narrowing_then_w
         };
         let aside = held.then(|| margin.clone()).into_iter().collect();
         assert_eq!(filed(lab), [open.clone(), aside]);
-        let query = SearchQuery {
-            words: Some(TERM.into()),
-            vector: None,
-            tables: vec![TABLE_RECORD],
-            limit: 0,
-            inside: Vec::new(),
-        };
+        let query = word_query(TABLE_RECORD, TERM);
         for who in [OWNER, Some(&reader)] {
-            let hits: Vec<SearchHit> = decode(&done(lab.call_at(who, SEARCH, &query, home)).0);
+            let hits: Vec<SearchHit> = lab.read_at(who, SEARCH, &query, home);
             assert_eq!(sorted(hits.into_iter().map(|h| h.key).collect()), open);
         }
     };

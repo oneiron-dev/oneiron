@@ -6,32 +6,16 @@
 //! hands the Gate the rows such a peer would send.
 
 use super::bench::*;
-use super::hand_over_under_the_policy::{compared, hand_over};
 use super::item_04_machines::bench_b::*;
 use crate::Gate;
 use crate::open::Start;
 use crate::tick::TickBudget;
 use core_base::fingerprint::Id;
-use core_base::register::Name;
-use core_machine::MachineId;
-use core_replica::{CarriedRow, Unit};
-use core_rows::store::{Row, RowKey, View};
+use core_rows::store::{RowKey, View};
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::NonZeroU64;
-use std::path::Path;
-
-const NUMBER: Name = Name::new("gate.model_number");
-const LONG: Name = Name::new("gate.model_long");
-const SHORT: Name = Name::new("gate.model_short");
-
-/// The number `id` has on this machine. The same snapshot resolves it back.
-fn number(gate: &Gate, id: Id) -> Option<String> {
-    let view = gate.store_snapshot();
-    let word = Gate::model_id(&view, id)?;
-    assert_eq!(Gate::resolve_model_id(&view, &word), Some(id), "{word}");
-    Some(word)
-}
+use crate::laboratory::{copy_folder, model_ids::{LONG, NUMBER, SHORT, number, numbers}};
 
 /// True for `prefix` and a positive number in plain ASCII decimal.
 fn is_canonical(word: &str, prefix: &str) -> bool {
@@ -48,12 +32,7 @@ fn thing(gate: &Gate, key: &RowKey) -> Id {
 
 /// The rows of the numbers on this machine, byte by byte.
 fn rows_of_numbers(gate: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
-    let view = gate.store_snapshot();
-    let rows = [NUMBER, LONG, SHORT].into_iter().flat_map(|table| {
-        let rows = view.scan(&table, b"").into_iter();
-        rows.map(move |(key, row)| (RowKey::new(table.clone(), key), row.to_stored()))
-    });
-    rows.collect()
+    numbers(gate).into_iter().map(|(key, row)| (key, row.to_stored())).collect()
 }
 
 /// Every thing and every whole place a stored row of this machine is or stands at has its number, and the numbers of
@@ -96,23 +75,6 @@ fn rest(gate: &mut Gate, from: u64, budget: TickBudget) {
         }
     }
     panic!("the machine never comes to rest");
-}
-
-fn steps(max_steps: usize) -> TickBudget {
-    TickBudget { max_steps }
-}
-
-fn copy_folder(from: &Path, to: &Path) {
-    fs::create_dir_all(to).expect("the folder of the copy");
-    for entry in fs::read_dir(from).expect("a folder of the store") {
-        let entry = entry.expect("an entry of the store");
-        let (from, to) = (entry.path(), to.join(entry.file_name()));
-        if from.is_dir() {
-            copy_folder(&from, &to);
-        } else {
-            fs::copy(from, to).expect("a file of the store is copied");
-        }
-    }
 }
 
 /// A store folder as it stood once, to put back later. The machine and its keys stay what they are.
@@ -170,41 +132,4 @@ fn a_home_put_back_to_an_older_state_takes_its_numbers_back_from_the_peer() {
     assert!(number(&a, thing(&a, &next)).is_some());
     assert_numbered_once(&a);
     assert_eq!(rows_of_numbers(&a), rows_of_numbers(&b.gate));
-}
-
-/// `row`, as the unit that carries it to another machine.
-fn unit(key: &RowKey, row: &Row) -> Vec<u8> {
-    let rule = core_replica::MergeRule::LaterStamp;
-    core_replica::encode(&Unit::Row(CarriedRow::new(
-        key.clone(),
-        row.clone(),
-        rule,
-        Vec::new(),
-    )))
-}
-
-fn erase(gate: &mut Gate, key: &RowKey, t: u64) {
-    let me = owner(gate);
-    let asked = call(
-        gate,
-        me,
-        &format!("erase {t}"),
-        "memory.erase",
-        key,
-        home(),
-        at(t),
-    );
-    let (held_id, _) = held(asked);
-    confirm_own(gate, me, &format!("confirm {t}"), &held_id, at(t + 1));
-    assert!(
-        gate.store_snapshot().get(key).is_none(),
-        "the row is erased"
-    );
-}
-
-/// The Owner hands the home over on the compare both machines signed. Gives the image sealed for B.
-fn offer(a: &mut Gate, b: &mut Gate, m: MachineId, t: u64) -> Vec<u8> {
-    let args = compared(a, b, m, t);
-    let (sealed, _) = done(hand_over(a, &format!("hand over {t}"), &args, t + 1));
-    sealed
 }

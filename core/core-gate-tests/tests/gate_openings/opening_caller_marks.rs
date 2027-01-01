@@ -45,12 +45,33 @@ fn seen(lab: &mut Lab, who: Option<&Device>, verb: Name, args: &impl Serialize) 
     read_as(lab, &verb, bytes)
 }
 
-fn all_receipts() -> ReceiptsAsk {
-    ReceiptsAsk {
+fn check_access(lab: &mut Lab, who: Option<&Device>, owner_access: bool, read: bool) {
+    let verbs = seen(lab, who, LIST_VERBS, &Nothing);
+    let verbs = verbs.as_array().unwrap();
+    for (name, granted) in [
+        (RECEIPTS, read),
+        (SECOND, owner_access),
+        (SET_NAME, owner_access),
+    ] {
+        let verb = verbs.iter().find(|v| v["name"] == json!(name)).unwrap();
+        assert!(verb["opening"].is_null(), "legacy key for {name}");
+        assert_eq!(verb["granted"], json!(granted), "{name}");
+    }
+    let query = ReceiptsAsk {
         from: Moment(0),
         to: Moment(u64::MAX),
         after: None,
-    }
+    };
+    let page: ReceiptsPage = lab.read(who, RECEIPTS, &query);
+    assert_eq!(!page.receipts.is_empty(), owner_access);
+}
+
+fn sees_owner(lab: &mut Lab, who: Option<&Device>) -> bool {
+    let answer: WhoMayAnswer = lab.read(who, WHO_MAY, &WhoMayArgs { verb: Some(SECOND) });
+    answer.acts[0]
+        .holders
+        .iter()
+        .any(|h| h.holder == Holder::person(lab.owner))
 }
 
 #[test]
@@ -61,73 +82,23 @@ fn opening_caller_marks() {
     let bea = lab.let_in("Bea", &[]);
     lab.make_owner(&bea);
     let eve = lab.let_in_agent("Eve", &[WRITE, powers::READ]);
-    for (who, owner_verbs_granted, receipts_granted) in [
-        (OWNER, true, true),
-        (Some(&bea), false, false),
-        (Some(&eve), false, true),
-    ] {
-        let verbs = seen(&mut lab, who, LIST_VERBS, &Nothing);
-        let verbs = verbs.as_array().unwrap();
-        let receipts = verbs.iter().find(|v| v["name"] == json!(RECEIPTS)).unwrap();
-        // Live `owner_open` keys are retired from `pack.list_verbs`; Grant act powers govern access.
-        assert!(receipts["opening"].is_null());
-        assert_eq!(receipts["granted"], json!(receipts_granted));
-        let second = verbs.iter().find(|v| v["name"] == json!(SECOND)).unwrap();
-        assert!(second["opening"].is_null());
-        assert_eq!(second["granted"], json!(owner_verbs_granted));
-        let set_name = verbs.iter().find(|v| v["name"] == json!(SET_NAME)).unwrap();
-        assert!(set_name["opening"].is_null());
-        assert_eq!(set_name["granted"], json!(owner_verbs_granted));
-    }
-
-    // Direct runtime calls: `bea` (non-owner-grade key) never receives `GrantBasis::Owner` on
-    // Owner act-power verbs (`SECOND`, `vault.receipts`) or `direct_owner_basis` verbs
-    // (`grant.who_may`, `people.rename`, `checkin.answer`), while `OWNER` succeeds.
-    let held_second = lab.call(&bea, SECOND, &"by-bea");
-    lab.assert_held_for_power(held_second, &SECOND);
+    lab.assert_needs_power(&bea, SECOND, &"by-bea");
     assert_eq!(lab.marked("by-bea"), None);
     done(lab.call(OWNER, SECOND, &"by-owner"));
     assert_eq!(lab.marked("by-owner"), Some(Holder::person(lab.owner)));
 
-    let owner_receipts: ReceiptsPage = decode(&done(lab.call(OWNER, RECEIPTS, &all_receipts())).0);
-    assert!(!owner_receipts.receipts.is_empty());
-    let bea_receipts: ReceiptsPage = decode(&done(lab.call(&bea, RECEIPTS, &all_receipts())).0);
-    assert!(bea_receipts.receipts.is_empty());
-    let eve_receipts: ReceiptsPage = decode(&done(lab.call(&eve, RECEIPTS, &all_receipts())).0);
-    assert!(eve_receipts.receipts.is_empty());
+    check_access(&mut lab, OWNER, true, true);
+    check_access(&mut lab, Some(&bea), false, false);
+    check_access(&mut lab, Some(&eve), false, true);
+    assert!(sees_owner(&mut lab, OWNER));
+    assert!(!sees_owner(&mut lab, Some(&bea)));
 
-    let who_second = WhoMayArgs { verb: Some(SECOND) };
-    let owner_who: WhoMayAnswer = decode(&done(lab.call(OWNER, WHO_MAY, &who_second)).0);
-    assert!(
-        owner_who.acts[0]
-            .holders
-            .iter()
-            .any(|h| h.holder == Holder::person(lab.owner))
-    );
-    let bea_who: WhoMayAnswer = decode(&done(lab.call(&bea, WHO_MAY, &who_second)).0);
-    assert!(
-        !bea_who.acts[0]
-            .holders
-            .iter()
-            .any(|h| h.holder == Holder::person(lab.owner))
-    );
-
-    refused(lab.call(
-        &bea,
-        RENAME,
-        &RenameArgs {
-            person: eve.person,
-            label: "EveByBea".into(),
-        },
-    ));
-    done(lab.call(
-        OWNER,
-        RENAME,
-        &RenameArgs {
-            person: eve.person,
-            label: "EveByOwner".into(),
-        },
-    ));
+    let rename = |label: &str| RenameArgs {
+        person: eve.person,
+        label: label.into(),
+    };
+    refused(lab.call(&bea, RENAME, &rename("EveByBea")));
+    done(lab.call(OWNER, RENAME, &rename("EveByOwner")));
 
     // `checkin.request_opening`: `OWNER` is refused as already open, while `bea` (non-owner-grade)
     // is not treated as already open and may request an opening.
@@ -147,18 +118,14 @@ fn opening_caller_marks() {
     let keys = &lab.gate.tables.keys;
     let normal = keys.iter().find(|k| k.set_by == SetBy::Normal);
     let key = normal.unwrap().name.clone();
-    refused(lab.call(
-        &bea,
-        MOVE_MARK,
-        &MarkMove {
-            key: key.clone(),
-            to: SetBy::Risky,
-        },
-    ));
+    let risky = MarkMove {
+        key: key.clone(),
+        to: SetBy::Risky,
+    };
+    refused(lab.call(&bea, MOVE_MARK, &risky));
     for mark in [SetBy::Normal, SetBy::Risky] {
         if mark == SetBy::Risky {
-            let (key, to) = (key.clone(), SetBy::Risky);
-            lab.owner(MOVE_MARK, &MarkMove { key, to });
+            lab.owner(MOVE_MARK, &risky);
         }
         let read = seen(&mut lab, OWNER, READ, &key);
         assert_eq!((&read["key"], &read["mark"]), (&json!(key), &json!(mark)));
@@ -202,9 +169,8 @@ fn opening_caller_marks() {
         refused(lab.choose(&bea, asked_plain, Reply::Deny)).word,
         core_checkin::words::OTHER_EFFECT
     );
-    let (ask_row, _) = core_checkin::read_ask(&lab.rows(), ask_plain.ask).unwrap();
-    let (held_row, _) =
-        core_gate::call::read_held(&lab.rows(), &core_gate::HeldId(ask_row.act.held_act)).unwrap();
+    let ask_row = lab.ask_row(ask_plain.ask);
+    let held_row = lab.pending(core_gate::HeldId(ask_row.act.held_act));
     let bea_binding = OpeningBinding {
         vault: lab.gate.folded.vault.vault(),
         machine: lab.gate.machine,
@@ -241,37 +207,16 @@ fn opening_caller_marks() {
 
     // A second Owner proved by an owner-grade key gets direct Owner access in the Rooted vault.
     let cara = lab.second_owner("Cara");
-    let verbs = seen(&mut lab, Some(&cara), LIST_VERBS, &Nothing);
-    let verbs = verbs.as_array().unwrap();
-    let second = verbs.iter().find(|v| v["name"] == json!(SECOND)).unwrap();
-    let receipts = verbs.iter().find(|v| v["name"] == json!(RECEIPTS)).unwrap();
-    assert_eq!(second["granted"], json!(true));
-    assert_eq!(receipts["granted"], json!(true));
     done(lab.call(&cara, SECOND, &"by-cara"));
     assert_eq!(lab.marked("by-cara"), Some(cara.holder()));
-    let cara_receipts: ReceiptsPage = decode(&done(lab.call(&cara, RECEIPTS, &all_receipts())).0);
-    assert!(!cara_receipts.receipts.is_empty());
+    check_access(&mut lab, Some(&cara), true, true);
 }
 
 #[test]
 fn unrooted_owner_keeps_direct_owner_access() {
     let mut lab = Lab::with_door(Rooting::Unrooted);
-    let verbs = seen(&mut lab, OWNER, LIST_VERBS, &Nothing);
-    let verbs = verbs.as_array().unwrap();
-    let second = verbs.iter().find(|v| v["name"] == json!(SECOND)).unwrap();
-    let receipts = verbs.iter().find(|v| v["name"] == json!(RECEIPTS)).unwrap();
-    assert_eq!(second["granted"], json!(true));
-    assert_eq!(receipts["granted"], json!(true));
     done(lab.call(OWNER, SECOND, &"unrooted"));
     assert_eq!(lab.marked("unrooted"), Some(Holder::person(lab.owner)));
-    let page: ReceiptsPage = decode(&done(lab.call(OWNER, RECEIPTS, &all_receipts())).0);
-    assert!(!page.receipts.is_empty());
-    let who: WhoMayAnswer =
-        decode(&done(lab.call(OWNER, WHO_MAY, &WhoMayArgs { verb: Some(SECOND) })).0);
-    assert!(
-        who.acts[0]
-            .holders
-            .iter()
-            .any(|h| h.holder == Holder::person(lab.owner))
-    );
+    check_access(&mut lab, OWNER, true, true);
+    assert!(sees_owner(&mut lab, OWNER));
 }

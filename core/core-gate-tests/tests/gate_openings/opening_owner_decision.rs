@@ -18,8 +18,7 @@ const RISKY_BY_SIGN_IN: Name = Name::new("people.sign_in_changes_risky_settings"
 /// The first ask to an Owner that is told who else was shown the same: the answer that comes first settles it.
 #[test]
 fn opening_owner_decision() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let agent = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE]);
     let bea = lab.second_owner("Bea");
     lab.asks_opening(&agent, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
@@ -79,8 +78,7 @@ fn a_hosted_owner_decides_by_a_fresh_sign_in_and_then_by_his_key() {
 /// An agent who is an Owner opens nothing for good by itself: who is affected is asked.
 #[test]
 fn an_agent_owner_widens_nothing_alone() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let eve = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, eve) = Lab::door_agent(&[WRITE]);
     let robin = lab.let_in_agent("Robin", &[]);
     let robin = lab.owner_device(&robin);
     let kind = lab.gate.folded.people.kind(&robin.person);
@@ -94,8 +92,7 @@ fn an_agent_owner_widens_nothing_alone() {
 /// Whoever descends from the person who asks does not answer for them, an Owner or not.
 #[test]
 fn a_fork_of_the_asker_does_not_answer() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let eve = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, eve) = Lab::door_agent(&[WRITE]);
     let fork = lab.let_in_agent("Eve's fork", &[]);
     let fork = lab.owner_device(&fork);
     let spawned = SpawnParent {
@@ -116,8 +113,7 @@ fn a_fork_of_the_asker_does_not_answer() {
 #[test]
 fn nothing_is_opened_for_a_person_who_was_put_out() {
     use core_gate::core_body::part_b::people::{PUT_OUT, PutOutArgs};
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let eve = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, eve) = Lab::door_agent(&[WRITE]);
     lab.asks_opening(&eve, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
     assert_eq!(asked.reach, Reach::Vault);

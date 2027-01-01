@@ -45,6 +45,15 @@ pub fn marker(tag: &str) -> RowKey {
     RowKey::new(MARKER, tag.as_bytes().to_vec())
 }
 
+pub fn shut(verbs: impl IntoIterator<Item = Name>) -> Vec<core_pack_api::ActPowerDecl> {
+    verbs
+        .into_iter()
+        .map(|verb| {
+            core_pack_api::ActPowerDecl::shut(verb, core_decls::setting::Loss::SecretLeaving)
+        })
+        .collect()
+}
+
 /// The declaration of [`door`].
 pub fn door_declaration() -> core_pack_api::Declaration {
     let mut d = declared(DOOR, &[COUNT]);
@@ -58,12 +67,7 @@ pub fn door_declaration() -> core_pack_api::Declaration {
     });
     d.verbs
         .extend([writes(&DOOR, &WRITE), writes(&DOOR, &SECOND), guarded]);
-    d.act_powers = [WRITE, SECOND, GUARDED, COUNT]
-        .into_iter()
-        .map(|verb| {
-            core_pack_api::ActPowerDecl::shut(verb, core_decls::setting::Loss::SecretLeaving)
-        })
-        .collect();
+    d.act_powers = shut([WRITE, SECOND, GUARDED, COUNT]);
     d.words.error_words = vec![Name::new("door.closed")];
     d
 }
@@ -109,6 +113,12 @@ impl Lab {
         Lab::open(start, vec![door()])
     }
 
+    pub fn door_agent(powers: &[Name]) -> (Lab, Device) {
+        let mut lab = Self::with_door(Rooting::Rooted);
+        let agent = lab.let_in_agent("Eve", powers);
+        (lab, agent)
+    }
+
     /// The same on a hosted vault: its Owner signs in afresh to install a pack that names risky keys.
     pub fn hosted_with_door() -> Lab {
         let mut lab = Lab::bare(Rooting::Hosted, vec![door()]);
@@ -137,8 +147,7 @@ impl Lab {
             requester_reason: REASON.into(),
             target,
         };
-        let frame = self.frame(&REQUEST_OPENING, encode(&request), place);
-        self.request(REQUEST_OPENING, frame, place)
+        self.request_at(REQUEST_OPENING, &request, place)
     }
 
     /// `who` asks that the Owner open `verb` at the vault: the request, held.
@@ -217,17 +226,6 @@ impl Lab {
         self.hold_direct_power_raw(who, verb, encode(args), place)
     }
 
-    /// Parks a direct write call for a missing power through `hold_for_power` at the vault place.
-    #[track_caller]
-    pub fn hold_direct_power<T: serde::Serialize>(
-        &mut self,
-        who: &Device,
-        verb: Name,
-        args: &T,
-    ) -> (CallReq, HeldId) {
-        self.hold_direct_power_at(who, verb, args, vault_place())
-    }
-
     /// The last ask for an opening of `verb`, as the Owner is shown it.
     #[track_caller]
     pub fn asked(&mut self, verb: &Name) -> OpeningPreview {
@@ -255,21 +253,8 @@ impl Lab {
 
     /// The arguments of an answer to this ask.
     pub fn answer_to(&self, asked: &OpeningPreview, choice: OpeningChoice) -> AnswerArgs {
-        let row = core_checkin::read_ask(&self.rows(), asked.ask).unwrap().0;
-        AnswerArgs {
-            ask: asked.ask,
-            reply: choice,
-            proof: self.owner_proof(),
-            effect: row.act.effect,
-        }
-    }
-
-    /// What an Owner proves a yes with here: his key where he has one, his hand where he has none.
-    fn owner_proof(&self) -> ProofKind {
-        match self.start {
-            Rooting::Rooted => ProofKind::HolderKey,
-            _ => ProofKind::ConfirmByHand,
-        }
+        let row = self.ask_row(asked.ask);
+        self.answer_args(asked.ask, choice, row.act.effect)
     }
 
     /// The call the ask offers an Owner for this choice with this proof.
@@ -310,8 +295,7 @@ impl Lab {
         args: &AnswerArgs,
         call: core_gate::CallId,
     ) -> CallAnswer {
-        let frame = self.frame(&ANSWER, encode(args), asked.place);
-        let mut req = self.request(ANSWER, frame, asked.place);
+        let mut req = self.request_at(ANSWER, args, asked.place);
         req.call = call;
         self.tell(who, &req)
     }
@@ -335,7 +319,8 @@ impl Lab {
 
     /// Who wrote the row of this tag, if it is there.
     pub fn marked(&self, tag: &str) -> Option<core_decls::grant::Holder> {
-        core_rows::store::View::get(&self.rows(), &marker(tag))?.read()
+        core_rows::store::View::get(&self.rows(), &marker(tag))
+            .map(|row| row.read().expect("marker holder"))
     }
 
     /// Whether the reason of a request for an opening is still kept anywhere on this machine.
@@ -360,17 +345,13 @@ pub fn shelf_row_key(tag: &str) -> RowKey {
     RowKey::new(SHELF_NOTE, tag.as_bytes().to_vec())
 }
 
-pub fn shelf_declaration() -> core_pack_api::Declaration {
+pub fn shelf() -> Pack {
     let mut d = declared(SHELF, &[]);
     d.kinds = vec![table(&SHELF_NOTE)];
     d.named_by_callers.push(SHELF_NOTE);
     d.verbs
         .extend([writes(&SHELF, &SHELF_WRITE), writes(&SHELF, &SHELF_DELETE)]);
-    d
-}
-
-pub fn shelf() -> Pack {
-    pack_of(shelf_declaration(), |run| {
+    pack_of(d, |run| {
         if *run.verb == SHELF_DELETE {
             let tag: String = run.args();
             return Ok(Answer {
@@ -401,7 +382,8 @@ impl Lab {
 
     /// The body written to `shelf.note` at `tag`, if present.
     pub fn shelf_note(&self, tag: &str) -> Option<String> {
-        core_rows::store::View::get(&self.rows(), &shelf_row_key(tag))?.read()
+        core_rows::store::View::get(&self.rows(), &shelf_row_key(tag))
+            .map(|row| row.read().expect("shelf note body"))
     }
 
     /// A `shelf.write` call request carrying optional `ActInput::binds` named rows.
@@ -413,9 +395,8 @@ impl Lab {
         place: Place,
     ) -> CallReq {
         let input = ActInput {
-            args: encode(&(tag.to_string(), body.to_string())),
             binds,
-            ..ActInput::default()
+            ..super::plain_input(&(tag, body))
         };
         self.request(SHELF_WRITE, input.encode(), place)
     }

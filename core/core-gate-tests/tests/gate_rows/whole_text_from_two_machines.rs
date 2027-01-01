@@ -4,12 +4,10 @@
 use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_decls::grant::powers;
-use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
-use core_gate::core_body::part_b::machine::{ResidenceArgs, SET_RESIDENCE};
+use core_gate::core_body::part_a::memory::{SEARCH, SearchHit};
 use core_gate::core_body::part_b::replica_versions::{VersionsBesideArgs, read_versions_beside};
 use core_gate::view::Reader;
 use core_gate::{Gate, Ports};
-use core_machine::{MachineId, ResidenceLevel};
 use core_memory::text_ops::read_at;
 use core_rows::document::{DocumentId, Version};
 use core_rows::memory::{EntityId, TABLE_ENTITY};
@@ -48,18 +46,12 @@ fn objective(task: Id, words: &str) -> ReviseArgs {
 
 impl Two {
     fn new() -> Two {
-        let tasks = Pack(
-            pack_tasks::declaration(),
-            std::sync::Arc::new(pack_tasks::body()),
-        );
-        let mut laptop = Lab::with_packs(vec![tasks]);
+        let mut laptop = Lab::with_packs(vec![task_pack()]);
         let owner = laptop.next_owner_device();
         let powers = [powers::READ, verbs::CREATE, verbs::REVISE, verbs::BRIEF];
         let maker = laptop.let_in_agent("Scout", &powers);
         let (_, place) = laptop.start_project("Library", None);
-        let mac = laptop.pair_shallow(core_decls::grant::Reach::Vault, Ports::default());
-        let (machine, level) = (MachineId(mac.machine()), ResidenceLevel::FullCopy);
-        laptop.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
+        let mac = laptop.pair_in_full_with_ports(Ports::default());
         Two {
             laptop,
             mac,
@@ -69,7 +61,6 @@ impl Two {
         }
     }
 
-    /// A task of `who` with a brief, on both machines.
     fn task(&mut self, by_the_maker: bool) -> Id {
         let args = CreateArgs {
             brief: Brief {
@@ -79,8 +70,7 @@ impl Two {
             ..CreateArgs::line("Write the brief")
         };
         let who = by_the_maker.then_some(&self.maker);
-        let made = self.laptop.call_at(who, verbs::CREATE, &args, self.place);
-        let made: Created = decode(&done(made).0);
+        let made: Created = self.laptop.read_at(who, verbs::CREATE, &args, self.place);
         self.laptop.exchange(&mut self.mac);
         made.task
     }
@@ -110,10 +100,9 @@ impl Two {
     /// The newest brief as each machine reads it: one and the same.
     fn brief(&mut self, task: Id) -> BriefSeen {
         let newest = BriefRef { task, revision: 0 };
-        let here = self
+        let here: BriefSeen = self
             .laptop
-            .call_at(OWNER, verbs::BRIEF, &newest, self.place);
-        let here: BriefSeen = decode(&done(here).0);
+            .read_at(OWNER, verbs::BRIEF, &newest, self.place);
         let there: BriefSeen = decode(&self.on_the_mac(verbs::BRIEF, &newest));
         assert_eq!(here, there, "both machines give the same brief");
         here
@@ -121,13 +110,7 @@ impl Two {
 
     /// Whether a search by `word` finds the task: alike on both machines.
     fn finds(&mut self, task: Id, word: &str) -> bool {
-        let query = SearchQuery {
-            words: Some(word.into()),
-            vector: None,
-            tables: vec![TABLE_ENTITY],
-            limit: 0,
-            inside: Vec::new(),
-        };
+        let query = word_query(TABLE_ENTITY, word);
         let here = self.laptop.call_at(OWNER, SEARCH, &query, self.place);
         let found = [done(here).0, self.on_the_mac(SEARCH, &query)].map(|hits| {
             let hits: Vec<SearchHit> = decode(&hits);
@@ -143,9 +126,14 @@ impl Two {
     /// and a further revise of each machine is taken.
     fn meet(&mut self, task: Id, words: [&str; 2], by_the_maker: bool) {
         let apart = [&self.laptop.gate, &self.mac].map(|gate| text_at(gate, task, None));
-        assert_ne!(apart[0], apart[1]);
+        assert_ne!(apart[0].0, apart[1].0);
+        assert_ne!(apart[0].1, apart[1].1);
         self.laptop.exchange(&mut self.mac);
         let seen = self.brief(task);
+        assert_eq!(
+            text_at(&self.laptop.gate, task, None),
+            text_at(&self.mac, task, None)
+        );
         assert!(words.contains(&seen.brief.objective.as_str()), "{seen:?}");
         assert_eq!((seen.revision, seen.newest), (2, 2));
         for text in words {

@@ -7,7 +7,6 @@ use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::powers;
 use core_decls::setting::{CompareRule, KeyDecl, SlotValue, Value};
-use core_gate::Gate;
 use core_gate::core_body::part_a::setting::SET;
 use core_gate::open::vault_place;
 use core_pack::read_row;
@@ -63,7 +62,7 @@ fn sundial() -> Pack {
 
 /// The short id of the thing kept at `key`.
 fn number(lab: &Lab, key: &RowKey) -> Option<String> {
-    Gate::model_id(&lab.rows(), Id::from_stored(&key.key).unwrap())
+    model_ids::number(&lab.gate, Id::from_stored(&key.key).unwrap())
 }
 
 /// The letters of the short id that a new thing of `kind` is given.
@@ -86,7 +85,7 @@ fn an_unknown_packs_thing_has_its_letters_and_its_list_is_whole_on_a_phone() {
         "only its index is there"
     );
     let hours = |lab: &mut Lab, phone: &mut Phone, verb| -> Vec<String> {
-        decode(&done(lab.call_on_phone(phone, &owner, verb, &(), garden())).0)
+        done_as(lab.call_on_phone(phone, &owner, verb, &(), garden()))
     };
     assert_eq!(hours(&mut lab, &mut phone, LIST), ["dawn"]);
     // The phone has opened one hour now, and of the next it holds the index alone.
@@ -108,25 +107,24 @@ fn silent(pack: Pack) -> Pack {
     pack_of(d, |_| Ok(Answer::default()))
 }
 
-fn tasks() -> Pack {
-    Pack(pack_tasks::declaration(), Arc::new(pack_tasks::body()))
-}
-
 /// The facts are the program's word at once: its Owner has accepted no version that says them. A number given before
 /// stays, whatever its letters.
 #[test]
 fn an_old_vault_cites_its_tasks_and_notes_as_ever_and_a_skills_load_not_at_all() {
-    let notes = || Pack(pack_notes::declaration(), Arc::new(pack_notes::body()));
-    let skills = || Pack(pack_skills::declaration(), Arc::new(pack_skills::body()));
-    let mut lab = Lab::with_packs([tasks(), notes(), skills()].map(silent).to_vec());
+    let programs = [
+        task_pack(),
+        Pack(pack_notes::declaration(), Arc::new(pack_notes::body())),
+        Pack(pack_skills::declaration(), Arc::new(pack_skills::body())),
+    ];
+    let mut lab = Lab::with_packs(programs.clone().map(silent).into());
     let old = lab.keep_entity(OWNER, pack_tasks::kinds::TASK, "old", garden());
     let given = number(&lab, &old);
     assert!(given.is_some());
 
-    let mut lab = lab.reopen_with(vec![tasks(), notes(), skills()]);
+    let mut lab = lab.reopen_with(programs.to_vec());
     // They ask nothing new, so this open took all three by itself and none waits for a yes.
     assert_eq!(lab.gate.changed_packs().len(), 0);
-    for Pack(program, _) in [tasks(), notes(), skills()] {
+    for Pack(program, _) in programs {
         let (_, row) = read_row(&lab.rows(), &program.name).unwrap().unwrap();
         assert_eq!(row.pin_in_force(), Some(program.pin()));
     }
@@ -149,7 +147,7 @@ fn a_key_that_says_its_map_holds_names_takes_names_alone_whatever_it_is_called()
         |name: &Name| KeyDecl::new(name.clone(), empty(), empty(), CompareRule::NotComparable);
     let mut d = declared(SUNDIAL, &[]);
     d.keys = vec![key(&keepers).map_holds_names(), key(&shades)];
-    let mut lab = Lab::with_packs(vec![pack_of(d, |_| Ok(Answer::default())), tasks()]);
+    let mut lab = Lab::with_packs(vec![pack_of(d, |_| Ok(Answer::default())), task_pack()]);
 
     let text = |text: &str| Value::Text(text.into());
     let under_noon = |value| Value::Map([("noon".to_string(), value)].into());
@@ -245,18 +243,14 @@ fn marked_reads_go_beside_each_other_and_a_mark_opens_no_check() {
 
     let t = lab.next();
     let requests = [LIST, pace].map(|verb| {
-        let frame = lab.frame(&verb, encode(&()), vault_place());
-        let mut request = lab.request(verb, frame, vault_place());
+        let mut request = lab.request_at(verb, &(), vault_place());
         request.presented = lab.proof(OWNER, request.call, t);
         request
     });
     let answers = lab
         .gate
         .recall_reads(&requests, |_| (t, t), &|_, _: &Name| || ());
-    let on_the_gates = answers
-        .unwrap()
-        .into_iter()
-        .map(|answer| decode(&done(answer).0));
+    let on_the_gates = answers.unwrap().into_iter().map(done_as::<bool>);
     assert_eq!(on_the_gates.collect::<Vec<bool>>(), [false, true]);
 }
 
@@ -275,8 +269,8 @@ fn a_marked_verb_alone_is_told_who_is_a_live_agent() {
                        _view: &dyn core_rows::store::View,
                        input: &[u8],
                        pick: &dyn core_pack_api::PowerSelect| {
-        let frame: core_pack_api::ActInput = postcard::from_bytes(input).unwrap();
-        let who: core_base::fingerprint::Id = postcard::from_bytes(&frame.args).unwrap();
+        let frame: core_pack_api::ActInput = decode(input);
+        let who = decode(&frame.args);
         if pick.person_is_live_agent(who) {
             Ok(PowerRequirement::act_power())
         } else {

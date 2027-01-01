@@ -8,13 +8,10 @@ use super::*;
 /// (bob stays a member): the firing lapses, nothing is called, held or spent, and the row is refused once and kept.
 #[test]
 fn g22_a_grant_ended_between_arming_and_firing_spends_nothing() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut v = installed(&dir, chime_calling(PAY).paid());
-    let unit = core_line::Unit::new(core_line::UnitClass::Credit, Name::new("bell.credit"));
-    let spec = core_line::LineSpec { payer: judge::pack_holder(&CLOCK).id, unit, place: home(), issuer: Some(core_machine::MachineId(v.gate.machine)) };
-    done(call(&mut v.gate, "the clock's line", "line.open", &spec, vault_place(), at(1_700)));
-    give_bob(&mut v, &[PAY], 1_900);
-    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    let mut v = installed(chime_calling(PAY).paid());
+    v.line();
+    v.allow_payment();
+    v.arm(2_000, 5_000);
     take_back_bobs_grants_of(&mut v, &PAY, 2_100);
     for ms in [5_000, 5_100] {
         v.gate.tick(at(ms), TickBudget::default());
@@ -30,16 +27,15 @@ fn g22_a_grant_ended_between_arming_and_firing_spends_nothing() {
 /// subject: the row stands (an archived entity still stands), and its key's id is not told.
 #[test]
 fn g22_the_firings_receipt_as_a_member_reads_it_holds_no_source() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut v = installed(&dir, chime());
-    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    let mut v = installed(chime());
+    v.arm(2_000, 5_000);
     let large = core_decls::setting::SlotValue { key: MODEL, place: core_setting::SettingPlace::Vault, value: Value::Name(Name::new("clock.large")) };
     done(call(&mut v.gate, "the model", "setting.set", &large, vault_place(), at(2_100)));
     quiet_tick(&mut v.gate, 5_000);
-    assert_eq!(rung(&v.gate), ["about=true model=clock.large pin=true clock=true here=true"], "the firing took the value");
+    assert_eq!(rung(&v.gate), [Name::new("clock.large")], "the firing took the value");
     let read = v.gate.read_state(at(5_100));
     let receipt = crate::commit::every_receipt(&read.snapshot).into_iter().find(|r| r.verb == RING && r.actor == judge::pack_holder(&CLOCK)).expect("the firing's receipt");
-    let bob = judge::reader_at(&read, &core_decls::grant::Holder::person(v.who), &home()).expect("bob reads at home");
+    let bob = judge::reader_at(&read, &v.bob.holder(), &home()).expect("bob reads at home");
     let seen = crate::commit::receipt_as_seen(&read.snapshot, &receipt.id, &bob).expect("bob is shown the firing's receipt");
     drop(read);
     let bytes = postcard::to_allocvec(&seen).expect("a receipt encodes");
@@ -47,11 +43,10 @@ fn g22_the_firings_receipt_as_a_member_reads_it_holds_no_source() {
         assert!(!bytes.windows(secret.len()).any(|w| w == secret), "the receipt bob is shown holds no source");
     }
 
-    done(bobs_call(&mut v, "bob arms again", "schedule.arm", &arming(Trigger::At(Moment(9_000))), home(), 6_000));
+    v.arm(6_000, 9_000);
     let read_due = |v: &mut Vault, ms: u64| -> Vec<crate::core_body::part_a::schedule::DueShown> {
-        let frame = ActInput { args: postcard::to_allocvec(&crate::core_body::part_a::schedule::Nothing).expect("encodes"), ..ActInput::default() };
-        let (output, _) = done(call_signed_at(&mut v.gate, &v.bob.0, &v.bob.1, "bob reads what is due", &Name::new("schedule.read_due"), frame, home(), at(ms)));
-        postcard::from_bytes(&output).expect("the due list")
+        let args = crate::core_body::part_a::schedule::Nothing;
+        done_as(call_on_at(&mut v.gate, &v.bob, Name::new("schedule.read_due"), &args, home(), ms))
     };
     assert_eq!(read_due(&mut v, 9_000).iter().map(|d| d.subject).collect::<Vec<_>>(), [Some(subject())], "shown the market, bob is told it");
     let key = core_memory::entity_key(core_rows::memory::EntityId(subject()));

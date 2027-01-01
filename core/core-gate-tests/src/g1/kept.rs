@@ -23,7 +23,7 @@ fn intent(gate: &Gate, key: &IntentKey) -> IntentRow {
 
 fn ticks(gate: &mut Gate, from: u64, count: u64) {
     for n in 0..count {
-        let _ = gate.tick(at(from + n * 100), TickBudget::default());
+        quiet_tick(gate, from + n * 100);
     }
 }
 
@@ -53,7 +53,7 @@ fn erase_the_outgoing_row(gate: &mut Gate, from: u64) {
 fn t12_an_erase_of_the_outgoing_row_reaches_what_keep_what_was_sent_kept() {
     use crate::core_body::part_a::setting::SlotValue;
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let wire = Arc::new(Wire { far_answer: true, ..Wire::default() });
+    let wire = Arc::new(Wire::default());
     let mut gate = installed_with(&dir, ports_with(&wire));
     let on = SlotValue { key: crate::tables::keys::KEEP_WHAT_WAS_SENT, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
     done(call(&mut gate, "keep what was sent", "setting.set", &on, crate::open::vault_place(), at(1_900)));

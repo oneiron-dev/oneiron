@@ -131,8 +131,7 @@ fn owner_sets_one_model_route_map() {
     assert_eq!(read(&lab.gate, HOST), carry("b", level::PRIVATE));
     // Taken back between her signature and the write: nothing is written.
     let again = slot(vault, carries("a", None));
-    let frame = lab.frame(&SET, encode(&again), vault_place());
-    let request = lab.request(SET, frame, vault_place());
+    let request = lab.request_at(SET, &again, vault_place());
     let signed = lab.signed_in_advance(&mina, &request);
     lab.gate.hand_signed_acts(request.call, signed);
     done(lab.call(OWNER, TAKE_BACK, &TakeBack { grant }));

@@ -51,7 +51,7 @@ fn grant_hosted_guests() {
     let reader = home.let_in("Reader", &[powers::READ, HOSTED_GUESTS]);
     assert!(rows(&mut home, &reader).is_empty());
 
-    let mut check = |home: &mut Lab, expected: [_; 3]| {
+    let check = |home: &mut Lab, expected: [_; 3]| {
         let shown = rows(home, OWNER);
         let state = |grant| {
             let row = shown.iter().find(|r| r.grant.id == grant).unwrap();

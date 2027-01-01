@@ -23,10 +23,10 @@ fn two_private_threads_at_same_place_do_not_leak_sights_across_threads() {
         relationship: Axis::One(id(name)),
         ..vault_place()
     };
-    let room: Id = decode(&done(lab.call_at(&maker, MAKE_ROOM, &Nothing, place("room"))).0);
+    let room: Id = lab.read_at(&maker, MAKE_ROOM, &Nothing, place("room"));
     let shared = place("shared");
-    let a: Id = decode(&done(lab.call_at(&maker, START_THREAD, &room, shared)).0);
-    let b: Id = decode(&done(lab.call_at(&maker, START_THREAD, &room, shared)).0);
+    let a: Id = lab.read_at(&maker, START_THREAD, &room, shared);
+    let b: Id = lab.read_at(&maker, START_THREAD, &room, shared);
     assert_ne!(a, b);
     let add = |thread| ThreadAdd {
         thread,

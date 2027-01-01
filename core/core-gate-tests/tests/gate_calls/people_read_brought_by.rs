@@ -6,10 +6,9 @@ use core_checkin::classes::MEMBER_ADD;
 use core_checkin::{Mode, Subject, Whom};
 use core_decls::grant::{powers, roles};
 use core_gate::core_body::part_b::people::{
-    ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited, LET_BACK_IN, LetBackInArgs, PUT_OUT,
-    PutOutArgs, READ, WhoIsIn,
+    ACCEPT, LET_BACK_IN, LetBackInArgs, PUT_OUT, PutOutArgs,
 };
-use core_pack_api::{ADMIT_AGENT, AdmitAgentArgs, AgentBrought, GrantAsked, InnerCall};
+use core_pack_api::{ADMIT_AGENT, AdmitAgentArgs, AgentBrought, GrantAsked};
 use core_people::acts::PutOutHow;
 use core_people::{PersonId, PersonKind};
 
@@ -29,19 +28,12 @@ fn scouts() -> Pack {
             powers: [powers::READ].into(),
         },
     }];
-    pack_of(d, |run| match run.core.call_verb(&ADMIT_AGENT, run.input) {
-        InnerCall::Done(output) => Ok(core_pack_api::Answer {
-            output,
-            ..Default::default()
-        }),
-        InnerCall::Refused(refusal) => Err(refusal),
-        other => panic!("{other:?}"),
-    })
+    pack_of(d, |run| run.relay(&ADMIT_AGENT, run.input))
 }
 
 /// The pairs in the order the roster has them.
 fn brought(lab: &mut Lab) -> Vec<(PersonId, PersonId)> {
-    let who: WhoIsIn = lab.read(OWNER, READ, &());
+    let who = lab.people();
     let place = |p: &PersonId| who.people.iter().position(|(id, _)| id == p).unwrap();
     assert!(who.brought_by.is_sorted_by_key(|(p, _)| place(p)));
     let mut brought = who.brought_by;
@@ -62,31 +54,18 @@ fn people_read_brought_by() {
     let agent: PersonId = lab.read(OWNER, ADMIT, &admit);
     lab.mode(Whom::Everyone, Subject::Class(MEMBER_ADD), Mode::NeverAsk);
     let remy = lab.let_in("Remy", &[powers::INVITE, ACCEPT]);
-    let invite = InviteArgs {
-        kind: PersonKind::Human,
-        label: "Sora".into(),
-        lasts: 86_400_000,
-        by_link: false,
-        asks_account: false,
-    };
-    let sora: Invited = lab.read(&remy, INVITE, &invite);
-    let invitation = sora.invitation;
-    done(lab.call(&remy, ACCEPT, &InvitationArgs { invitation }));
-    let mut all = vec![
-        (agent, first),
-        (remy.person, first),
-        (sora.person, remy.person),
-    ];
+    let sora = lab.bring(&remy, PersonKind::Human, "Sora");
+    let mut all = vec![(agent, first), (remy.person, first), (sora, remy.person)];
     all.sort();
     assert_eq!(brought(&mut lab), all);
     let put_out = |lab: &mut Lab, person| {
         let how = PutOutHow::Remove;
         lab.owner(PUT_OUT, &PutOutArgs { person, how });
     };
-    put_out(&mut lab, sora.person);
-    assert!(!brought(&mut lab).iter().any(|(p, _)| *p == sora.person));
+    put_out(&mut lab, sora);
+    assert!(!brought(&mut lab).iter().any(|(p, _)| *p == sora));
     let back = LetBackInArgs {
-        person: sora.person,
+        person: sora,
         role: roles::MEMBER,
     };
     lab.owner(LET_BACK_IN, &back);

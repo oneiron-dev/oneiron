@@ -7,6 +7,7 @@ mod calls;
 mod files;
 mod law;
 mod model_channels;
+pub(crate) mod model_ids;
 mod openings;
 mod owner_keys;
 mod packs;
@@ -23,10 +24,10 @@ pub use {
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
-use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, mode_row_id};
+use core_checkin::{AskId, AskRow, Author, Mode, ProofKind, Reply, Subject, Whom};
 use core_decls::grant::{GrantId, GrantKind, Holder, Reach, owner_open_key};
 use core_decls::setting::{SlotValue, Value};
-use core_gate::call::{HandedValue, read_held};
+use core_gate::call::{HandedValue, HeldAct, read_held};
 use core_gate::core_body::part_b::checkin::{
     ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, WRITE_MODE_ROW,
 };
@@ -86,6 +87,13 @@ pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).unwrap()
 }
 
+pub fn plain_input(args: &impl Serialize) -> ActInput {
+    ActInput {
+        args: encode(args),
+        ..ActInput::default()
+    }
+}
+
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
     postcard::from_bytes(bytes).unwrap()
 }
@@ -96,6 +104,11 @@ pub fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
         CallAnswer::Done { output, receipt } => (output, receipt),
         other => panic!("not done: {other:?}"),
     }
+}
+
+#[track_caller]
+pub fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
+    decode(&done(answer).0)
 }
 
 #[track_caller]
@@ -148,7 +161,13 @@ impl Device {
     }
 }
 
-fn key_proof(keys: &Keystore, key: &KeyHandle, gate: &Gate, call: CallId, t: Times) -> Presented {
+pub(crate) fn key_proof(
+    keys: &Keystore,
+    key: &KeyHandle,
+    gate: &Gate,
+    call: CallId,
+    t: Times,
+) -> Presented {
     let message = gate.challenge_for(call, t).message();
     Presented::Key {
         key: keys.public(key).unwrap(),
@@ -211,7 +230,7 @@ fn account() -> Id {
     id("the Owner's account")
 }
 
-fn in_folder(dir: &TempDir, t: Times) -> OpenArgs {
+pub(crate) fn in_folder(dir: &TempDir, t: Times) -> OpenArgs {
     let keys = Keystore::open(&dir.path().join("keys")).unwrap();
     OpenArgs::new(StoreAt::Folder(dir.path().join("vault")), keys, t)
 }
@@ -227,7 +246,7 @@ fn compiled(args: OpenArgs, packs: &[Pack], omit: &[Name]) -> OpenArgs {
         )
 }
 
-fn open_in(
+pub(crate) fn open_in(
     dir: &TempDir,
     start: Rooting,
     packs: &[Pack],
@@ -272,11 +291,11 @@ fn rooted_folder() -> TempDir {
     dir
 }
 
-fn copy_folder(from: &Path, to: &Path) {
+pub(crate) fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
         let to = to.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {
-            std::fs::create_dir(&to).unwrap();
             copy_folder(&entry.path(), &to);
         } else {
             std::fs::copy(entry.path(), to).unwrap();
@@ -286,15 +305,15 @@ fn copy_folder(from: &Path, to: &Path) {
 
 impl Lab {
     pub fn rooted() -> Lab {
-        Lab::open(Rooting::Rooted, vec![probe()])
+        Lab::open(Rooting::Rooted, vec![])
     }
 
     pub fn unrooted() -> Lab {
-        Lab::open(Rooting::Unrooted, vec![probe()])
+        Lab::open(Rooting::Unrooted, vec![])
     }
 
     pub fn hosted() -> Lab {
-        Lab::open(Rooting::Hosted, vec![probe()])
+        Lab::open(Rooting::Hosted, vec![])
     }
 
     /// A vault of this start with these packs installed and in force.
@@ -321,7 +340,7 @@ impl Lab {
         lab.without_routine_asks()
     }
 
-    fn without_routine_asks(mut self) -> Lab {
+    pub(crate) fn without_routine_asks(mut self) -> Lab {
         for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
             self.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
         }
@@ -395,6 +414,13 @@ impl Lab {
         self.gate.tick(t, TickBudget::default())
     }
 
+    #[track_caller]
+    pub fn tick_ok(&mut self) -> TickReport {
+        let report = self.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        report
+    }
+
     /// Ticks until one writes nothing and leaves nothing to do, and waits for any compaction
     /// running beside the writer to finish and publish its files.
     #[track_caller]
@@ -444,9 +470,13 @@ impl Lab {
         args: &T,
         place: Place,
     ) -> CallAnswer {
-        let frame = self.frame(&verb, encode(args), place);
-        let req = self.request(verb, frame, place);
+        let req = self.request_at(verb, args, place);
         self.tell(who, &req)
+    }
+
+    pub fn request_at(&mut self, verb: Name, args: &impl Serialize, place: Place) -> CallReq {
+        let frame = self.frame(&verb, encode(args), place);
+        self.request(verb, frame, place)
     }
 
     /// A call's frame around the verb's arguments, with the place in it where the verb reads it from there.
@@ -500,7 +530,18 @@ impl Lab {
         verb: Name,
         args: &A,
     ) -> O {
-        decode(&done(self.call(who, verb, args)).0)
+        self.read_at(who, verb, args, vault_place())
+    }
+
+    #[track_caller]
+    pub fn read_at<'a, A: Serialize, O: DeserializeOwned>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        verb: Name,
+        args: &A,
+        place: Place,
+    ) -> O {
+        done_as(self.call_at(who, verb, args, place))
     }
 
     /// An act of the Owner's, done at once or held and confirmed by him: its receipt.
@@ -513,52 +554,91 @@ impl Lab {
     /// The receipt of an act that is done, or held and then confirmed by the Owner.
     #[track_caller]
     pub fn settled(&mut self, answer: CallAnswer) -> Receipt {
+        self.settled_by(OWNER, answer)
+    }
+
+    #[track_caller]
+    pub(crate) fn settled_by<'a>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        answer: CallAnswer,
+    ) -> Receipt {
         let CallAnswer::Held { held, receipt } = answer else {
             return done(answer).1;
         };
-        done(self.answer(OWNER, held, Reply::ApproveOnce));
-        let report = self.tick();
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        let applied = |r: &Receipt| r.call == receipt.call;
-        report.receipts.into_iter().find(applied).unwrap()
+        done(self.answer(who, held, Reply::ApproveOnce));
+        self.tick_ok()
+            .receipts
+            .into_iter()
+            .find(|r| r.call == receipt.call)
+            .expect("the approved call resumed")
     }
 
     pub fn asks<'a>(&mut self, who: impl Into<Option<&'a Device>>) -> Vec<OpenAskSeen> {
         self.read(who, OPEN_ASKS, &())
     }
 
-    /// An answer to the ask of a held act. No tick: the act resumes with the next.
+    #[track_caller]
+    pub fn pending(&self, held: HeldId) -> HeldAct {
+        read_held(&self.rows(), &held).expect("held act").0
+    }
+
+    #[track_caller]
+    pub fn ask_of(&self, held: HeldId) -> AskRow {
+        self.ask_row(self.pending(held).ask)
+    }
+
+    #[track_caller]
+    pub fn ask_row(&self, ask: AskId) -> AskRow {
+        core_checkin::read_ask(&self.rows(), ask)
+            .expect("ask row")
+            .0
+    }
+
+    #[track_caller]
+    pub fn assert_ladder(
+        &self,
+        waits: HeldId,
+        expected: &[(core_checkin::RungKind, Vec<PersonId>)],
+    ) -> AskRow {
+        let ask = self.ask_of(waits);
+        let rungs: Vec<_> = ask
+            .rungs
+            .iter()
+            .map(|r| (r.kind, r.people.clone()))
+            .collect();
+        assert_eq!(rungs, expected);
+        ask
+    }
+
+    fn answer_args(&self, ask: AskId, reply: Reply, effect: Id) -> AnswerArgs {
+        let proof = match self.start {
+            Rooting::Rooted => ProofKind::HolderKey,
+            _ => ProofKind::ConfirmByHand,
+        };
+        AnswerArgs {
+            ask,
+            reply,
+            proof,
+            effect,
+        }
+    }
+
     pub fn answer<'a>(
         &mut self,
         who: impl Into<Option<&'a Device>>,
         held: HeldId,
         reply: Reply,
     ) -> CallAnswer {
-        let (act, _) = read_held(&self.rows(), &held).unwrap();
-        let proof = match self.start {
-            Rooting::Rooted => ProofKind::HolderKey,
-            _ => ProofKind::ConfirmByHand,
-        };
-        let args = AnswerArgs {
-            ask: act.ask,
-            reply,
-            proof,
-            effect: act.effect,
-        };
+        let act = self.pending(held);
+        let args = self.answer_args(act.ask, reply, act.effect);
         self.call_at(who, ANSWER, &args, act.place)
     }
 
     /// The Owner's standing row: whether what `about` names asks first when `whom` does it.
     pub fn mode(&mut self, whom: Whom, about: Subject, mode: Mode) {
         let author = Author::PolicyHolder(self.owner);
-        let row = ModeRow {
-            id: mode_row_id(&about, &Reach::Vault, &whom, &author),
-            about,
-            at: Reach::Vault,
-            whom,
-            mode,
-            author,
-        };
+        let row = mode_row(about, Reach::Vault, whom, mode, author);
         self.owner(WRITE_MODE_ROW, &ModeChange::Put(row));
     }
 
@@ -569,7 +649,7 @@ impl Lab {
         } else {
             Mode::NeverAsk
         };
-        self.mode(Whom::Person(person), Subject::Class(REVERSIBLE_WORK), mode);
+        self.owner(WRITE_MODE_ROW, &work_policy(self.owner, person, mode));
     }
 
     /// A person let in by a link, with a device, and a Grant of the Owner's with these powers when there are any.
@@ -629,34 +709,16 @@ impl Lab {
         device
     }
 
-    /// An invitation by link that nobody accepted yet, and its secret.
     pub fn invite(&mut self, label: &str, kind: PersonKind) -> (Invited, [u8; 32]) {
-        let invite = InviteArgs {
-            kind,
-            label: label.into(),
-            lasts: 86_400_000,
-            by_link: true,
-            asks_account: false,
-        };
-        let handed: HandedValue = self.read(OWNER, INVITE, &invite);
-        (
-            decode(&handed.answer),
-            handed.value.as_slice().try_into().unwrap(),
-        )
+        let args = invitation(label, kind, true, 86_400_000);
+        from_link(self.read(OWNER, INVITE, &args))
     }
 
-    /// An agent with no device, invited by `who` and accepted for it by them too: `who` brought it in. They hold
-    /// both powers, and no such act asks first ([`Lab::people_move_without_an_ask`]).
+    /// The inviter accepts on behalf of a person without a device.
     #[track_caller]
-    pub fn bring_agent(&mut self, who: &Device, label: &str) -> PersonId {
-        let invite = InviteArgs {
-            kind: PersonKind::Agent,
-            label: label.into(),
-            lasts: 86_400_000,
-            by_link: false,
-            asks_account: false,
-        };
-        let invited: Invited = self.read(who, INVITE, &invite);
+    pub fn bring(&mut self, who: &Device, kind: PersonKind, label: &str) -> PersonId {
+        let args = invitation(label, kind, false, 86_400_000);
+        let invited: Invited = self.read(who, INVITE, &args);
         let invitation = invited.invitation;
         done(self.call(who, ACCEPT, &InvitationArgs { invitation }));
         invited.person
@@ -697,16 +759,13 @@ impl Lab {
         } else {
             Reach::At(place)
         };
-        let who: WhoMayAnswer = decode(
-            &done(self.call_at(
-                OWNER,
-                WHO_MAY,
-                &WhoMayArgs {
-                    verb: Some(verb.clone()),
-                },
-                place,
-            ))
-            .0,
+        let who: WhoMayAnswer = self.read_at(
+            OWNER,
+            WHO_MAY,
+            &WhoMayArgs {
+                verb: Some(verb.clone()),
+            },
+            place,
         );
         let observed = who
             .acts
@@ -729,33 +788,20 @@ impl Lab {
         done(self.call_at(OWNER, SET_POWER, &args, place));
     }
 
-    /// Deny an open Check-in ask cleanly as the Owner (for missing-power holds).
-    pub fn deny_ask(&mut self, ask: core_checkin::AskId) {
-        if let Some(preview) = self
+    pub fn deny_ask(&mut self, ask: AskId) {
+        let opening = self
             .openings_asked(OWNER)
             .into_iter()
-            .find(|p| p.ask == ask)
-        {
-            done(self.choose(
-                OWNER,
-                &preview,
-                core_gate_read::opening::OpeningChoice::Deny,
-            ));
-            self.tick();
-            return;
-        }
-        let row = core_checkin::read_ask(&self.rows(), ask).unwrap().0;
-        let proof = match self.start {
-            Rooting::Rooted => ProofKind::HolderKey,
-            _ => ProofKind::ConfirmByHand,
+            .find(|p| p.ask == ask);
+        let answer = match opening {
+            Some(preview) => self.choose(OWNER, &preview, Reply::Deny),
+            None => {
+                let row = self.ask_row(ask);
+                let args = self.answer_args(ask, Reply::Deny, row.act.effect);
+                self.call_at(OWNER, ANSWER, &args, row.act.place)
+            }
         };
-        let args = AnswerArgs {
-            ask,
-            reply: Reply::Deny,
-            proof,
-            effect: row.act.effect,
-        };
-        done(self.call_at(OWNER, ANSWER, &args, row.act.place));
+        done(answer);
         self.tick();
     }
 
@@ -769,12 +815,17 @@ impl Lab {
     #[track_caller]
     pub fn assert_held_for_power(&mut self, answer: CallAnswer, verb: &Name) {
         let (h, _) = held(answer);
-        let (row, _) = read_held(&self.rows(), &h).unwrap();
-        let (ask, _) = core_checkin::read_ask(&self.rows(), row.ask).unwrap();
-        let power = core_pack_api::act_power_name(verb.as_str()).unwrap();
+        let ask = self.ask_of(h);
+        let power = opening_of(verb).1;
         assert_eq!(ask.missing_power(), Some(&power), "{verb}");
-        self.deny_ask(row.ask);
+        self.deny_ask(ask.id);
         self.clock += 86_400_001;
+    }
+
+    #[track_caller]
+    pub fn assert_needs_power<T: Serialize>(&mut self, who: &Device, verb: Name, args: &T) {
+        let answer = self.call(who, verb.clone(), args);
+        self.assert_held_for_power(answer, &verb);
     }
 
     /// The Owner opens `verb` to everyone in `roles::MEMBER` via `grant.set_power`.
@@ -788,11 +839,11 @@ impl Lab {
 
     /// The Owner's own first Grant.
     pub fn owner_grant(&self) -> GrantId {
-        let standing = self
-            .gate
-            .folded
-            .grant
-            .standing_of(&Holder::person(self.owner));
+        self.owner_grant_of(Holder::person(self.owner))
+    }
+
+    pub fn owner_grant_of(&self, who: Holder) -> GrantId {
+        let standing = self.gate.folded.grant.standing_of(&who);
         standing.into_iter().find(|g| is_owner_grant(g)).unwrap().id
     }
 
@@ -809,8 +860,7 @@ impl Lab {
     pub fn install(&mut self, declaration: &Declaration) {
         let answer = self.request_install(declaration);
         self.settled(answer);
-        let report = self.tick();
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        self.tick_ok();
     }
 
     /// Leaves any `pack.rebuild_verb_table` marker for the caller's tick.
@@ -905,6 +955,12 @@ impl Lab {
 
     pub fn pair_in_full(&mut self) -> Gate {
         self.pair_in_full_with_packs(&[])
+    }
+
+    pub(crate) fn joined_peer(&mut self) -> Gate {
+        let mut peer = self.pair_in_full();
+        self.exchange(&mut peer);
+        peer
     }
 
     /// Delivers this machine's outgoing units to `peer` with every `Unit::Catalogue` stripped
@@ -1101,6 +1157,25 @@ pub fn frame_on(gate: &Gate, verb: &Name, args: Vec<u8>, place: Place) -> Vec<u8
         ..ActInput::default()
     }
     .encode()
+}
+
+pub fn invitation(label: &str, kind: PersonKind, by_link: bool, lasts: u64) -> InviteArgs {
+    InviteArgs {
+        kind,
+        label: label.into(),
+        lasts,
+        by_link,
+        asks_account: false,
+    }
+}
+
+pub fn from_link(handed: HandedValue) -> (Invited, [u8; 32]) {
+    let secret = handed
+        .value
+        .as_slice()
+        .try_into()
+        .expect("32-byte link secret");
+    (decode(&handed.answer), secret)
 }
 
 /// The form of a Grant of these powers over the whole vault.

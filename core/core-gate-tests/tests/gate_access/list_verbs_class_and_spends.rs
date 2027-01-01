@@ -45,7 +45,7 @@ fn probe_pack() -> Pack {
 type Listed = BTreeMap<Name, VerbListed>;
 
 fn listed(lab: &mut Lab, who: Option<&Device>, place: Place) -> Listed {
-    let rows: Vec<VerbListed> = decode(&done(lab.call_at(who, LIST_VERBS, &Nothing, place)).0);
+    let rows: Vec<VerbListed> = lab.read_at(who, LIST_VERBS, &Nothing, place);
     assert!(rows.is_sorted_by_key(|v| &v.name));
     rows.into_iter().map(|v| (v.name.clone(), v)).collect()
 }

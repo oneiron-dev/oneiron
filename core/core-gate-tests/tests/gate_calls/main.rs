@@ -17,3 +17,24 @@ mod rename_person;
 mod secret_put_rotate_held;
 mod seen_row_version;
 mod vault_commit;
+
+use core_gate::CallAnswer;
+use core_gate::core_body::part_b::people::{READ, RENAME, RenameArgs, WhoIsIn};
+use core_people::PersonId;
+use laboratory::{Device, Lab, OWNER};
+
+impl Lab {
+    fn people(&mut self) -> WhoIsIn {
+        self.read(OWNER, READ, &())
+    }
+
+    fn rename<'a>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        person: PersonId,
+        label: &str,
+    ) -> CallAnswer {
+        let label = label.into();
+        self.call(who, RENAME, &RenameArgs { person, label })
+    }
+}

@@ -13,22 +13,40 @@ use core_memory::shapes::KIND_RECORD;
 use core_rows::scope::Moment;
 
 fn ask(to: u64) -> ReceiptsFilterAsk {
-    ReceiptsFilterAsk {
+    ReceiptsAsk {
         from: Moment(0),
         to: Moment(to),
         after: None,
-        under: None,
-        order: ReceiptsOrder::Oldest,
-        size: None,
-        acts_only: None,
-        actor: None,
-        non_applied: None,
     }
+    .into()
 }
 
-fn upkeep(receipts: &[ReceiptListed]) -> usize {
-    let of_upkeep = |r: &&ReceiptListed| matches!(r.verb.as_str(), "gate.tick" | "gate.hear");
-    receipts.iter().filter(of_upkeep).count()
+fn check_pages(
+    lab: &mut Lab,
+    mut query: ReceiptsFilterAsk,
+    expected: &[ReceiptListed],
+    upkeep: u64,
+) {
+    let mut receipts = Vec::new();
+    let mut counted = 0;
+    loop {
+        let page: ReceiptsCountedPage = lab.read(OWNER, RECEIPTS, &query);
+        assert!(query.size.is_none_or(|size| page.receipts.len() <= size));
+        counted += page.upkeep.expect("counted mode");
+        assert!(page.next.is_none() || Some(page.receipts.len()) == query.size);
+        receipts.extend(page.receipts);
+        if page.next.is_none() {
+            break;
+        }
+        assert_ne!(page.next, query.after);
+        assert!(receipts.len() < expected.len());
+        query.after = page.next;
+    }
+    if query.order == ReceiptsOrder::Newest {
+        receipts.reverse();
+    }
+    assert_eq!(receipts, expected);
+    assert_eq!(counted, upkeep);
 }
 
 #[test]
@@ -56,7 +74,7 @@ fn record_filters_real_gate_acts_actor_vs_for_whom_non_applied_and_upkeep() {
     lab.later(1_000);
 
     let whole: ReceiptsPage = lab.read(OWNER, RECEIPTS, &ask(to));
-    let all_upkeep = upkeep(&whole.receipts);
+    assert_eq!(whole.next, None);
     for verb in ["gate.tick", "gate.hear"] {
         assert!(whole.receipts.iter().any(|r| r.verb.as_str() == verb));
     }
@@ -68,72 +86,67 @@ fn record_filters_real_gate_acts_actor_vs_for_whom_non_applied_and_upkeep() {
     };
     assert_eq!(lab.read::<_, ReceiptsPage>(OWNER, RECEIPTS, &old), whole);
 
-    let mut read = |ask: ReceiptsFilterAsk| -> (Vec<ReceiptListed>, usize) {
-        let page: ReceiptsCountedPage = lab.read(OWNER, RECEIPTS, &ask);
-        assert_eq!(upkeep(&page.receipts), 0);
-        (page.receipts, page.upkeep.unwrap() as usize)
-    };
-    let plain = ReceiptsFilterAsk {
-        acts_only: Some(false),
-        ..ask(to)
-    };
-    let (receipts, left_out) = read(plain);
-    assert_eq!(left_out, all_upkeep);
-    assert_eq!(receipts.len() + left_out, whole.receipts.len());
+    let (upkeep, entries): (Vec<_>, Vec<_>) = whole
+        .receipts
+        .into_iter()
+        .partition(|r| matches!(r.verb.as_str(), "gate.tick" | "gate.hear"));
+    let count = upkeep.len() as u64;
     let only_acts = ReceiptsFilterAsk {
         acts_only: Some(true),
         ..ask(to)
     };
-    let (acts, left_out) = read(only_acts.clone());
-    assert!(!acts.is_empty() && acts.iter().all(|r| r.did == Did::Act));
-    assert_eq!(left_out, all_upkeep);
-    let (not_applied, _) = read(ReceiptsFilterAsk {
+    let acts: Vec<_> = entries
+        .iter()
+        .filter(|r| r.did == Did::Act)
+        .cloned()
+        .collect();
+    assert!(!acts.is_empty() && acts.len() < entries.len());
+
+    for (only, expected) in [(false, &entries), (true, &acts)] {
+        for order in [ReceiptsOrder::Oldest, ReceiptsOrder::Newest] {
+            for size in [None, Some(1), Some(2), Some(3)] {
+                let query = ReceiptsFilterAsk {
+                    acts_only: Some(only),
+                    order,
+                    size,
+                    ..ask(to)
+                };
+                check_pages(&mut lab, query, expected, count);
+            }
+        }
+    }
+    let failed: Vec<_> = entries
+        .iter()
+        .filter(|r| r.end != ReceiptEnd::Applied)
+        .cloned()
+        .collect();
+    for end in [ReceiptEnd::Refused, ReceiptEnd::Held] {
+        assert!(failed.iter().any(|r| r.end == end));
+    }
+    let query = ReceiptsFilterAsk {
         non_applied: Some(true),
         ..ask(to)
-    });
-    for end in [ReceiptEnd::Refused, ReceiptEnd::Held] {
-        assert!(not_applied.iter().any(|r| r.end == end));
-    }
-    assert!(not_applied.iter().all(|r| r.end != ReceiptEnd::Applied));
+    };
+    check_pages(&mut lab, query, &failed, count);
 
-    // An actor is who acted, not whom the act was for.
+    // Bob requested the page on the owner's behalf. Only Bob's filter may select it.
     let of = |actor, under| ReceiptsFilterAsk {
         actor: Some(actor),
         under,
         ..ask(to)
     };
-    let (bobs, left_out) = read(of(bob.holder(), Some(grant.0)));
-    assert_eq!((bobs.len(), left_out), (1, 0));
-    assert_eq!(bobs[0].verb, RECEIPTS);
-    let (owners, _) = read(of(owner, None));
-    assert!(
-        owners
-            .iter()
-            .all(|r| r.actor == owner && r.receipt != bobs[0].receipt)
+    let bobs: ReceiptsCountedPage = lab.read(OWNER, RECEIPTS, &of(bob.holder(), Some(grant.0)));
+    assert_eq!(
+        (bobs.receipts.len(), bobs.next, bobs.upkeep),
+        (1, None, Some(0))
     );
-
-    // Page after page, either way: each receipt once and each upkeep counted once.
-    for order in [ReceiptsOrder::Oldest, ReceiptsOrder::Newest] {
-        let mut ask = ReceiptsFilterAsk {
-            order,
-            size: Some(2),
-            ..only_acts.clone()
-        };
-        let (mut paged, mut counted) = (Vec::new(), 0);
-        loop {
-            let page: ReceiptsCountedPage = lab.read(OWNER, RECEIPTS, &ask);
-            paged.extend(page.receipts);
-            counted += page.upkeep.unwrap() as usize;
-            ask.after = page.next;
-            if ask.after.is_none() {
-                break;
-            }
-        }
-        if order == ReceiptsOrder::Newest {
-            paged.reverse();
-        }
-        assert_eq!((paged, counted), (acts.clone(), all_upkeep));
-    }
+    let refused = &bobs.receipts[0];
+    assert_eq!((&refused.verb, refused.actor), (&RECEIPTS, bob.holder()));
+    assert_eq!(refused.end, ReceiptEnd::Refused);
+    let owners: Vec<_> = entries.into_iter().filter(|r| r.actor == owner).collect();
+    assert!(!owners.iter().any(|r| r.receipt == refused.receipt));
+    let owner_count = upkeep.iter().filter(|r| r.actor == owner).count() as u64;
+    check_pages(&mut lab, of(owner, None), &owners, owner_count);
     let nothing = ReceiptsCountedPage {
         receipts: Vec::new(),
         next: None,
@@ -161,7 +174,6 @@ fn receipts_grant_b3_pack_reads_refused_run_receipt_in_its_grant_and_sees_nothin
     use core_base::register::Refusal;
     use core_decls::grant::pack_holder;
     use core_gate::CallAnswer;
-    use core_pack_api::InnerCall;
 
     const PACK: Name = Name::new("healthprobe");
     const DETECT: Name = Name::new("healthprobe.detect");
@@ -175,11 +187,8 @@ fn receipts_grant_b3_pack_reads_refused_run_receipt_in_its_grant_and_sees_nothin
         if *run.verb == TRY {
             return Err(Refusal::new(FAILED, "the run was refused"));
         }
-        match run.core.call_verb(&RECEIPTS, run.input) {
-            InnerCall::Done(bytes) => Ok(says(&decode::<ReceiptsMetaPage>(&bytes))),
-            InnerCall::Refused(no) => Err(no),
-            _ => panic!("expected the receipts page inside detect"),
-        }
+        let bytes = run.nested(&RECEIPTS, run.input)?;
+        Ok(says(&decode::<ReceiptsMetaPage>(&bytes)))
     });
     let mut lab = Lab::with_packs(vec![probe]);
     let home = world("home");
@@ -205,9 +214,7 @@ fn receipts_grant_b3_pack_reads_refused_run_receipt_in_its_grant_and_sees_nothin
         include_meta: Some(true),
         ..ask(lab.clock).into()
     };
-    let detect = |lab: &mut Lab| -> ReceiptsMetaPage {
-        decode(&done(lab.call_at(OWNER, DETECT, &query, home)).0)
-    };
+    let detect = |lab: &mut Lab| -> ReceiptsMetaPage { lab.read_at(OWNER, DETECT, &query, home) };
     // Even an Owner calling through this pack does not lend it the Owner's reach.
     let closed = detect(&mut lab);
     assert!(closed.receipts.is_empty());
@@ -273,7 +280,7 @@ fn b3_fix_hold_gate_agent_place_grant_for_owner_scoped_to_grant_place() {
         .collect();
     assert_eq!(home_ids.len(), 2);
 
-    let page: ReceiptsMetaPage = decode(&done(lab.call_for(&agent, owner, RECEIPTS, &query)).0);
+    let page: ReceiptsMetaPage = done_as(lab.call_for(&agent, owner, RECEIPTS, &query));
     let got_ids: Vec<_> = page.receipts.iter().map(|r| r.receipt).collect();
     assert_eq!(got_ids, home_ids);
     let meta = page.meta.unwrap();
@@ -292,10 +299,8 @@ fn b3_fix_hold_gate_agent_place_grant_for_owner_scoped_to_grant_place() {
         upkeep: Some(0),
         meta: Some(Vec::new()),
     };
-    let agent_outside: ReceiptsMetaPage =
-        decode(&done(lab.call_for(&agent, owner, RECEIPTS, &outside)).0);
-    assert_eq!(agent_outside, empty);
-
-    let bob_page: ReceiptsMetaPage = decode(&done(lab.call_for(&bob, owner, RECEIPTS, &query)).0);
-    assert_eq!(bob_page, empty);
+    for (reader, scope) in [(&agent, &outside), (&bob, &query)] {
+        let page: ReceiptsMetaPage = done_as(lab.call_for(reader, owner, RECEIPTS, scope));
+        assert_eq!(page, empty);
+    }
 }

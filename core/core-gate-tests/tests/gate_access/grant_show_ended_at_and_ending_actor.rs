@@ -32,6 +32,6 @@ fn the_shown_ends_round_trip_through_postcard() {
     // Who reaches one world alone reads no end of a Grant over the vault.
     let near = lab.let_in("Near", &[]);
     lab.give_at(near.holder(), &[powers::READ], world("near"));
-    let shown: Shown = decode(&done(lab.call_at(&near, SHOW, &(), world("near"))).0);
+    let shown: Shown = lab.read_at(&near, SHOW, &(), world("near"));
     assert!(shown.ends.is_empty());
 }
