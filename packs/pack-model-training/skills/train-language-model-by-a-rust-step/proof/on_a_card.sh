@@ -332,16 +332,13 @@ larger_oracle_tolerance=5e-3
 #   within the bar; OVER THE BAR when the cost is over it and the noise within it; NOT TOLD APART when the noise is
 #   over it (nothing is claimed either way). A run that failed, a time that cannot be read, a card not held alone,
 #   fewer turns or a shorter span than stated here: `not measured`, and nothing is claimed.
-#   THE WAY IN this is for: a card unit as hosts/job-unit/src/linux.rs makes one (`held_service_with` for a unit
-#   that names a card), so RUST_STEP_FENCE carries its properties: `CardSocketView`'s (`TemporaryFileSystem=`
-#   /run:ro, /var/run:ro and /dev/shm:mode=1777,nosuid,nodev; `InaccessiblePaths=-/dev/log -/var/spool`); those of
-#   `walls_with_sockets` with `RestrictAddressFamilies=AF_UNIX`, the job host's own journal, mirror and recorder
-#   aside (`MemoryMax=`, `TasksMax=` and `LimitFSIZE=` the order's bounds; the order's scratch, here TMPDIR, as
-#   `BindPaths=`; the worktree, its entry and inputs, as `BindReadOnlyPaths=`); `device_walls`'
-#   (`DevicePolicy=closed`, `DeviceAllow=<node> rw` for the card's node, /dev/nvidiactl and /dev/nvidia-uvm); and,
-#   as `KernelCache` has it, `Environment=CUDA_CACHE_PATH=<scratch>/cuda-cache`, a folder the host made before the
-#   run (mode 0700, of the unit's account). The unit runs as the account that runs this script: the runs inside
-#   write in its run folders.
+#   RUST_STEP_FENCE must reproduce a card unit as held_service builds it in hosts/job-unit/src/linux.rs.
+#   Match walls and unit_view for SocketWall::LocalForCard, including the order's memory, task and
+#   file limits, private /, /run, /var/run and /dev/shm mounts, RestrictAddressFamilies=AF_UNIX,
+#   InaccessiblePaths=-/dev/log and the card nodes allowed under DevicePolicy=closed.
+#   Bind the worktree and inputs read-only. Use TMPDIR as the order's writable scratch and set
+#   CUDA_CACHE_PATH to its cuda-cache directory (mode 0700, owned by the unit account).
+#   Run as the account invoking this script so the timed runs can write their output folders.
 fence_bar=1
 fence_turns=7
 fence_steps=25000

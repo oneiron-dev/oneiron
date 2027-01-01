@@ -1,34 +1,32 @@
-//! The base's custody (the brief's section 3, "Custody of what comes back"; the lead's ruling BASE-KEEPER): the
-//! pack keeps a starting checkpoint file by file, each checked by its length and hash before its bytes are kept,
-//! then its manifest; before a dispatch every file the run's base pin names is resolved from that manifest.
-
-use crate::harness::{home};
-use pack_model_training::forms::{BaseFileIn, BaseManifest, CheckpointPin, FileKind, FilePin};
-use pack_model_training::{verbs};
-use proofs_host::{Vault};
+use crate::harness::{Vault, home};
 use core_pack_api::rows::store::BlobHash;
+use pack_model_training::forms::{BaseFileIn, BaseManifest, CheckpointPin, FileKind, FilePin};
+use pack_model_training::verbs;
 
-/// The tests' base: one weight shard and its config, as (kind, name, bytes).
-pub(crate) fn base_files() -> Vec<(FileKind, &'static str, &'static [u8])> {
-    vec![(FileKind::Weights, "model.safetensors", b"a base model"), (FileKind::Config, "config.json", b"{\"layers\":2}")]
-}
-
-pub(crate) const MODEL: &str = "base/small@1";
-
-fn pin_of(name: &str, bytes: &[u8]) -> FilePin {
+pub fn pin_of(name: &str, bytes: &[u8]) -> FilePin {
     FilePin { name: name.into(), bytes: bytes.len() as u64, hash: BlobHash::of(bytes) }
 }
 
-/// The base pin a start names: every file of the kept base.
-pub(crate) fn base() -> CheckpointPin {
-    CheckpointPin { model: MODEL.into(), files: base_files().into_iter().map(|(_, name, bytes)| pin_of(name, bytes)).collect() }
+pub fn kept_base(vault: &mut Vault) -> CheckpointPin {
+    keep(vault, true)
 }
 
-/// The Owner keeps the tests' base: each file by its own act, then the manifest. The pin a start names.
-pub(crate) fn kept_base(vault: &mut Vault) -> CheckpointPin {
-    for (kind, name, bytes) in base_files() {
-        let _: FilePin = vault.owner(verbs::BASE_KEEP_FILE, &BaseFileIn { model: MODEL.into(), kind, file: pin_of(name, bytes), bytes: bytes.to_vec() }, home());
+pub fn weights(vault: &mut Vault) -> CheckpointPin {
+    keep(vault, false)
+}
+
+fn keep(vault: &mut Vault, config: bool) -> CheckpointPin {
+    let model = "base/small@1".to_owned();
+    let mut files = Vec::new();
+    let mut put = |kind, name: &str, bytes: &[u8]| {
+        let file = pin_of(name, bytes);
+        let upload = BaseFileIn { model: model.clone(), kind, file: file.clone(), bytes: bytes.to_vec() };
+        assert_eq!(vault.owner::<_, FilePin>(verbs::BASE_KEEP_FILE, &upload, home()), file);
+        files.push((kind, file));
+    };
+    put(FileKind::Weights, "model.safetensors", b"a base model");
+    if config {
+        put(FileKind::Config, "config.json", br#"{"layers":2}"#);
     }
-    let manifest = BaseManifest { model: MODEL.into(), files: base_files().into_iter().map(|(kind, name, bytes)| (kind, pin_of(name, bytes))).collect() };
-    vault.owner(verbs::BASE_KEEP, &manifest, home())
+    vault.owner(verbs::BASE_KEEP, &BaseManifest { model, files }, home())
 }

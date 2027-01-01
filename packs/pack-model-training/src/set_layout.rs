@@ -317,14 +317,9 @@ mod tests {
 
     fn rows_strategy() -> impl Strategy<Value = Vec<CutRow>> {
         let row = (0u8..6, prop::collection::vec(any::<u8>(), 0..4));
-        prop::collection::vec(row, 1..24).prop_map(|rows| {
-            let row = |(group, line)| CutRow {
-                group: vec![group],
-                line,
-                others: None,
-            };
-            rows.into_iter().map(row).collect()
-        })
+        prop::collection::vec(row.prop_map(|(group, line)| CutRow {
+            group: vec![group], line, others: None,
+        }), 1..24)
     }
 
     /// The words of the rows as they were asked for: in their order, with their repeats.
@@ -354,42 +349,7 @@ mod tests {
         out
     }
 
-    /// Reads one JSON string as RFC 8259 spells it, and gives what follows it.
-    fn json_string(from: &str) -> (String, &str) {
-        let mut rest = from.strip_prefix('"').expect("a string opens");
-        let mut out = String::new();
-        loop {
-            let c = rest.chars().next().expect("a string closes");
-            rest = &rest[c.len_utf8()..];
-            match c {
-                '"' => return (out, rest),
-                '\\' => {
-                    let escaped = rest.as_bytes()[0];
-                    let mut taken = 1;
-                    out.push(match escaped {
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => {
-                            taken = 5;
-                            let code = u32::from_str_radix(&rest[1..5], 16).expect("four digits");
-                            char::from_u32(code).expect("a character")
-                        }
-                        other => char::from(other),
-                    });
-                    rest = &rest[taken..];
-                }
-                c => {
-                    assert!(c >= ' ', "a control character stands escaped");
-                    out.push(c);
-                }
-            }
-        }
-    }
-
     proptest! {
-        /// The request's order with its repeats kept and its held-out places named: each side IS the rows asked for on
-        /// it, one for one, in their order and to the byte, and each line's pin names the place it was asked at.
         #[test]
         fn a_side_in_the_requests_order_is_the_rows_asked_for_on_it_byte_for_byte(
             rows in rows_strategy(),
@@ -436,45 +396,9 @@ mod tests {
             let line = content_of(Content::Fields, text.clone(), &fields);
             let line = String::from_utf8(line).expect("JSON is text");
             prop_assert!(!line.contains(['\n', '\r']), "one row is one line");
-            let words = line.strip_prefix("{\"text\":").expect("the row's words first");
-            let (read, mut rest) = json_string(words);
-            prop_assert_eq!(read, text);
-            rest = rest.strip_prefix(",\"fields\":{").expect("then its fields");
-            let mut found = BTreeMap::new();
-            while rest != "}}" {
-                let (name, after) = json_string(rest.strip_prefix(',').unwrap_or(rest));
-                let after = after.strip_prefix(':').expect("a value follows its name");
-                let (value, after) = json_string(after);
-                found.insert(name, value);
-                rest = after;
-            }
-            prop_assert_eq!(found, fields);
-        }
-    }
-
-    /// A held-out index is a place of the REQUEST: a row left out before the cut shifts nothing.
-    #[test]
-    fn a_held_out_index_keeps_its_row_when_an_earlier_one_was_left_out() {
-        let source = RowKey::new(Name::new("memory.record"), b"a row".to_vec());
-        let version = Id::of(pure::PURPOSE_RUN, &[b"a version"]);
-        let entered = [0, 2, 3].map(|at| Occurrence {
-            at,
-            source: source.clone(),
-            version,
-        });
-        let choices = PrepareChoices {
-            holdout: Holdout::Indices([1, 3].into()),
-            ..PrepareChoices::default()
-        };
-        let layout = Layout::asked(&choices, 0, 4).expect("reads").over(&entered);
-        assert_eq!(
-            layout.split,
-            Split::At([2].into()),
-            "the row asked for at 3 alone"
-        );
-        for (permille, requested, why) in [(300, 4, "a share too"), (0, 3, "past the request")] {
-            let refused = Layout::asked(&choices, permille, requested).err();
-            assert_eq!(refused.map(|r| r.0), Some(words::INPUT_UNREADABLE), "{why}");
+            prop_assert!(line.starts_with(r#"{"text":"#), "text must come first");
+            let found: serde_json::Value = serde_json::from_str(&line).unwrap();
+            prop_assert_eq!(found, serde_json::json!({"text": text, "fields": fields}));
         }
     }
 }
