@@ -1,29 +1,22 @@
 //! Conversation provenance, scoped discovery and ordinary skills in the experiment loop.
 
-use crate::gate::{elsewhere, get, hold_code, home, installed, run, save_args, skill_file};
+use super::{board, up7_skills::target};
+use crate::gate::{
+    admit, call, elsewhere, fork, get, hold_code, home, installed, key, load_record, run,
+    save_args, skill_file, version,
+};
 use core_gate::core_body::part_a::memory::DELETE;
 use core_pack_api::base::hex;
-use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_context_board::forms::{BuildArgs, Frame, Part};
+use pack_context_board::forms::{Frame, Part};
 use pack_experiment_loop::{forms as exp, verbs as experiment};
 use pack_skills::forms::*;
 use pack_skills::{PACK, body, declaration, receipt_words, verbs, words};
-use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode};
+use proofs_host::models::encode;
 use proofs_host::openings::at;
 use proofs_host::{Build, Steered, Steps, Vault, decode, done, refused};
-
-fn key(skill: &Saved) -> RowKey {
-    RowKey::by_id(TABLE_ENTITY, skill.skill)
-}
-
-fn version(skill: &Saved) -> VersionArgs {
-    VersionArgs {
-        skill: skill.skill,
-        replaced_by: None,
-    }
-}
 
 fn load(skill: &Saved) -> LoadArgs {
     LoadArgs {
@@ -34,23 +27,17 @@ fn load(skill: &Saved) -> LoadArgs {
     }
 }
 
-fn fork(skill: &Saved, name: &str) -> ForkArgs {
-    ForkArgs {
-        parent: skill.skill,
-        also: None,
-        name: name.into(),
-        version: "1".into(),
-        file: None,
-        files: None,
-    }
-}
-
-#[test]
-fn owner_proposes_both_supplied_and_extracted_files_with_exact_sources_before_admitting() {
+fn observed() -> (Vault, Steps) {
     let steps = Steps::default();
     let observed = Steered::new(body(), steps.clone());
     let mut vault = Vault::open(Build::default().with_pack(declaration(), observed));
     vault.install(&declaration());
+    (vault, steps)
+}
+
+#[test]
+fn owner_proposes_both_supplied_and_extracted_files_with_exact_sources_before_admitting() {
+    let (mut vault, steps) = observed();
     let near: Saved = vault.owner(
         verbs::SAVE,
         &save_args(skill_file("post", "Count mail.")),
@@ -113,17 +100,13 @@ fn owner_proposes_both_supplied_and_extracted_files_with_exact_sources_before_ad
             assert!(!again.saved.wrote);
             assert_eq!(again.saved.skill, result.saved.skill);
         }
-        let admitted: Moved = vault.owner(verbs::ADMIT, &version(&result.saved), home());
-        assert_eq!(admitted.state, SkillState::InUse);
+        admit(&mut vault, &result.saved);
     }
 }
 
 #[test]
 fn secret_scan_marks_the_proposal_before_the_gate_refuses_the_secret() {
-    let steps = Steps::default();
-    let observed = Steered::new(body(), steps.clone());
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), observed));
-    vault.install(&declaration());
+    let (mut vault, steps) = observed();
     let secret = format!("sk-{}", "a1B2c3D4".repeat(6));
     let args = FromTalkArgs {
         messages: vec![vault.keep_record("Use a private key.", home())],
@@ -197,7 +180,7 @@ fn losing_a_cited_message_blocks_loading_and_allows_marking_stale() {
         ..Default::default()
     };
     let made: FromTalkSaved = vault.owner(verbs::FROM_TALK, &args, home());
-    let id = version(&made.saved);
+    let id = version(made.saved.skill);
     let _: Moved = vault.owner(verbs::ADMIT, &id, home());
     // Delete the message alone: a cascading erase would also take the derived skill.
     let delete = vault.owner_frame(DELETE, at(home(), &message), home());
@@ -216,16 +199,7 @@ fn discover(vault: &mut Vault, place: Place, step: &str, words: &str, expected: 
     let found: Vec<SkillFound> = vault.owner(verbs::FIND, &args, place);
     let ids: Vec<_> = found.iter().map(|f| f.seen.skill).collect();
     assert_eq!(ids, expected.map(|s| s.skill).as_slice(), "find: {step}");
-    let build = BuildArgs {
-        run: run(step),
-        step: run(step),
-        turn: None,
-        part: Part::Query,
-        message: Some(words.into()),
-        budget_tokens: None,
-        base: None,
-        filler: Some(PACK),
-    };
+    let build = board::step(step, Part::Query, Some(words));
     let frame: Frame = vault.owner(pack_context_board::verbs::FRAME_BUILD, &build, place);
     let rows: Vec<_> = frame
         .sections
@@ -236,25 +210,9 @@ fn discover(vault: &mut Vault, place: Place, step: &str, words: &str, expected: 
     assert_eq!(rows, expected.map(key).as_slice(), "board: {step}");
 }
 
-fn call(skill: &Saved) -> CallArgs {
-    CallArgs {
-        skill: skill.skill,
-        hash: skill.hash.clone(),
-        arguments: "{}".into(),
-    }
-}
-
 #[test]
 fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
-    let build = Build::default()
-        .with_pack(
-            pack_context_board::declaration(),
-            pack_context_board::body(),
-        )
-        .with_pack(declaration(), body());
-    let mut vault = Vault::open(build);
-    vault.install(&pack_context_board::declaration());
-    vault.install(&declaration());
+    let mut vault = board::with_the_board();
     let here = vault.start_project("one", home().world);
     let sibling = vault.start_project("two", home().world);
     let mut args = save_args(
@@ -295,7 +253,7 @@ fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
     let sites: Vec<SkillFound> = vault.owner(verbs::FIND, &site, here);
     assert_eq!(sites[0].seen.skill, world.skill);
     discover(&mut vault, here, "inherited", "plover", Some(&world));
-    let resolved: Resolved = vault.owner(verbs::CALL, &call(&world), here);
+    let resolved: Resolved = vault.owner(verbs::CALL, &call(&world, "{}"), here);
     assert!(resolved.script.contains("return 3;"));
     let loaded: Loaded = vault.owner(verbs::LOAD, &load(&world), here);
     assert_eq!(loaded.skill, world.skill);
@@ -309,10 +267,9 @@ fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
         &save_args(skill_file("fowl", "Survey.")),
         home(),
     );
-    let mut merged = fork(&world, "tern");
-    merged.also = Some(second.skill);
+    let merged = fork(&world, Some(&second), "tern");
     let local: Saved = vault.owner(verbs::FORK, &merged, here);
-    let called: Resolved = vault.owner(verbs::CALL, &call(&local), here);
+    let called: Resolved = vault.owner(verbs::CALL, &call(&local, "{}"), here);
     assert_eq!(called.script, resolved.script);
     assert_eq!(called.tier, Tier::Native);
     discover(&mut vault, here, "local", "tern", Some(&local));
@@ -323,9 +280,9 @@ fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
         };
         for answer in [
             vault.owner_answer(verbs::GET, &get, outside),
-            vault.owner_answer(verbs::CALL, &call(&local), outside),
+            vault.owner_answer(verbs::CALL, &call(&local, "{}"), outside),
             vault.owner_answer(verbs::LOAD, &load(&local), outside),
-            vault.owner_answer(verbs::FORK, &fork(&local, "swallow"), outside),
+            vault.owner_answer(verbs::FORK, &fork(&local, None, "swallow"), outside),
         ] {
             assert_eq!(refused(answer).word, words::NO_SUCH_SKILL);
         }
@@ -352,15 +309,7 @@ fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
 fn b6b_fix_world_call_keeps_world_skill_when_one_or_two_projects_override_it() {
     use core_pack_api::rows::scope::Axis;
 
-    let build = Build::default()
-        .with_pack(
-            pack_context_board::declaration(),
-            pack_context_board::body(),
-        )
-        .with_pack(declaration(), body());
-    let mut vault = Vault::open(build);
-    vault.install(&pack_context_board::declaration());
-    vault.install(&declaration());
+    let mut vault = board::with_the_board();
     let one = vault.start_project("one", home().world);
     let two = vault.start_project("two", home().world);
     let three = vault.start_project("three", home().world);
@@ -385,121 +334,70 @@ fn b6b_fix_world_call_keeps_world_skill_when_one_or_two_projects_override_it() {
 }
 
 #[test]
-fn b6b_fix_same_run_loading_world_skill_at_world_then_project_succeeds() {
-    use core_pack_api::rows::memory::RecordBody;
+fn a_run_keeps_one_world_lookup_and_distinct_whole_load_records_across_projects() {
     use pack_skills::kinds;
-
-    let mut vault = installed();
-    let project = vault.start_project("one", home().world);
-    let world: Saved = vault.owner(
-        verbs::SAVE,
-        &save_args(skill_file("plover", "Count birds.")),
-        home(),
-    );
-    let mut args = load(&world);
-    for (place, whole) in [(home(), false), (project, false), (project, true)] {
-        args.whole = whole;
-        let loaded: Loaded = vault.owner(verbs::LOAD, &args, place);
-        assert_eq!(
-            loaded,
-            Loaded {
-                run: args.run,
-                skill: world.skill,
-                hash: world.hash.clone(),
-                whole,
-            }
-        );
-    }
-
-    let mut records = Vec::new();
-    let mut lookup = Vec::new();
-    for (_, row) in vault.stored_rows() {
-        if row.kind == kinds::LOAD {
-            let record = row.read::<RecordBody>().unwrap();
-            let bytes = crate::gate::unhex(&record.fields["load"]);
-            let seen: LoadSeen = serde_json::from_slice(&bytes).unwrap();
-            records.push((row.place, seen.whole));
-        } else if row.kind == kinds::LOAD_ROW {
-            let seen: LoadSeen = row.read_in_form().unwrap();
-            lookup.push((row.place, seen.whole));
-        }
-    }
-    assert_eq!(records.len(), 2);
-    assert!(records.contains(&(home(), false)));
-    assert!(records.contains(&(project, true)));
-    assert_eq!(lookup, [(home(), false)]);
-}
-
-fn check_plover_loads(vault: &mut Vault, steps: &[(Place, bool, usize)]) {
-    use pack_skills::kinds;
-
-    let world: Saved = vault.owner(
-        verbs::SAVE,
-        &save_args(skill_file("plover", "Count birds.")),
-        home(),
-    );
-    let mut args = load(&world);
-    let mut world_whole = false;
-    for &(place, whole, expected_records) in steps {
-        args.whole = whole;
-        let loaded: Loaded = vault.owner(verbs::LOAD, &args, place);
-        assert_eq!(loaded.run, args.run);
-        assert_eq!(loaded.skill, world.skill);
-        assert_eq!(loaded.hash, world.hash);
-        assert_eq!(loaded.whole, whole);
-
-        let mut records = 0;
-        let mut lookup = Vec::new();
-        for (_, row) in vault.rows_and_reopen() {
-            if row.kind == kinds::LOAD {
-                records += 1;
-            } else if row.kind == kinds::LOAD_ROW {
-                let seen: LoadSeen = row.read_in_form().unwrap();
-                lookup.push((row.place, seen.whole));
+    let world = home();
+    for (reopen, siblings) in [(false, false), (true, false), (true, true)] {
+        let mut v = installed();
+        let a = v.start_project("one", world.world);
+        let mut steps = vec![(world, false, 1)];
+        if siblings {
+            let b = v.start_project("two", world.world);
+            steps.extend([
+                (a, true, 2),
+                (b, true, 3),
+                (b, true, 3),
+                (world, true, 4),
+                (world, true, 4),
+                (a, true, 4),
+                (b, true, 4),
+            ]);
+        } else {
+            steps.extend([(a, false, 1), (a, true, 2)]);
+            if reopen {
+                steps.push((a, true, 2));
             }
         }
-        assert_eq!(
-            records, expected_records,
-            "load at {place:?}, whole={whole}"
+        let skill: Saved = v.owner(
+            verbs::SAVE,
+            &save_args(skill_file("plover", "Count birds.")),
+            world,
         );
-        world_whole |= place == home() && whole;
-        assert_eq!(lookup, [(home(), world_whole)]);
+        let mut args = load(&skill);
+        let mut expected = vec![(world, false)];
+        let mut world_whole = false;
+        for (i, &(at, whole, count)) in steps.iter().enumerate() {
+            args.whole = whole;
+            let loaded: Loaded = v.owner(verbs::LOAD, &args, at);
+            assert_eq!(
+                (loaded.run, loaded.skill, loaded.whole),
+                (args.run, skill.skill, whole)
+            );
+            assert_eq!(loaded.hash, skill.hash);
+            if expected.len() < count {
+                expected.push((at, whole));
+            }
+            world_whole |= at == world && whole;
+            if !reopen && i + 1 < steps.len() {
+                continue;
+            }
+            let mut records = Vec::new();
+            let mut lookup = Vec::new();
+            for (_, row) in v.rows_and_reopen() {
+                if row.kind == kinds::LOAD {
+                    let seen = load_record(&row);
+                    assert_eq!((seen.run, seen.skill), (args.run, skill.skill));
+                    records.push((row.place, seen.whole));
+                } else if row.kind == kinds::LOAD_ROW {
+                    let seen: LoadSeen = row.read_in_form().unwrap();
+                    lookup.push((row.place, seen.whole));
+                }
+            }
+            assert_eq!(records.len(), count);
+            assert!(expected.iter().all(|r| records.contains(r)));
+            assert_eq!(lookup, [(world, world_whole)]);
+        }
     }
-}
-
-#[test]
-fn b6b_load_fix_repeated_narrow_whole_load_is_idempotent_and_writes_no_second_record() {
-    let mut vault = installed();
-    let project_one = vault.start_project("one", home().world);
-    check_plover_loads(
-        &mut vault,
-        &[
-            (home(), false, 1),
-            (project_one, false, 1),
-            (project_one, true, 2),
-            (project_one, true, 2),
-        ],
-    );
-}
-
-#[test]
-fn b6b_load_fix_narrow_whole_load_followed_by_sibling_and_world_whole_loads_never_collides() {
-    let mut vault = installed();
-    let project_one = vault.start_project("one", home().world);
-    let project_two = vault.start_project("two", home().world);
-    check_plover_loads(
-        &mut vault,
-        &[
-            (home(), false, 1),
-            (project_one, true, 2),
-            (project_two, true, 3),
-            (project_two, true, 3),
-            (home(), true, 4),
-            (home(), true, 4),
-            (project_one, true, 4),
-            (project_two, true, 4),
-        ],
-    );
 }
 
 #[test]
@@ -519,7 +417,7 @@ fn no_project_life_move_can_touch_a_world_skill() {
         verbs::RESTORE,
         verbs::MARK_STALE,
     ] {
-        let answer = vault.owner_answer(verb, &version(&world), here);
+        let answer = vault.owner_answer(verb, &version(world.skill), here);
         assert_eq!(refused(answer).word, words::NO_SUCH_SKILL);
     }
 }
@@ -551,14 +449,14 @@ fn an_ordinary_world_skill_and_its_project_candidate_score_without_training() {
     };
     let result: FromTalkSaved = vault.owner(verbs::FROM_TALK, &args, home());
     let original = result.saved;
-    let _: Moved = vault.owner(verbs::ADMIT, &version(&original), home());
+    let _: Moved = vault.owner(verbs::ADMIT, &version(original.skill), home());
     hold_code(&mut vault);
     let change = ForkArgs {
         files: Some(vec![FilePart {
             path: "scripts/count.sh".into(),
             bytes: b"wc -m\n".to_vec(),
         }]),
-        ..fork(&original, "count-better")
+        ..fork(&original, None, "count-better")
     };
     let candidate: Saved = vault.owner(verbs::FORK, &change, here);
     assert_eq!(candidate.state, SkillState::Candidate);
@@ -709,9 +607,7 @@ fn a_recorded_trial_does_not_make_a_protected_skill_a_target() {
         case: trial.case,
     };
     let skills = body();
-    let cx = call_of_a_person(home(), vault.now(), Default::default());
-    let rows = Rows(vault.stored_rows().into_iter().collect());
-    let target = BodyAlone::new(&skills, cx, rows, []);
+    let target = target(&skills, &mut vault);
     let denial = target
         .call(&verbs::TARGET_RUN, encode(&request))
         .unwrap_err();

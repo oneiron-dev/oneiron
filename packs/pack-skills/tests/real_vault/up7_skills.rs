@@ -1,60 +1,119 @@
-//! Merge and split real versions and ask the experiment target about their stored lineage.
+//! Parent links, concurrent heads and campaign eligibility.
 
+use super::other_packs::{HUB_TAKE_SKILL, package, with_hub};
 use crate::gate::{
-    elsewhere, get, hold_code, home, installed, run, save_args, skill_file, skill_file_at,
+    add_numbers, admit, call, elsewhere, fork, get, hold_code, home, installed, key, run,
+    save_args, skill_file, skill_file_at, version,
 };
-use core_pack_api::base::hex;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes;
-use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome,
-    HookPoint, Pin, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, read_input,
-};
-use pack_skills::experiment_forms::{CompareRequest, Made, MakeRequest};
-use pack_skills::forms::{
-    CallArgs, ExpectedPackage, Fetched, FilePart, ForkArgs, HubTrust, Moved, Origin, Resolved,
-    SaveArgs, Saved, SkillState, Taken, Tier, VersionArgs,
-};
-use pack_skills::{
-    HUB_TAKER, HUB_TAKER_TAKE, PACK, SkillsBody, body, declaration, kinds, verbs, words,
-};
+use core_pack_api::base::{fingerprint::Id, hex};
+use core_pack_api::rows::{memory::TABLE_ENTITY, store::RowKey};
+use pack_skills::experiment_forms::{CompareRequest, Made, MakeRequest, Ran, RunRequest};
+use pack_skills::forms::*;
+use pack_skills::{SkillsBody, body, verbs, words};
 use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode};
-use proofs_host::{Build, Vault, decode, refused};
+use proofs_host::{Vault, decode, refused};
 
-fn fork(parent: &Saved, also: Option<&Saved>, name: &str) -> ForkArgs {
-    ForkArgs {
-        parent: parent.skill,
-        name: name.into(),
-        version: "1".into(),
-        file: None,
-        files: None,
-        also: also.map(|one| one.skill),
-    }
-}
-
-fn target<'a>(skills: &'a SkillsBody, vault: &mut Vault) -> BodyAlone<'a> {
+pub(super) fn target<'a>(skills: &'a SkillsBody, vault: &mut Vault) -> BodyAlone<'a> {
     let cx = call_of_a_person(home(), vault.now(), Default::default());
     let rows = Rows(vault.stored_rows().into_iter().collect());
     BodyAlone::new(skills, cx, rows, [])
 }
 
-fn request(parent: &Saved, change: &Saved) -> MakeRequest {
+fn request(root: &Saved, parent: &Saved, change: &Saved) -> MakeRequest {
     MakeRequest {
-        campaign: run(&parent.hash),
-        thing: RowKey::by_id(TABLE_ENTITY, parent.skill),
+        campaign: run(&root.hash),
+        thing: key(root),
         parents: vec![hex::decode(&parent.hash).unwrap()],
-        change: Some(RowKey::by_id(TABLE_ENTITY, change.skill)),
+        change: Some(key(change)),
     }
 }
 
-fn assert_descends(training: &BodyAlone<'_>, parent: &Saved, change: &Saved) {
-    let ask = request(parent, change);
-    let answer = training.call(&verbs::TARGET_MAKE, encode(&ask)).unwrap();
+fn descends(training: &BodyAlone<'_>, ask: &MakeRequest, change: &Saved) {
+    let answer = training.call(&verbs::TARGET_MAKE, encode(ask)).unwrap();
     let made: Made = decode(&answer.output);
-    assert_eq!(Some(made.version), ask.change);
+    assert_eq!(made.version, key(change));
     assert_eq!(hex::encode(&made.hash), change.hash);
+}
+
+pub(super) fn lineage(training: &BodyAlone<'_>, root: &Saved, parent: &Saved, change: &Saved) {
+    descends(training, &request(root, parent, change), change)
+}
+
+#[test]
+fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_in_use_and_both_newcomers_are_candidates()
+ {
+    use core_pack_api::decls::grant::{Holder, Reach};
+    let mut here = installed();
+    let writer = here.let_in("Writer", Some(home()));
+    here.give(
+        Holder::person(writer.person),
+        None,
+        &[verbs::ADMIT],
+        Reach::At(home()),
+    );
+    let writer = Some(writer.key);
+    let [shared, alone] = ["triage-inbox", "sort-piles"].map(|name| {
+        let args = save_args(skill_file(name, "Sort the mail."));
+        let saved: Saved = here.owner(verbs::SAVE, &args, home());
+        assert_eq!(saved.state, SkillState::InUse);
+        saved.skill
+    });
+    hold_code(&mut here);
+    let mut there = here.pair_a_second_machine();
+    here.give_a_full_copy(&mut there);
+    there.reopen();
+    let mut rivals = Vec::new();
+    for (vault, label) in [(&mut here, "2.0.0"), (&mut there, "3.0.0")] {
+        for name in ["triage-inbox", "plain-advice"] {
+            let mut args = save_args(skill_file_at(name, label, "Sort the mail."));
+            args.files.push(FilePart {
+                path: "scripts/sort.sh".into(),
+                bytes: b"sort\n".to_vec(),
+            });
+            let saved: Saved = vault.done_by(writer, verbs::SAVE, &args, home());
+            assert_eq!(saved.state, SkillState::Candidate);
+            let moved: Moved = vault.done_by(writer, verbs::ADMIT, &version(saved.skill), home());
+            assert_eq!(moved.state, SkillState::InUse);
+            rivals.push(saved.skill);
+        }
+        let prior: Got = vault.done_by(
+            writer,
+            verbs::GET,
+            &GetArgs {
+                skill: shared,
+                text: false,
+            },
+            home(),
+        );
+        assert_eq!(prior.seen.state, SkillState::Replaced);
+    }
+    here.exchange_with(&mut there);
+    for vault in [&mut here, &mut there] {
+        for (ids, state) in [
+            (&[shared, alone][..], SkillState::InUse),
+            (&rivals[..], SkillState::Candidate),
+        ] {
+            for &skill in ids {
+                let got: Got =
+                    vault.done_by(writer, verbs::GET, &GetArgs { skill, text: false }, home());
+                assert_eq!((got.seen.skill, got.seen.state), (skill, state));
+            }
+            let list = if state == SkillState::InUse {
+                ListArgs::default()
+            } else {
+                ListArgs {
+                    states: vec![state],
+                    ..Default::default()
+                }
+            };
+            let seen: Vec<SkillSeen> = vault.done_by(writer, verbs::LIST, &list, home());
+            assert_eq!(seen.len(), ids.len());
+            assert!(ids.iter().all(|id| {
+                seen.iter()
+                    .any(|one| one.skill == *id && one.state == state)
+            }));
+        }
+    }
 }
 
 #[test]
@@ -124,50 +183,109 @@ fn up7_two_parent_fork_descends_from_both_campaigns_and_archives_replaced_skill(
     assert_eq!(archived.also, None);
 
     // Archiving one parent does not cut either campaign off from the merge.
+    let child: Saved = vault.owner(verbs::FORK, &fork(&merged, None, "daily"), home());
     let skills = body();
     let training = target(&skills, &mut vault);
-    for parent in [&a, &b] {
-        assert_descends(&training, parent, &merged);
+    for root in [&a, &b] {
+        lineage(&training, root, root, &merged);
+        lineage(&training, root, &merged, &child);
     }
-    vault.reopen();
-    let restore = VersionArgs {
-        skill: b.skill,
-        replaced_by: None,
+    let mut ask = request(&a, &a, &child);
+    ask.parents.push(hex::decode(&merged.hash).unwrap());
+    descends(&training, &ask, &child);
+    for (root, parent, change, word) in [
+        (&a, &a, None, words::NOT_A_FORK),
+        (&a, &a, Some(key(&a)), words::NOT_A_FORK),
+        (&a, &a, Some(key(&child)), words::NOT_A_FORK),
+        (&a, &b, Some(key(&b)), words::NO_SUCH_SKILL),
+        (
+            &a,
+            &a,
+            Some(RowKey::by_id(TABLE_ENTITY, run("missing"))),
+            words::NO_SUCH_SKILL,
+        ),
+        (&merged, &a, Some(key(&a)), words::NO_SUCH_SKILL),
+    ] {
+        let ask = MakeRequest {
+            change,
+            ..request(root, parent, &child)
+        };
+        let denial = training
+            .call(&verbs::TARGET_MAKE, encode(&ask))
+            .unwrap_err();
+        assert_eq!(denial.word, word);
+    }
+    let unrelated = CompareRequest {
+        thing: key(&a),
+        version: hex::decode(&b.hash).unwrap(),
     };
-    let back: Moved = vault.owner(verbs::RESTORE, &restore, home());
+    let denial = training
+        .call(&verbs::TARGET_COMPARE, encode(&unrelated))
+        .unwrap_err();
+    assert_eq!(denial.word, words::NO_SUCH_SKILL);
+    vault.reopen();
+    let back: Moved = vault.owner(verbs::RESTORE, &version(b.skill), home());
     assert_eq!(back.state, b.state);
     assert_eq!(get(&mut vault, b.skill).replaced_by, None);
 }
 
-#[test]
-fn up7_protected_second_parent_cannot_be_smuggled_into_campaign() {
-    let mut vault = installed();
-    let first = save_args(skill_file("urgent", "Sort urgent mail."));
-    let second = SaveArgs {
-        protected: true,
-        ..save_args(skill_file("private", "Sort private mail."))
+fn protected(training: &BodyAlone<'_>, root: &Saved, parent: &Saved, change: &Saved) {
+    let ask = request(root, parent, change);
+    let compare = CompareRequest {
+        thing: key(root),
+        version: hex::decode(&change.hash).unwrap(),
     };
-    let a: Saved = vault.owner(verbs::SAVE, &first, home());
-    let b: Saved = vault.owner(verbs::SAVE, &second, home());
-    let merged: Saved = vault.owner(verbs::FORK, &fork(&a, Some(&b), "inbox"), home());
-    let child: Saved = vault.owner(verbs::FORK, &fork(&merged, None, "daily"), home());
+    for (verb, input) in [
+        (verbs::TARGET_MAKE, encode(&ask)),
+        (verbs::TARGET_COMPARE, encode(&compare)),
+    ] {
+        assert_eq!(
+            training.call(&verb, input).unwrap_err().word,
+            words::PROTECTED
+        );
+    }
+}
+
+#[test]
+fn a_protected_branch_excludes_the_entire_lineage_even_when_marked_later() {
+    let mut vault = installed();
+    let save = |v: &mut Vault, name, protected| -> Saved {
+        let label = if protected { "1.0.1" } else { "1.0.0" };
+        let mut args = save_args(skill_file_at(name, label, "Sort private mail."));
+        args.protected = protected;
+        v.owner(verbs::SAVE, &args, home())
+    };
+    let a = save(&mut vault, "urgent", false);
+    let b = save(&mut vault, "private", true);
+    let merge: Saved = vault.owner(verbs::FORK, &fork(&a, Some(&b), "inbox"), home());
+    let reverse: Saved = vault.owner(verbs::FORK, &fork(&b, Some(&a), "reverse"), home());
+    let child: Saved = vault.owner(verbs::FORK, &fork(&merge, None, "daily"), home());
+    for one in [&merge, &reverse] {
+        assert!(get(&mut vault, one.skill).seen.protected);
+    }
     let skills = body();
     let training = target(&skills, &mut vault);
-    // Starting another campaign at the merge must not hide its protected ancestor either.
-    for (root, change) in [(&a, &merged), (&merged, &child)] {
-        let ask = request(root, change);
-        let denial = training
-            .call(&verbs::TARGET_MAKE, encode(&ask))
-            .unwrap_err();
-        assert_eq!(denial.word, words::PROTECTED);
-        let compare = CompareRequest {
-            thing: ask.thing,
-            version: hex::decode(&change.hash).unwrap(),
-        };
-        let denial = training
-            .call(&verbs::TARGET_COMPARE, encode(&compare))
-            .unwrap_err();
-        assert_eq!(denial.word, words::PROTECTED);
+    for (root, parent, change) in [
+        (&a, &a, &merge),
+        (&merge, &merge, &child),
+        (&a, &merge, &child),
+    ] {
+        protected(&training, root, parent, change);
+    }
+    vault.reopen();
+    vault.erase(&key(&b), home());
+    assert!(get(&mut vault, merge.skill).seen.protected);
+
+    let open = save(&mut vault, "open", false);
+    let before: Saved = vault.owner(verbs::FORK, &fork(&a, Some(&open), "before"), home());
+    assert!(!get(&mut vault, before.skill).seen.protected);
+    save(&mut vault, "open", true);
+    assert!(get(&mut vault, open.skill).seen.protected);
+    let after: Saved = vault.owner(verbs::FORK, &fork(&a, Some(&open), "after"), home());
+    assert!(get(&mut vault, after.skill).seen.protected);
+    let training = target(&skills, &mut vault);
+    for change in [&merge, &before, &after] {
+        protected(&training, &a, &a, change);
     }
 }
 
@@ -201,112 +319,16 @@ fn up7_split_creates_two_narrower_intent_forks_descending_from_parent() {
     let skills = body();
     let training = target(&skills, &mut vault);
     for branch in branches {
-        assert_descends(&training, &parent, &branch);
+        lineage(&training, &parent, &parent, &branch);
     }
-}
-
-const TEST_HUB: Name = Name::new("hubs");
-const HUB_TAKE_SKILL: Name = Name::new("hubs.take_skill");
-const HUB_ROWS: Name = Name::new("hubs.rows");
-
-fn hub_decl() -> Declaration {
-    use pack_skills::forms::names as form;
-    let mut d = Declaration::new(TEST_HUB, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
-        name: HUB_ROWS,
-        guarded: false,
-    }];
-    let op = PortOperation::new(HUB_TAKER_TAKE, Reach::Inside, form::FETCHED, form::TAKEN);
-    let port = PortDecl::new(HUB_TAKER, form::FETCHED, form::TAKEN).with(op);
-    d.ports_offered = vec![port];
-    let take = VerbDecl::write(
-        HUB_TAKE_SKILL,
-        form::FETCHED,
-        form::TAKEN,
-        classes::REVERSIBLE_WORK,
-        Undo::Unstated,
-        &[HUB_ROWS],
-    )
-    .calling(HUB_TAKER, HUB_TAKER_TAKE);
-    d.verbs = vec![take];
-    d
-}
-
-struct HubBody(Declaration);
-
-impl CompiledBody for HubBody {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-    fn call(
-        &self,
-        _name: &Name,
-        cx: &ActContext,
-        _view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let fetched = read_input(&self.0.verbs[0], &cx.place, input)?.args;
-        let call = PortCall::new(HUB_TAKER, HUB_TAKER_TAKE).filled_by(PACK);
-        let bytes = core.call_port(&call, &fetched, None).answered()?;
-        Ok(Answer {
-            output: bytes,
-            ..Answer::default()
-        })
-    }
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-fn installed_with_hub() -> Vault {
-    let hub = hub_decl();
-    let mut vault = Vault::open(
-        Build::default()
-            .with_pack(declaration(), body())
-            .with_pack(hub.clone(), HubBody(hub.clone())),
-    );
-    vault.install(&declaration());
-    vault.install(&hub);
-    vault
 }
 
 #[test]
 fn up7_fix_hold_merged_callable_inherits_foreign_tier_in_either_parent_order() {
-    let mut vault = installed_with_hub();
+    let mut vault = with_hub(body());
 
     // Take a hub skill through `verbs::TAKE_FETCHED` (`Origin::FromHub`).
-    let hub_md = concat!(
-        "---\n",
-        "name: hub-math\n",
-        "description: Hub math helper.\n",
-        "version: 1.0.0\n",
-        "---\n",
-        "# Hub math\n",
-        "Add numbers.\n",
-    );
-    let fetched = Fetched {
-        kind: kinds::SKILL,
-        bytes: hub_md.as_bytes().to_vec(),
-        files: Vec::new(),
-        content_hash: "a".repeat(64),
-        hub_ref: "quill:skills/hub-math".into(),
-        trust: HubTrust::Community,
-        scan: None,
-        advisory_ids: Vec::new(),
-        expected: Some(ExpectedPackage {
-            name: "hub-math".into(),
-            description: "Hub math helper.".into(),
-            version: Some("1.0.0".into()),
-        }),
-    };
+    let fetched = package("hub-math", "Hub math helper.", "1.0.0");
     let taken: Taken = vault.owner(HUB_TAKE_SKILL, &fetched, home());
     assert_eq!(
         get(&mut vault, taken.version).seen.origin,
@@ -324,222 +346,113 @@ fn up7_fix_hold_merged_callable_inherits_foreign_tier_in_either_parent_order() {
     assert_eq!(get(&mut vault, local.skill).seen.origin, Origin::Written);
     hold_code(&mut vault);
 
-    let callable_file = |name: &str| {
-        format!(
-            concat!(
-                "---\n",
-                "name: {}\n",
-                "description: Adds two numbers.\n",
-                "role: callable\n",
-                "call:\n",
-                "  reference: run.js\n",
-                "  arguments: {{\"a\":\"number\",\"b\":\"number\"}}\n",
-                "  returns: \"number\"\n",
-                "---\n",
-                "Call it with a and b.\n",
-            ),
-            name,
-        )
-    };
-    let program = || {
-        vec![FilePart {
-            path: "run.js".into(),
-            bytes: b"return skillArgs.a + skillArgs.b;\n".to_vec(),
-        }]
-    };
-    let admit = |vault: &mut Vault, saved: &Saved| {
-        assert_eq!(saved.state, SkillState::Candidate);
-        let moved: Moved = vault.owner(
-            verbs::ADMIT,
-            &VersionArgs {
-                skill: saved.skill,
-                replaced_by: None,
-            },
-            home(),
-        );
-        assert_eq!(moved.state, SkillState::InUse);
-    };
-    let call_of = |saved: &Saved| CallArgs {
-        skill: saved.skill,
-        hash: saved.hash.clone(),
-        arguments: "{\"a\":1,\"b\":2}".into(),
-    };
-
-    // Merge in BOTH orders: (parent: local, also: hub) and (parent: hub, also: local).
-    let local_then_hub: Saved = vault.owner(
-        verbs::FORK,
-        &ForkArgs {
-            parent: local.skill,
-            name: "merge-local-hub".into(),
+    let merge = |v: &mut Vault, parent: Id, also: Id, name: &str, tier| {
+        let add = add_numbers(name);
+        let args = ForkArgs {
+            parent,
+            also: Some(also),
+            name: name.into(),
             version: "1.0.0".into(),
-            file: Some(callable_file("merge-local-hub")),
-            files: Some(program()),
-            also: Some(taken.version),
-        },
-        home(),
+            file: Some(add.file),
+            files: Some(add.files),
+        };
+        let saved: Saved = v.owner(verbs::FORK, &args, home());
+        admit(v, &saved);
+        assert_eq!(get(v, saved.skill).seen.origin, Origin::Written);
+        let args = call(&saved, r#"{"a":1,"b":2}"#);
+        let resolved: Resolved = v.owner(verbs::CALL, &args, home());
+        assert_eq!(resolved.tier, tier);
+        args
+    };
+    let left = merge(
+        &mut vault,
+        local.skill,
+        taken.version,
+        "merge-local-hub",
+        Tier::Foreign,
     );
-    admit(&mut vault, &local_then_hub);
-    assert_eq!(
-        get(&mut vault, local_then_hub.skill).seen.origin,
-        Origin::Written
+    let right = merge(
+        &mut vault,
+        taken.version,
+        local.skill,
+        "merge-hub-local",
+        Tier::Foreign,
     );
-
-    let hub_then_local: Saved = vault.owner(
-        verbs::FORK,
-        &ForkArgs {
-            parent: taken.version,
-            name: "merge-hub-local".into(),
-            version: "1.0.0".into(),
-            file: Some(callable_file("merge-hub-local")),
-            files: Some(program()),
-            also: Some(local.skill),
-        },
-        home(),
-    );
-    admit(&mut vault, &hub_then_local);
-    assert_eq!(
-        get(&mut vault, hub_then_local.skill).seen.origin,
-        Origin::Written
-    );
-
-    let resolved_lh: Resolved = vault.owner(verbs::CALL, &call_of(&local_then_hub), home());
-    assert_eq!(resolved_lh.tier, Tier::Foreign);
-    let resolved_hl: Resolved = vault.owner(verbs::CALL, &call_of(&hub_then_local), home());
-    assert_eq!(resolved_hl.tier, Tier::Foreign);
-
-    // Two-parent local diamond merge (root -> a, root -> b, fork(a, also: b)) resolves Tier::Native.
     let root: Saved = vault.owner(
         verbs::SAVE,
         &save_args(skill_file("diamond-root", "Shared local root.")),
         home(),
     );
-    let branch_a: Saved = vault.owner(verbs::FORK, &fork(&root, None, "diamond-a"), home());
-    let branch_b: Saved = vault.owner(verbs::FORK, &fork(&root, None, "diamond-b"), home());
-    let diamond: Saved = vault.owner(
-        verbs::FORK,
-        &ForkArgs {
-            parent: branch_a.skill,
-            name: "diamond-callable".into(),
-            version: "1.0.0".into(),
-            file: Some(callable_file("diamond-callable")),
-            files: Some(program()),
-            also: Some(branch_b.skill),
-        },
-        home(),
+    let a: Saved = vault.owner(verbs::FORK, &fork(&root, None, "diamond-a"), home());
+    let b: Saved = vault.owner(verbs::FORK, &fork(&root, None, "diamond-b"), home());
+    let diamond = merge(
+        &mut vault,
+        a.skill,
+        b.skill,
+        "diamond-callable",
+        Tier::Native,
     );
-    admit(&mut vault, &diamond);
-    let resolved_diamond: Resolved = vault.owner(verbs::CALL, &call_of(&diamond), home());
-    assert_eq!(resolved_diamond.tier, Tier::Native);
-
-    // Erasing the `also` parent causes `verbs::CALL` to refuse with `words::NOT_CALLABLE`.
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, branch_b.skill), home());
-    let diamond_missing = refused(vault.owner_answer(verbs::CALL, &call_of(&diamond), home()));
-    assert_eq!(diamond_missing.word, words::NOT_CALLABLE);
-
+    vault.erase(&key(&b), home());
+    let denial = refused(vault.owner_answer(verbs::CALL, &diamond, home()));
+    assert_eq!(denial.word, words::NOT_CALLABLE);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, taken.version), home());
-    let hub_missing = refused(vault.owner_answer(verbs::CALL, &call_of(&local_then_hub), home()));
-    assert_eq!(hub_missing.word, words::NOT_CALLABLE);
+    for args in [left, right] {
+        assert_eq!(
+            refused(vault.owner_answer(verbs::CALL, &args, home())).word,
+            words::NOT_CALLABLE
+        );
+    }
 }
 
 #[test]
-fn up7_fix_hold_protected_second_parent_marks_fork_at_birth_and_after_fork() {
+fn an_identical_hash_in_an_unrelated_line_with_missing_ancestors_cannot_steal_a_trial() {
     let mut vault = installed();
-
-    // (1) At birth, order-independent: (unprotected parent, protected also) AND (protected parent, unprotected also).
-    let plain: Saved = vault.owner(
-        verbs::SAVE,
-        &save_args(skill_file("plain-base", "Plain rules.")),
-        home(),
-    );
-    let guarded: Saved = vault.owner(
-        verbs::SAVE,
-        &SaveArgs {
-            protected: true,
-            ..save_args(skill_file("guarded-base", "Protected rules."))
-        },
-        home(),
-    );
-    let unprot_then_prot: Saved = vault.owner(
-        verbs::FORK,
-        &fork(&plain, Some(&guarded), "merge-plain-guarded"),
-        home(),
-    );
-    let prot_then_unprot: Saved = vault.owner(
-        verbs::FORK,
-        &fork(&guarded, Some(&plain), "merge-guarded-plain"),
-        home(),
-    );
-    assert!(get(&mut vault, unprot_then_prot.skill).seen.protected);
-    assert!(get(&mut vault, prot_then_unprot.skill).seen.protected);
-
-    // Also verify `fold_tier` on the second parent: v1 unprotected, v2 of same name protected -> fork(plain, also: v1) is protected at birth.
-    let folded_v1: Saved = vault.owner(
-        verbs::SAVE,
-        &save_args(skill_file_at("folded-second", "1.0.0", "Initial.")),
-        home(),
-    );
-    let _folded_v2: Saved = vault.owner(
-        verbs::SAVE,
-        &SaveArgs {
-            protected: true,
-            ..save_args(skill_file_at("folded-second", "1.0.1", "Marked protected."))
-        },
-        home(),
-    );
-    let from_folded_also: Saved = vault.owner(
-        verbs::FORK,
-        &fork(&plain, Some(&folded_v1), "merge-folded-second"),
-        home(),
-    );
-    assert!(get(&mut vault, from_folded_also.skill).seen.protected);
-
-    // Erasing the protected second parent cannot strip protection from its fork.
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, guarded.skill), home());
-    assert!(get(&mut vault, unprot_then_prot.skill).seen.protected);
-
-    // (2) Marking `also` protected *after* a merge still refuses TARGET_MAKE and TARGET_COMPARE with PROTECTED.
-    let open_a: Saved = vault.owner(
-        verbs::SAVE,
-        &save_args(skill_file_at("open-a", "1.0.0", "Open A.")),
-        home(),
-    );
-    let open_b: Saved = vault.owner(
-        verbs::SAVE,
-        &save_args(skill_file_at("open-b", "1.0.0", "Open B.")),
-        home(),
-    );
-    let merged_before_mark: Saved = vault.owner(
-        verbs::FORK,
-        &fork(&open_a, Some(&open_b), "open-merged"),
-        home(),
-    );
-    assert!(!get(&mut vault, merged_before_mark.skill).seen.protected);
-
-    let _open_b_marked: Saved = vault.owner(
-        verbs::SAVE,
-        &SaveArgs {
-            protected: true,
-            ..save_args(skill_file_at("open-b", "1.0.1", "Protected later."))
-        },
-        home(),
-    );
-    assert!(get(&mut vault, open_b.skill).seen.protected);
-
+    let project = vault.start_project("local", home().world);
+    let campaign = run("counting");
+    let case = vault.keep_record("How many?", home());
+    let lines = [home(), project].map(|at| {
+        let [old, root, next] = ["1", "2", "3"].map(|v| -> Saved {
+            vault.owner(
+                verbs::SAVE,
+                &save_args(skill_file_at("count", v, "Count mail.")),
+                at,
+            )
+        });
+        let outputs = [&root, &next].map(|saved| {
+            let output = vault.keep_record("three", at);
+            let trial = RecordOutputArgs {
+                campaign,
+                skill: saved.skill,
+                case: case.clone(),
+                output: output.clone(),
+                measures: vec![],
+            };
+            let _: OutputRecorded = vault.owner(verbs::RECORD_OUTPUT, &trial, at);
+            output
+        });
+        (old, root, next, outputs)
+    });
+    assert_ne!(lines[0].1.skill, lines[1].1.skill);
+    assert_ne!(lines[0].2.skill, lines[1].2.skill);
+    assert_eq!(lines[0].2.hash, lines[1].2.hash);
+    assert_ne!(lines[0].3, lines[1].3);
     let skills = body();
-    let training = target(&skills, &mut vault);
-    for (root, change) in [(&open_a, &merged_before_mark), (&plain, &unprot_then_prot)] {
-        let ask = request(root, change);
-        let make_denial = training
-            .call(&verbs::TARGET_MAKE, encode(&ask))
-            .unwrap_err();
-        assert_eq!(make_denial.word, words::PROTECTED);
-        let compare = CompareRequest {
-            thing: ask.thing,
-            version: hex::decode(&change.hash).unwrap(),
-        };
-        let compare_denial = training
-            .call(&verbs::TARGET_COMPARE, encode(&compare))
-            .unwrap_err();
-        assert_eq!(compare_denial.word, words::PROTECTED);
+    let mut training = target(&skills, &mut vault);
+    training.cx.place = project;
+    for (old, _, _, _) in &lines {
+        training.rows.0.remove(&key(old)).unwrap();
+    }
+    for (_, root, next, outputs) in &lines {
+        lineage(&training, root, root, next);
+        for (version, expected) in [root, next].into_iter().zip(outputs) {
+            let ask = RunRequest {
+                campaign,
+                case: case.clone(),
+                thing: key(root),
+                version: hex::decode(&version.hash).unwrap(),
+            };
+            let answer = training.call(&verbs::TARGET_RUN, encode(&ask)).unwrap();
+            assert_eq!(decode::<Ran>(&answer.output).output, *expected);
+        }
     }
 }

@@ -324,11 +324,6 @@ fn peers_at(view: &dyn View, place: &Place, id: Id) -> Option<(Version, Vec<Vers
     Some((versions.remove(index), versions))
 }
 
-#[cfg(test)]
-pub(crate) fn version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
-    peers_at(view, place, id).map(|(version, _)| version)
-}
-
 fn read_version(view: &dyn View, id: Id, includes: impl Fn(&Place) -> bool) -> Option<Version> {
     let row = view
         .get(&skill_key(id))

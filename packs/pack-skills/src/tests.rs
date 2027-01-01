@@ -172,9 +172,6 @@ fn a_skill_file_reads_its_fields_and_refuses_what_it_does_not_know() {
     assert_eq!(read_skill_file(&callable.replace("role: callable\n", "")), Err(SkillFileFault("a callable names its call, and only a callable does")));
 }
 
-/// The undo `skills.mark_stale` declares is true (the old lifecycle's documented reversal `Stale -> Active`, the
-/// owner's, in `write_envelope/skill_record/lifecycle.rs`; `skill_convert/stale.rs`: a fresh episode replaces the
-/// note of the one the owner reversed). The rule alone: no birth writes a source yet, so no verb reaches it.
 #[test]
 fn a_persons_restore_brings_a_stale_version_back_while_its_source_is_gone_and_one_more_lost_source_makes_it_stale_again() {
     use crate::life::{restores_stale, stale_by_sources};
@@ -205,7 +202,7 @@ fn a_protected_skill_is_not_a_target_and_a_missing_mark_is_never_read_as_standar
 #[test]
 fn the_hash_of_one_file_is_the_hash_the_core_pins_a_declared_file_by_and_a_changed_byte_moves_it() {
     let pinned = core_pack_api::FileDecl::of("skills/triage-inbox/SKILL.md", TRIAGE.as_bytes()).hash;
-    let hex: String = pinned.0.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = core_pack_api::base::hex::encode(&pinned.0);
     assert_eq!(content_hash(TRIAGE, &[]), hex);
     assert_ne!(content_hash(&TRIAGE.replace("ten", "two"), &[]), hex);
     let part = |path: &str, bytes: &[u8]| FilePart { path: path.into(), bytes: bytes.to_vec() };
@@ -215,157 +212,96 @@ fn the_hash_of_one_file_is_the_hash_the_core_pins_a_declared_file_by_and_a_chang
     assert_ne!(content_hash(TRIAGE, &[a]), content_hash(TRIAGE, &[part("c.txt", b"one")]), "a file's path is part of the tree");
 }
 
-/// The hook `skills.admit.ask_on_more_needs`, on a bench: through the base host its ask and Check-in's own hold of
-/// an agent's write are one ask, so the hook's own answer is proved here, over rows as the body stores them.
+
+// A held admit can combine several checks. Observe this hook alone over real saved versions.
 mod hook_bench {
-    use crate::body::{FIELD, Meta, skill_key, state_key};
-    use crate::forms::{Needs, Origin, Role, SkillState, StateRow, VersionArgs};
-    use crate::{HOOK_ASK_ON_MORE_NEEDS, body, declaration, keys, kinds, verbs};
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-    use core_pack_api::base::register::Name;
-    use core_pack_api::decls::grant::{Holder, HolderKind};
+    use crate::forms::{SaveArgs, Saved, SkillState, VersionArgs};
+    use crate::{HOOK_ASK_ON_MORE_NEEDS, body, declaration, keys, verbs};
     use core_pack_api::decls::setting::Value;
-    use core_pack_api::rows::memory::EntityBody;
-    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-    use core_pack_api::rows::store::{Draft, Row, RowKey, Stamp, View};
-    use core_pack_api::{ActContext, ActInput, CompiledBody, HookOutcome, HookPoint, OutcomeKind, Phase, check_outcomes};
-    use std::collections::BTreeMap;
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::{CompiledBody, HookOutcome, HookPoint, OutcomeKind, Phase, check_outcomes};
+    use proofs_host::{
+        Build, Vault,
+        models::{Rows, call_of_a_person, id},
+        openings::plain,
+    };
 
-    const TEST: Purpose = Purpose::new("skills.hook_bench");
-
-    struct Rows(BTreeMap<RowKey, Row>);
-
-    impl View for Rows {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.0.get(key).cloned()
-        }
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.0.iter().filter(|(key, _)| &key.table == table && key.key.starts_with(prefix)).map(|(key, row)| (key.key.clone(), row.clone())).collect()
-        }
-        fn seq(&self) -> u64 {
-            0
-        }
-    }
-
-    fn place() -> Place {
-        Place::whole_world(Id::of(TEST, &[b"a workshop"]))
-    }
-
-    fn version(rows: &mut Rows, name: &str, number: u8, tools: &[&str], state: SkillState) -> Id {
-        version_after(rows, name, number, tools, state, None)
-    }
-
-    fn version_after(rows: &mut Rows, name: &str, number: u8, tools: &[&str], state: SkillState, earlier: Option<Id>) -> Id {
-        let id = Id::of(TEST, &[&[number]]);
-        let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
-        let needs = Needs { allowed_tools: tools.iter().map(|tool| (*tool).to_owned()).collect(), ..Needs::default() };
-        let meta = Meta {
-            version: number.to_string(),
-            description: "one line".into(),
-            hash: "0".repeat(64),
-            intent: None,
-            goal_key: None,
-            goal_revision: None,
-            continues: None,
-            parent: None,
-            role: Role::Knowledge,
-            needs,
-            origin: Origin::Written,
-            protected: None,
-            call: None,
-            fit: String::new(),
-            also: None,
+    #[test]
+    fn the_hook_before_an_admit_asks_only_for_a_candidate_that_names_more_needs_and_only_while_the_setting_is_on()
+     {
+        let place = Place::whole_world(id("workshop"));
+        let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
+        v.install(&declaration());
+        v.never_ask_for_reversible_work();
+        let agent = v.let_in_agent("Writer", Some(place));
+        let mut save = |name, version, tools: &[&str], state| {
+            let tools = serde_json::to_string(tools).unwrap();
+            let file = format!(
+                "---\nname: {name}\ndescription: Sort mail.\nversion: {version}\nallowed-tools: {tools}\n---\nSort.\n"
+            );
+            let who = (state == SkillState::Candidate).then_some(agent.key);
+            let args = SaveArgs {
+                file,
+                ..Default::default()
+            };
+            let saved: Saved = v.done_by(who, verbs::SAVE, &args, place);
+            assert_eq!(saved.state, state);
+            saved.skill
         };
-        let entity = EntityBody::new(kinds::SKILL, name).with(FIELD, crate::body::field_of(&meta));
-        rows.0.insert(skill_key(id), Row::new(kinds::SKILL, place(), stamp, postcard::to_allocvec(&entity).expect("plain data")));
-        let standing = StateRow {
-            state,
-            since: Moment(1),
-            by: id,
-            earlier,
-            before: None,
-            hits: 0,
-            gone_seen: 0,
-            replaced_by: None,
-        };
-        let (key, row) = Draft::in_form(state_key(id), kinds::STATE, place(), &standing).expect("the stored form").stamped(&stamp);
-        rows.0.insert(key, row);
-        id
-    }
-
-    /// The hook's answer with the Setting at `setting_on` (`None`: switched on, as an Owner does it).
-    fn asked(rows: &Rows, candidate: Id, setting_on: Option<bool>) -> Vec<HookOutcome> {
-        let on = Value::Bool(setting_on.unwrap_or(true));
-        asked_with(rows, candidate, [(keys::ASK_ON_MORE_NEEDS, on)].into())
-    }
-
-    fn asked_with(rows: &Rows, candidate: Id, settings: BTreeMap<Name, Value>) -> Vec<HookOutcome> {
-        let agent = Holder {
-            kind: HolderKind::Person,
-            id: Id::of(TEST, &[b"an agent"]),
-        };
-        let cx = ActContext { actor: agent, for_whom: agent, place: place(), settings, at: Moment(2), act: Id::of(TEST, &[b"an act"]), scope: ScopeValue::nothing(agent.id, Moment(2)) };
-        // The Gate hands a hook the call's whole input frame.
-        let frame = ActInput {
-            args: postcard::to_allocvec(&VersionArgs {
-                skill: candidate,
+        use SkillState::{Candidate, InUse};
+        let read = ["mail.message.list"];
+        save("triage-inbox", 1, &read, InUse);
+        let same = save("triage-inbox", 2, &read, Candidate);
+        let wider = save(
+            "triage-inbox",
+            3,
+            &["mail.message.list", "mail.message.send"],
+            Candidate,
+        );
+        let first = save("sort-piles", 1, &read, Candidate);
+        let empty = save("plain-advice", 1, &[], Candidate);
+        let at = v.now();
+        let rows = Rows(v.stored_rows().into_iter().collect());
+        let hook = declaration()
+            .hooks
+            .into_iter()
+            .find(|h| h.name == HOOK_ASK_ON_MORE_NEEDS)
+            .unwrap();
+        use OutcomeKind::{Ask, Continue};
+        for (skill, setting, expected) in [
+            (same, Some(true), Continue),
+            (wider, Some(true), Ask),
+            (first, Some(true), Ask),
+            (empty, Some(true), Continue),
+            (wider, Some(false), Continue),
+            (wider, None, Continue),
+            (id("no such version"), Some(true), Continue),
+        ] {
+            let settings = setting
+                .map(|on| (keys::ASK_ON_MORE_NEEDS, Value::Bool(on)))
+                .into_iter()
+                .collect();
+            let cx = call_of_a_person(place, at, settings);
+            let args = plain(&VersionArgs {
+                skill,
                 replaced_by: None,
             })
-            .expect("plain data"),
-            ..ActInput::default()
+            .encode();
+            let point = HookPoint {
+                verb: verbs::ADMIT,
+                phase: Phase::Before,
+                args,
+                result: None,
+            };
+            let outcomes = body().hook(&hook.name, &cx, &rows, &point).unwrap();
+            check_outcomes(&hook, &outcomes).unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].kind(), expected);
+            if let HookOutcome::Ask { question } = &outcomes[0] {
+                assert!(question.contains("skills.admit.ask_on_more_needs"));
+                assert!(!question.contains("mail.message.send") && !question.contains("triage"));
+            }
         }
-        .encode();
-        let point = HookPoint { verb: verbs::ADMIT, phase: Phase::Before, args: frame, result: None };
-        let outcomes = body().hook(&HOOK_ASK_ON_MORE_NEEDS, &cx, rows, &point).expect("the hook answers");
-        let declared = declaration().hooks.into_iter().find(|hook| hook.name == HOOK_ASK_ON_MORE_NEEDS).expect("the hook is declared");
-        check_outcomes(&declared, &outcomes).expect("the hook answers only what it declared");
-        outcomes
-    }
-
-    #[test]
-    fn the_hook_before_an_admit_asks_only_for_a_candidate_that_names_more_needs_and_only_while_the_setting_is_on() {
-        let mut rows = Rows(BTreeMap::new());
-        let _in_use = version(&mut rows, "triage-inbox", 1, &["mail.message.list"], SkillState::InUse);
-        let same = version(&mut rows, "triage-inbox", 2, &["mail.message.list"], SkillState::Candidate);
-        let wider = version(&mut rows, "triage-inbox", 3, &["mail.message.list", "mail.message.send"], SkillState::Candidate);
-        let first_of_its_name = version(&mut rows, "sort-piles", 4, &["mail.message.list"], SkillState::Candidate);
-        let needs_nothing = version(&mut rows, "plain-advice", 5, &[], SkillState::Candidate);
-        let kinds_of = |outcomes: Vec<HookOutcome>| outcomes.iter().map(HookOutcome::kind).collect::<Vec<_>>();
-        assert_eq!(kinds_of(asked(&rows, same, None)), [OutcomeKind::Continue], "no more needs than the version in use: no ask");
-        assert_eq!(kinds_of(asked(&rows, wider, None)), [OutcomeKind::Ask], "one need more: a person is asked");
-        assert_eq!(kinds_of(asked(&rows, first_of_its_name, None)), [OutcomeKind::Ask], "no version in use: any need is a widening");
-        assert_eq!(kinds_of(asked(&rows, needs_nothing, None)), [OutcomeKind::Continue]);
-        assert_eq!(kinds_of(asked(&rows, wider, Some(false))), [OutcomeKind::Continue], "the Setting is off: nobody is asked");
-        assert_eq!(kinds_of(asked(&rows, Id::of(TEST, &[b"no such version"]), None)), [OutcomeKind::Continue], "a version that is not shown is the verb's to refuse");
-        let nothing_set = asked_with(&rows, wider, BTreeMap::new());
-        assert_eq!(
-            kinds_of(nothing_set),
-            [OutcomeKind::Continue],
-            "nobody set it: nobody is asked"
-        );
-        // The ask says which Setting asked, and no word of the skill.
-        let HookOutcome::Ask { question } = &asked(&rows, wider, None)[0] else { panic!("an ask") };
-        assert!(question.contains("skills.admit.ask_on_more_needs") && !question.contains("mail.message.send") && !question.contains("triage"));
-    }
-
-    /// Design choice 9 of the brief, over rows as two machines would leave them after they met.
-    #[test]
-    fn when_the_rows_hold_two_versions_of_a_name_in_use_the_version_both_saw_is_in_use_and_both_newcomers_are_candidates() {
-        use crate::body::{version_at, versions_at};
-        let mut rows = Rows(BTreeMap::new());
-        let both_saw = version(&mut rows, "triage-inbox", 1, &[], SkillState::Replaced);
-        let here = version_after(&mut rows, "triage-inbox", 2, &[], SkillState::InUse, Some(both_saw));
-        let there = version_after(&mut rows, "triage-inbox", 3, &[], SkillState::InUse, Some(both_saw));
-        let alone = version(&mut rows, "sort-piles", 4, &[], SkillState::InUse);
-        let first_here = version(&mut rows, "plain-advice", 5, &[], SkillState::InUse);
-        let first_there = version(&mut rows, "plain-advice", 6, &[], SkillState::InUse);
-        let state = |id: Id| version_at(&rows, &place(), id).expect("shown").state.state;
-        assert_eq!((state(both_saw), state(here), state(there)), (SkillState::InUse, SkillState::Candidate, SkillState::Candidate));
-        assert_eq!(state(alone), SkillState::InUse, "one version in use of a name is in use");
-        assert_eq!((state(first_here), state(first_there)), (SkillState::Candidate, SkillState::Candidate), "two first versions: neither is in use until a person admits one");
-        let in_use: Vec<Id> = versions_at(&rows, &place()).into_iter().filter(|version| version.state.state == SkillState::InUse).map(|version| version.id).collect();
-        assert_eq!(in_use.len(), 2, "one version in use for each name that has one: {in_use:?}");
-        assert!(in_use.contains(&both_saw) && in_use.contains(&alone));
     }
 }
 
@@ -378,45 +314,18 @@ fn scan_born_fails_closed_when_secret_detector_errors() {
         fit_package,
     };
     use crate::needs::CapabilitySurface;
-    use core_pack_api::base::register::{Name, Refusal};
-    use core_pack_api::rows::memory::MemoryCalls;
-    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
-    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, id};
 
-    struct BrokenCore;
-    impl CoreCalls for BrokenCore {
-        fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
-            unreachable!()
-        }
-        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            unreachable!()
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            unreachable!()
-        }
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &BlobHash,
-            _: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            unreachable!()
-        }
-        fn memory(&self) -> &dyn MemoryCalls {
-            unreachable!()
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-    }
-
+    let skills = body();
+    let place = core_pack_api::rows::scope::Place::whole_world(id("workshop"));
+    let cx = call_of_a_person(place, 0, Default::default());
+    let worker = BodyAlone::new(&skills, cx, Rows::default(), []);
     let fake_clean = Some(StaticScan {
         verdict: ScanVerdict::Clean,
         risk: ScanRisk::None,
         governance: ScanGovernance::Recommended,
     });
-    let scan = crate::body::scan_born(&BrokenCore, TRIAGE, &[], fake_clean);
+    let scan = crate::body::scan_born(&worker, TRIAGE, &[], fake_clean);
     assert_ne!(scan.verdict, ScanVerdict::Clean);
     assert!(scan.risk >= ScanRisk::High);
     let decision = fit_package(&FitInput {

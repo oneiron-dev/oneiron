@@ -1,18 +1,16 @@
-use super::{by_hash, cheapness, comparable, linked, measured, occupied_ms, one_of};
-use crate::body::{Meta, Version, hex, skill_key};
+use super::{cheapness, comparable, measured, occupied_ms};
 use crate::experiment_forms as ours;
-use crate::experiment_forms::MakeRequest;
 use crate::fork_identity::fork_instruction_text;
-use crate::forms::{FilePart, Needs, Origin, Role, SkillState, StateRow};
+use crate::forms::FilePart;
 use crate::needs::CapabilitySurface;
 use crate::training_forms::{self, RunSeen, Runs, occurrence};
-use crate::{kinds, words};
+use crate::words;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::decls::setting::{SeatSlotPrevious, SettingPlace, Value};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{BlobHash, Row, RowKey, Stamp};
+use core_pack_api::rows::store::{BlobHash, RowKey};
 use pack_experiment_loop::{forms as loops, target};
 use pack_model_training::forms::{self as train, gpu};
 use pack_model_training::{assessment, timeline, verbs};
@@ -635,94 +633,6 @@ proptest! {
 }
 
 /// The version `n`, forked from `parent`, whose content hash is 32 times its number.
-fn version(n: u8, parent: Option<u8>, tier: Option<bool>) -> Version {
-    let of = |n: u8| id(&format!("version {n}"));
-    let who = id("a writer");
-    let stamp = Stamp {
-        who,
-        when: Moment(1),
-        basis: who,
-        machine: who,
-    };
-    let row = Row::new(kinds::SKILL, place(), stamp, Vec::new());
-    let state = StateRow {
-        state: SkillState::Candidate,
-        since: Moment(1),
-        by: who,
-        earlier: None,
-        before: None,
-        hits: 0,
-        gone_seen: 0,
-        replaced_by: None,
-    };
-    let meta = Meta {
-        version: n.to_string(),
-        description: String::new(),
-        hash: hex(&[n; 32]),
-        intent: None,
-        goal_key: None,
-        goal_revision: None,
-        continues: None,
-        parent: parent.map(|parent| hex(&of(parent).to_stored())),
-        role: Role::Knowledge,
-        needs: Needs::default(),
-        origin: Origin::Written,
-        protected: tier,
-        call: None,
-        fit: String::new(),
-        also: None,
-    };
-    Version {
-        id: of(n),
-        row: row.clone(),
-        name: n.to_string(),
-        meta,
-        state_row: row,
-        state,
-        stored: SkillState::Candidate,
-        tier,
-    }
-}
-
-#[test]
-fn a_candidate_is_a_fork_in_the_line_of_the_campaigns_skill_made_from_the_parent_it_names() {
-    let key = |n: u8| skill_key(version(n, None, None).id);
-    let versions = [
-        version(1, None, None),
-        version(2, Some(1), None),
-        version(3, Some(2), None),
-        version(4, None, None),
-        version(5, Some(1), Some(true)),
-        version(6, Some(5), None),
-    ];
-    let makes = |thing: u8, parents: &[u8], change: Option<u8>| {
-        let make = MakeRequest {
-            campaign: id("campaign"),
-            thing: key(thing),
-            parents: parents.iter().map(|n| [*n; 32]).collect(),
-            change: change.map(key),
-        };
-        linked(&versions, &make).map_err(|refusal| refusal.word)
-    };
-    assert_eq!(makes(1, &[1], Some(2)), Ok(([2; 32], key(2))));
-    assert_eq!(makes(1, &[2], Some(3)), Ok(([3; 32], key(3))));
-    // A weave of two parents: the fork was made from one of them.
-    assert_eq!(makes(1, &[1, 2], Some(3)), Ok(([3; 32], key(3))));
-    // No change, the thing itself, and a fork of another parent than the one named.
-    assert_eq!(makes(1, &[1], None), Err(words::NOT_A_FORK));
-    assert_eq!(makes(1, &[1], Some(1)), Err(words::NOT_A_FORK));
-    assert_eq!(makes(1, &[1], Some(3)), Err(words::NOT_A_FORK));
-    // Another skill's version, a version that is not there, and one that stands above the thing.
-    assert_eq!(makes(1, &[4], Some(4)), Err(words::NO_SUCH_SKILL));
-    assert_eq!(makes(1, &[1], Some(9)), Err(words::NO_SUCH_SKILL));
-    assert_eq!(makes(2, &[1], Some(1)), Err(words::NO_SUCH_SKILL));
-    // The mark of a person keeps a skill out, as the thing and as the change.
-    assert_eq!(makes(1, &[1], Some(5)), Err(words::PROTECTED));
-    assert_eq!(makes(5, &[5], Some(6)), Err(words::PROTECTED));
-    let known = |thing, n| one_of(&versions, &key(thing), by_hash([n; 32])).is_ok();
-    assert_eq!([known(1, 1), known(1, 3), known(1, 4)], [true, true, false]);
-}
-
 #[test]
 fn two_versions_compare_equal_when_only_their_name_and_version_label_differ() {
     let needs = CapabilitySurface::default();
@@ -738,76 +648,4 @@ fn two_versions_compare_equal_when_only_their_name_and_version_label_differ() {
     assert_ne!(bytes(&fork, program("rate = 2")), of_the_parent);
     let changed = fork.replace("Train it.", "Train it twice.");
     assert_ne!(bytes(&changed, program("rate = 1")), of_the_parent);
-}
-
-#[test]
-fn up7_fix_hold_one_of_tolerates_erased_pre_root_and_skips_unrelated_missing_candidate() {
-    let of = |n: u8| id(&format!("version {n}"));
-    let key = |n: u8| skill_key(of(n));
-    let make_v2 = || {
-        let mut v = version(2, None, None);
-        v.meta.continues = Some(of(1));
-        v
-    };
-    let make_v3 = || {
-        let mut v = version(3, None, None);
-        v.meta.continues = Some(of(2));
-        v
-    };
-
-    // (a) v1 is missing, v2 continues v1 (root), v3 continues v2 -> linked and one_of succeed.
-    let chain_only = [make_v2(), make_v3()];
-    let root_found = one_of(&chain_only, &key(2), by_hash([2; 32]))
-        .expect("root succeeds even when pre-root v1 is erased");
-    assert_eq!(root_found.id, of(2));
-    let v3_found = one_of(&chain_only, &key(2), by_hash([3; 32]))
-        .expect("descendant succeeds even when pre-root v1 is erased");
-    assert_eq!(v3_found.id, of(3));
-    let make_v3_req = MakeRequest {
-        campaign: id("campaign"),
-        thing: key(2),
-        parents: vec![[2; 32]],
-        change: Some(key(3)),
-    };
-    assert_eq!(
-        linked(&chain_only, &make_v3_req).map_err(|r| r.word),
-        Ok(([3; 32], key(3)))
-    );
-
-    // (b) An unrelated candidate with the same hash and a missing parent placed BEFORE v3 is skipped.
-    let mut unrelated = version(10, Some(99), None);
-    unrelated.meta.hash = hex(&[3; 32]);
-    let prot = version(20, None, Some(true));
-    let mut merged = version(21, Some(2), None);
-    merged.meta.also = Some(hex(&of(20).to_stored()));
-    let grandchild = version(22, Some(21), None);
-
-    let versions = [unrelated, make_v2(), make_v3(), prot, merged, grandchild];
-    let picked = one_of(&versions, &key(2), by_hash([3; 32]))
-        .expect("unrelated candidate with missing parent must be skipped");
-    assert_eq!(picked.id, of(3));
-    assert_eq!(
-        linked(&versions, &make_v3_req).map_err(|r| r.word),
-        Ok(([3; 32], key(3)))
-    );
-
-    // (c) A visible ancestor via `also` marked protected is still refused with PROTECTED.
-    let err_merge = one_of(&versions, &key(2), by_hash([21; 32]))
-        .err()
-        .expect("merge with protected also ancestor must be refused");
-    assert_eq!(err_merge.word, words::PROTECTED);
-    let make_merge_req = MakeRequest {
-        campaign: id("campaign"),
-        thing: key(2),
-        parents: vec![[2; 32]],
-        change: Some(key(21)),
-    };
-    assert_eq!(
-        linked(&versions, &make_merge_req).map_err(|r| r.word),
-        Err(words::PROTECTED)
-    );
-    let err_grandchild = one_of(&versions, &key(2), by_hash([22; 32]))
-        .err()
-        .expect("descendant of merge with protected also ancestor must be refused");
-    assert_eq!(err_grandchild.word, words::PROTECTED);
 }
