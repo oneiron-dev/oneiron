@@ -355,7 +355,6 @@ struct MapCharge {
 }
 
 impl MapCharge {
-    /// Moves `bytes` of this charge into a charge of their own.
     fn split_off(&mut self, bytes: u64) -> MapCharge {
         debug_assert!(bytes <= self.bytes);
         self.bytes -= bytes;

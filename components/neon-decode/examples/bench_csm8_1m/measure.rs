@@ -367,7 +367,6 @@ struct CallSplit {
     index: LookupStats,
 }
 
-/// `total += s`, every field of `LookupStats`.
 fn add_stats(total: &mut LookupStats, s: &LookupStats) {
     total.hits_examined += s.hits_examined;
     total.page_opens += s.page_opens;
@@ -909,12 +908,10 @@ fn page_faults() -> Option<(u64, u64)> {
     Some((*fields.get(7)?, *fields.get(9)?))
 }
 
-/// The major page faults between two readings of `page_faults`.
 fn major_between(before: Option<(u64, u64)>, after: Option<(u64, u64)>) -> Option<u64> {
     before.zip(after).map(|(b, a)| a.1 - b.1)
 }
 
-/// The minor page faults between two readings of `page_faults`.
 fn minor_between(before: Option<(u64, u64)>, after: Option<(u64, u64)>) -> Option<u64> {
     before.zip(after).map(|(b, a)| a.0 - b.0)
 }

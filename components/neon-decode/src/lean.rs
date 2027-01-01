@@ -424,7 +424,6 @@ fn get_string_field(
     }
 }
 
-/// Truncate a string for inclusion in an error message.
 fn trunc_for_error(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
