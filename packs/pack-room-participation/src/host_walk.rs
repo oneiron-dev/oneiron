@@ -183,131 +183,45 @@ pub fn room_host<A: Ord + Clone, P: Ord + Clone>(
 mod tests {
     use super::*;
 
-    const FREE: ActorKind = ActorKind::Agent {
-        enabled: true,
-        active: true,
-        pen: PenOf::Nobody,
-    };
-
     #[test]
     fn only_an_enabled_active_agent_that_stands_there_and_is_no_humans_pen_may_host() {
-        assert!(may_host(FREE, true));
-        assert!(!may_host(FREE, false));
-        assert!(
-            may_host(
-                ActorKind::Agent {
-                    pen: PenOf::Model,
-                    enabled: true,
-                    active: true
-                },
-                true
-            ),
-            "a companion's pen"
-        );
-        for pen in [PenOf::Human, PenOf::Unsettled] {
-            assert!(!may_host(
-                ActorKind::Agent {
-                    pen,
-                    enabled: true,
-                    active: true
-                },
-                true
-            ));
+        for (pen, eligible) in
+            [(PenOf::Nobody, true), (PenOf::Model, true), (PenOf::Human, false), (PenOf::Unsettled, false)]
+        {
+            for (enabled, active) in [(true, true), (true, false), (false, true), (false, false)] {
+                let agent = ActorKind::Agent { enabled, active, pen };
+                assert_eq!(speaks_as_persona(agent), enabled && active);
+                assert_eq!(may_host(agent, true), eligible && enabled && active);
+                assert!(!may_host(agent, false));
+            }
         }
-        assert!(!may_host(
-            ActorKind::Agent {
-                pen: PenOf::Nobody,
-                enabled: false,
-                active: true
-            },
-            true
-        ));
-        assert!(!may_host(
-            ActorKind::Agent {
-                pen: PenOf::Nobody,
-                enabled: true,
-                active: false
-            },
-            true
-        ));
         for kind in [ActorKind::Person, ActorKind::Upkeep, ActorKind::Gone] {
             assert!(!may_host(kind, true));
+            assert_eq!(speaks_as_persona(kind), kind == ActorKind::Person);
         }
-        assert!(speaks_as_persona(ActorKind::Person));
-        assert!(!speaks_as_persona(ActorKind::Upkeep));
-    }
-
-    /// Project 1 (leader 'a') is the home project; its parent 2 (leader 'b'); 2's parent 3 (leader 'c').
-    fn rings() -> BTreeMap<u8, ProjectSeats<char, u8>> {
-        BTreeMap::from([
-            (
-                1,
-                ProjectSeats {
-                    leader: Some('a'),
-                    parents: vec![2],
-                },
-            ),
-            (
-                2,
-                ProjectSeats {
-                    leader: Some('b'),
-                    parents: vec![3, 1],
-                },
-            ),
-            (
-                3,
-                ProjectSeats {
-                    leader: Some('c'),
-                    parents: vec![],
-                },
-            ),
-        ])
-    }
-
-    fn walk<'a>(
-        pin: Option<&'a char>,
-        may: &'a BTreeSet<char>,
-        present: &'a [char],
-        home: Option<&'a u8>,
-        projects: &'a BTreeMap<u8, ProjectSeats<char, u8>>,
-    ) -> RoomHost<char> {
-        room_host(&HostWalk {
-            pin,
-            may_host: may,
-            present,
-            home_project: home,
-            projects,
-        })
-        .expect("under the ceiling")
     }
 
     #[test]
     fn a_cycle_of_parents_ends_and_a_chain_past_the_ceiling_is_refused() {
-        let projects = rings();
-        let may = BTreeSet::from(['y']);
-        assert_eq!(
-            walk(None, &may, &['y'], Some(&1), &projects).host,
-            None,
-            "1 -> 2 -> 1 is walked once"
-        );
-        let chain: BTreeMap<u32, ProjectSeats<char, u32>> = (0..=PROJECTS_WALKED_CEILING as u32)
-            .map(|project| {
-                (
-                    project,
-                    ProjectSeats {
-                        leader: None,
-                        parents: vec![project + 1],
-                    },
-                )
+        let may_host = BTreeSet::from(['y']);
+        let walk = |projects: &BTreeMap<usize, ProjectSeats<char, usize>>| {
+            room_host(&HostWalk {
+                pin: None,
+                may_host: &may_host,
+                present: &['y'],
+                home_project: Some(&1),
+                projects,
             })
+        };
+        let cycle = BTreeMap::from([
+            (1, ProjectSeats { leader: Some('a'), parents: vec![2] }),
+            (2, ProjectSeats { leader: Some('b'), parents: vec![3, 1] }),
+            (3, ProjectSeats { leader: Some('c'), parents: vec![] }),
+        ]);
+        assert_eq!(walk(&cycle).unwrap().host, None);
+        let chain = (1..=PROJECTS_WALKED_CEILING + 1)
+            .map(|p| (p, ProjectSeats { leader: None, parents: vec![p + 1] }))
             .collect();
-        let refused = room_host(&HostWalk {
-            pin: None,
-            may_host: &may,
-            present: &['y'],
-            home_project: Some(&0),
-            projects: &chain,
-        });
-        assert_eq!(refused, Err(HostWalkRefusal::ProjectsWalkedCeiling));
+        assert_eq!(walk(&chain), Err(HostWalkRefusal::ProjectsWalkedCeiling));
     }
 }

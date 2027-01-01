@@ -162,41 +162,28 @@ pub fn whom_a_turn_wakes<A: Ord + Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const HUMAN: char = 'h';
     const HOST: char = 'o';
     const COMPANION: char = 'c';
     static NO_PARTICIPANTS: BTreeSet<char> = BTreeSet::new();
 
-    fn wakes(turn: &NewTurn<'_, char>, room: &WakeableRoom<'_, char>) -> Vec<(char, WakeCause)> {
-        whom_a_turn_wakes(turn, room)
-            .expect("under the ceiling")
-            .into_iter()
-            .collect()
-    }
-
-    fn human_turn<'a>(named: &'a [char], tasks: &'a BTreeSet<char>) -> NewTurn<'a, char> {
+    fn turn<'a>() -> NewTurn<'a, char> {
         NewTurn {
             speaker: &HUMAN,
             speaker_is_human: true,
-            named_agents: named,
-            explicitly_addressed: !named.is_empty(),
+            named_agents: &[],
+            explicitly_addressed: false,
             thread_participants: &NO_PARTICIPANTS,
             answers_turn_of: None,
-            task_holders: tasks,
+            task_holders: &NO_PARTICIPANTS,
         }
     }
-
-    fn room<'a>(
-        wakeable: &'a BTreeSet<char>,
-        unnamed_wake: UnnamedWake,
-        host: Option<(&'a char, bool)>,
-    ) -> WakeableRoom<'a, char> {
+    fn room(wakeable: &BTreeSet<char>) -> WakeableRoom<'_, char> {
         WakeableRoom {
             wakeable,
             watchers: &NO_PARTICIPANTS,
-            unnamed_wake,
-            host,
+            unnamed_wake: UnnamedWake::HostThenCompanion,
+            host: Some((&HOST, true)),
             writers_companion: Some((&COMPANION, true)),
         }
     }
@@ -214,17 +201,13 @@ mod tests {
         ) {
             let tasks = BTreeSet::from([HOST]);
             let prior = BTreeSet::from([COMPANION]);
-            let mut turn = human_turn(&[], &NO_PARTICIPANTS);
+            let mut turn = turn();
             turn.speaker_is_human = human;
             turn.explicitly_addressed = addressed;
             turn.answers_turn_of = answers.then_some(&HOST);
-            if participating {
-                turn.thread_participants = &prior;
-            }
-            if assigned {
-                turn.task_holders = &tasks;
-            }
-            let mut here = room(&standing, UnnamedWake::HostThenCompanion, Some((&HOST, true)));
+            if participating { turn.thread_participants = &prior; }
+            if assigned { turn.task_holders = &tasks; }
+            let mut here = room(&standing);
             let mut expected = whom_a_turn_wakes(&turn, &here).unwrap();
             if !addressed {
                 for &agent in watchers.intersection(&standing) {
@@ -240,113 +223,75 @@ mod tests {
 
     #[test]
     fn room_wake_a4_watcher_ceiling_applies_before_roster_filtering() {
-        let turn = human_turn(&[], &NO_PARTICIPANTS);
-        let mut watchers: BTreeSet<_> = ('\0'..).take(WAKE_NAMES_CEILING).collect();
-        let read = |watchers: &BTreeSet<char>| {
-            let mut here = room(&NO_PARTICIPANTS, UnnamedWake::Nobody, None);
-            here.watchers = watchers;
-            whom_a_turn_wakes(&turn, &here)
-        };
-        assert_eq!(read(&watchers), Ok(BTreeMap::new()));
-        watchers.insert(char::MAX);
-        assert_eq!(read(&watchers), Err(WakeRefusal::NamesCeiling));
+        for count in [WAKE_NAMES_CEILING, WAKE_NAMES_CEILING + 1] {
+            let names: Vec<_> = ('\0'..).take(count).collect();
+            let people = names.iter().copied().collect();
+            let here = room(&NO_PARTICIPANTS);
+            let expected = if count == WAKE_NAMES_CEILING {
+                Ok(BTreeMap::new())
+            } else {
+                Err(WakeRefusal::NamesCeiling)
+            };
+            for input in [
+                NewTurn { named_agents: &names, ..turn() },
+                NewTurn { thread_participants: &people, ..turn() },
+                NewTurn { task_holders: &people, ..turn() },
+            ] {
+                assert_eq!(whom_a_turn_wakes(&input, &here), expected);
+            }
+            assert_eq!(whom_a_turn_wakes(&turn(), &WakeableRoom { watchers: &people, ..here }), expected);
+        }
     }
 
     #[test]
     fn only_unaddressed_human_replies_wake_standing_thread_participants() {
         let all = BTreeSet::from([HOST, COMPANION, HUMAN]);
-        let here = room(&all, UnnamedWake::Nobody, None);
+        let here = WakeableRoom { unnamed_wake: UnnamedWake::Nobody, ..room(&all) };
         let prior = BTreeSet::from([COMPANION, HUMAN, 'x']);
-        let mut turn = human_turn(&[], &NO_PARTICIPANTS);
-        turn.thread_participants = &prior;
-        assert_eq!(
-            wakes(&turn, &here),
-            [(COMPANION, WakeCause::ThreadParticipant)]
-        );
-        turn.explicitly_addressed = true;
-        assert!(
-            wakes(&turn, &here).is_empty(),
-            "even a human address counts"
-        );
-        turn.explicitly_addressed = false;
-        turn.speaker_is_human = false;
-        assert!(wakes(&turn, &here).is_empty(), "no agent ping-pong");
-    }
-
-    #[test]
-    fn participant_ceiling_applies_before_roster_filtering() {
-        let here = room(&NO_PARTICIPANTS, UnnamedWake::Nobody, None);
-        for count in [WAKE_NAMES_CEILING, WAKE_NAMES_CEILING + 1] {
-            let prior = ('\0'..).take(count).collect();
-            let mut turn = human_turn(&[], &NO_PARTICIPANTS);
-            turn.thread_participants = &prior;
-            let result = whom_a_turn_wakes(&turn, &here);
-            if count == WAKE_NAMES_CEILING {
-                assert_eq!(result, Ok(BTreeMap::new()));
+        for (human, addressed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let input = NewTurn {
+                speaker_is_human: human,
+                explicitly_addressed: addressed,
+                thread_participants: &prior,
+                ..turn()
+            };
+            let expected = if human && !addressed {
+                BTreeMap::from([(COMPANION, WakeCause::ThreadParticipant)])
             } else {
-                assert_eq!(result, Err(WakeRefusal::NamesCeiling));
-            }
+                BTreeMap::new()
+            };
+            assert_eq!(whom_a_turn_wakes(&input, &here), Ok(expected));
         }
     }
 
     #[test]
     fn a_humans_unnamed_turn_wakes_at_most_one_agent_by_the_setting() {
+        use UnnamedWake::*;
         let all = BTreeSet::from([HOST, COMPANION]);
-        let none = BTreeSet::new();
-        let turn = human_turn(&[], &none);
         let chime = Some((&HOST, true));
         let held = Some((&HOST, false));
-        assert_eq!(
-            wakes(&turn, &room(&all, UnnamedWake::HostThenCompanion, chime)),
-            vec![(HOST, WakeCause::RoomHost)]
-        );
-        assert!(
-            wakes(&turn, &room(&all, UnnamedWake::HostThenCompanion, held)).is_empty(),
-            "a host held back is still the host"
-        );
-        assert_eq!(
-            wakes(&turn, &room(&all, UnnamedWake::HostThenCompanion, None)),
-            vec![(COMPANION, WakeCause::WritersCompanion)]
-        );
-        assert!(wakes(&turn, &room(&all, UnnamedWake::Nobody, chime)).is_empty());
-        assert_eq!(
-            wakes(&turn, &room(&all, UnnamedWake::AlwaysSomeone, held)),
-            vec![(COMPANION, WakeCause::WritersCompanion)]
-        );
-        let off_roster = BTreeSet::from([HOST]);
-        assert!(
-            wakes(
-                &turn,
-                &room(&off_roster, UnnamedWake::HostThenCompanion, None)
-            )
-            .is_empty(),
-            "the companion is not on the roster"
-        );
-    }
-
-    #[test]
-    fn a_turn_that_names_an_agent_off_the_roster_falls_to_nobody_and_too_many_names_are_refused() {
-        let all = BTreeSet::from([HOST]);
-        let none = BTreeSet::new();
-        assert!(
-            wakes(
-                &human_turn(&['x'], &none),
-                &room(&all, UnnamedWake::default(), Some((&HOST, true)))
-            )
-            .is_empty()
-        );
-        let many = vec!['n'; WAKE_NAMES_CEILING + 1];
-        let refused = whom_a_turn_wakes(
-            &human_turn(&many, &none),
-            &room(&all, UnnamedWake::default(), None),
-        );
-        assert_eq!(refused, Err(WakeRefusal::NamesCeiling));
-        for value in [
-            UnnamedWake::Nobody,
-            UnnamedWake::HostThenCompanion,
-            UnnamedWake::AlwaysSomeone,
+        let companion = Some((COMPANION, WakeCause::WritersCompanion));
+        for (policy, host, expected) in [
+            (HostThenCompanion, chime, Some((HOST, WakeCause::RoomHost))),
+            (HostThenCompanion, held, None),
+            (HostThenCompanion, None, companion),
+            (Nobody, chime, None),
+            (AlwaysSomeone, held, companion),
         ] {
-            assert_eq!(UnnamedWake::from_setting(value.setting()), Some(value));
+            assert_eq!(UnnamedWake::from_setting(policy.setting()), Some(policy));
+            let here = WakeableRoom { unnamed_wake: policy, host, ..room(&all) };
+            assert_eq!(whom_a_turn_wakes(&turn(), &here), Ok(expected.into_iter().collect()));
         }
+        let standing = BTreeSet::from([HOST]);
+        let here = room(&standing);
+        let named = NewTurn { named_agents: &['x'], explicitly_addressed: true, ..turn() };
+        assert_eq!(whom_a_turn_wakes(&named, &here), Ok(BTreeMap::new()));
+        let no_host = WakeableRoom { host: None, ..here };
+        assert_eq!(whom_a_turn_wakes(&turn(), &no_host), Ok(BTreeMap::new()));
+        let many = vec!['n'; WAKE_NAMES_CEILING + 1];
+        assert_eq!(
+            whom_a_turn_wakes(&NewTurn { named_agents: &many, ..named }, &no_host),
+            Err(WakeRefusal::NamesCeiling)
+        );
     }
 }

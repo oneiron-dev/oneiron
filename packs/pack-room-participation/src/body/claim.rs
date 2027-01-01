@@ -21,14 +21,14 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::BTreeSet;
 
 /// The start of the key of every row of one turn's line: the turn's stored id, then `/claim/`.
-pub(crate) fn line_prefix(turn: &Id) -> Vec<u8> {
+fn line_prefix(turn: &Id) -> Vec<u8> {
     [turn.to_stored().as_slice(), b"/claim/"].concat()
 }
 
 /// The key of one row of the line, as published: after the line's prefix the agent's stored id, the generation in
 /// 8 big-endian bytes, then `/h` (holds) or `/f` (frees). Of two rows the lower agent, then the lower generation,
 /// is the lower key.
-pub(crate) fn claim_key(turn: &Id, agent: &Id, generation: u64, frees: bool) -> RowKey {
+fn claim_key(turn: &Id, agent: &Id, generation: u64, frees: bool) -> RowKey {
     let mark: &[u8] = if frees { b"/f" } else { b"/h" };
     RowKey::new(kinds::CLAIM, [line_prefix(turn).as_slice(), agent.to_stored().as_slice(), &generation.to_be_bytes(), mark].concat())
 }
@@ -119,7 +119,7 @@ fn holds_open_task(core: &dyn CoreCalls, origin: Id, agent: Id) -> Option<bool> 
 
 /// A line over its ceiling refuses a claim and a release with the word of the bound AND the Setting that lets an
 /// agent's post through without a claim: the refusal names its key.
-pub(crate) fn naming_the_key(refusal: Refusal) -> Refusal {
+fn naming_the_key(refusal: Refusal) -> Refusal {
     Refusal::new(refusal.word, format!("{}; the key {} lets a post through without a claim", refusal.why, keys::CLAIM_BEFORE_SPEAKING))
 }
 

@@ -1,14 +1,14 @@
 //! Claims and offers inherit their sources' visibility. Reads combine Talk's stamped turns,
 //! Scope's roster and task assignments inside the caller's grant.
 
-pub(crate) mod claim;
+mod claim;
 mod hear;
 mod offer;
 mod roster;
 mod task;
 mod threads;
 mod turn;
-pub(crate) mod who;
+mod who;
 
 pub use offer::{card_id, card_key};
 pub use turn::{StampedTurn, stamped_turn};

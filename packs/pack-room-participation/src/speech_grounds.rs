@@ -233,34 +233,23 @@ impl<'a, A: Ord + Clone, T: Clone> Participation<'a, A, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::posture::PostureMode;
+
+    use crate::posture::{Posture, PostureMode};
 
     const PERSON: u8 = 1;
     const AGENT: u8 = 10;
     const LEADER: u8 = 11;
 
-    fn turn(speaker: ActorClass, named: &[(u8, ActorClass)]) -> AnsweredTurn<u8> {
-        AnsweredTurn {
-            in_this_room: true,
-            speaker,
-            named: named.to_vec(),
-            task_holders: BTreeSet::new(),
-            claim_holder: None,
-        }
+    fn turn(speaker: ActorClass, named: Vec<(u8, ActorClass)>) -> AnsweredTurn<u8> {
+        AnsweredTurn { in_this_room: true, speaker, named, task_holders: BTreeSet::new(), claim_holder: None }
     }
 
-    fn facts<'a>(
-        answers: Option<&'a AnsweredTurn<u8>>,
-        leader: Option<&'a u8>,
-    ) -> SpeechFacts<'a, u8> {
+    fn facts<'a>(answers: Option<&'a AnsweredTurn<u8>>, leader: Option<&'a u8>) -> SpeechFacts<'a, u8> {
         SpeechFacts {
             offer_accepted: false,
             answers,
             home_project_leader: leader,
-            posture: Posture {
-                mode: PostureMode::AskedOnly,
-                ..Posture::default()
-            },
+            posture: Posture { mode: PostureMode::AskedOnly, ..Posture::default() },
             hosts_room: false,
             takes_part: false,
         }
@@ -268,113 +257,82 @@ mod tests {
 
     #[test]
     fn a_named_agent_or_a_task_holder_may_speak_and_standing_alone_never() {
-        let mut named = turn(ActorClass::Person, &[(AGENT, ActorClass::Agent)]);
-        assert_eq!(
-            ground_to_speak(&AGENT, &facts(Some(&named), None)),
-            Some(SpeechGround::Named)
-        );
-        assert_eq!(ground_to_speak(&LEADER, &facts(Some(&named), None)), None);
+        let mut named = turn(ActorClass::Person, vec![(AGENT, ActorClass::Agent)]);
+        let reason = |who, turn: &AnsweredTurn<u8>| ground_to_speak(&who, &facts(Some(turn), None));
+        assert_eq!(reason(AGENT, &named), Some(SpeechGround::Named));
+        assert_eq!(reason(LEADER, &named), None);
         named.task_holders.insert(LEADER);
-        assert_eq!(
-            ground_to_speak(&LEADER, &facts(Some(&named), None)),
-            Some(SpeechGround::HoldsTask)
-        );
+        assert_eq!(reason(LEADER, &named), Some(SpeechGround::HoldsTask));
         named.in_this_room = false;
-        assert_eq!(
-            ground_to_speak(&AGENT, &facts(Some(&named), None)),
-            None,
-            "a turn of another room grounds nothing"
-        );
-        let mut offered = facts(None, None);
-        offered.offer_accepted = true;
-        assert_eq!(
-            ground_to_speak(&AGENT, &offered),
-            Some(SpeechGround::OfferAccepted)
-        );
+        for who in [AGENT, LEADER] {
+            assert_eq!(reason(who, &named), None);
+        }
+        let offered = SpeechFacts { offer_accepted: true, ..facts(None, None) };
+        assert_eq!(ground_to_speak(&AGENT, &offered), Some(SpeechGround::OfferAccepted));
     }
 
     #[test]
     fn the_leader_answers_only_a_persons_turn_that_names_no_agent_and_only_on_its_own_claim() {
-        // REVIEW-9956 P1-3: a turn that names only people names no agent.
-        let mut only_people = turn(ActorClass::Person, &[(PERSON, ActorClass::Person)]);
-        assert!(leader_answers(&only_people, &LEADER, Some(&LEADER)));
-        assert_eq!(
-            ground_to_speak(&LEADER, &facts(Some(&only_people), Some(&LEADER))),
-            None,
-            "no claim held"
-        );
-        only_people.claim_holder = Some(LEADER);
-        assert_eq!(
-            ground_to_speak(&LEADER, &facts(Some(&only_people), Some(&LEADER))),
-            Some(SpeechGround::LeaderOnItsClaim)
-        );
-        assert!(
-            !leader_answers(&only_people, &LEADER, Some(&AGENT)),
-            "a replaced leader stands on nothing"
-        );
-        assert!(
-            !leader_answers(&only_people, &LEADER, None),
-            "only in a project's home room"
-        );
-        let names_an_agent = turn(ActorClass::Person, &[(AGENT, ActorClass::Agent)]);
-        assert!(!leader_answers(&names_an_agent, &LEADER, Some(&LEADER)));
-        let agents_turn = turn(ActorClass::Agent, &[]);
-        assert!(
-            !leader_answers(&agents_turn, &LEADER, Some(&LEADER)),
-            "no two agents answer each other"
-        );
+        use ActorClass::*;
+        let only_people = turn(Person, vec![(PERSON, Person)]);
+        for (turn, leader, eligible) in [
+            (only_people.clone(), Some(&LEADER), true),
+            (only_people.clone(), Some(&AGENT), false),
+            (only_people, None, false),
+            (turn(Person, vec![(AGENT, Agent)]), Some(&LEADER), false),
+            (turn(Person, vec![(AGENT, Neither)]), Some(&LEADER), false),
+            (turn(Agent, vec![]), Some(&LEADER), false),
+        ] {
+            assert_eq!(leader_answers(&turn, &LEADER, leader), eligible);
+            assert_eq!(ground_to_speak(&LEADER, &facts(Some(&turn), leader)), None);
+            let claimed = AnsweredTurn { claim_holder: Some(LEADER), ..turn };
+            let expected = eligible.then_some(SpeechGround::LeaderOnItsClaim);
+            assert_eq!(ground_to_speak(&LEADER, &facts(Some(&claimed), leader)), expected);
+        }
     }
 
     #[test]
     fn under_chime_the_host_or_one_that_takes_part_may_speak_unasked() {
-        let mut chime = facts(None, None);
-        chime.posture = Posture::default();
-        assert_eq!(ground_to_speak(&AGENT, &chime), None);
-        chime.hosts_room = true;
-        assert_eq!(ground_to_speak(&AGENT, &chime), Some(SpeechGround::Chimes));
-        chime.hosts_room = false;
-        chime.takes_part = true;
-        assert_eq!(ground_to_speak(&AGENT, &chime), Some(SpeechGround::Chimes));
-        chime.posture.mode = PostureMode::Silent;
-        assert_eq!(ground_to_speak(&AGENT, &chime), None);
+        for (hosts_room, takes_part) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut chime =
+                SpeechFacts { hosts_room, takes_part, posture: Posture::default(), ..facts(None, None) };
+            assert_eq!(
+                ground_to_speak(&AGENT, &chime),
+                (hosts_room || takes_part).then_some(SpeechGround::Chimes)
+            );
+            chime.posture.mode = PostureMode::Silent;
+            assert_eq!(ground_to_speak(&AGENT, &chime), None);
+        }
     }
 
     #[test]
     fn who_takes_part_is_worked_out_from_turns_tasks_and_offers_and_the_first_cause_stays() {
+        let post = |turn, speaker, speaker_class, named_agents| PlaceTurn {
+            turn,
+            speaker,
+            speaker_class,
+            named_agents,
+        };
         let turns = [
-            PlaceTurn {
-                turn: 'a',
-                speaker: PERSON,
-                speaker_class: ActorClass::Person,
-                named_agents: vec![AGENT, 12],
-            },
-            PlaceTurn {
-                turn: 'b',
-                speaker: AGENT,
-                speaker_class: ActorClass::Agent,
-                named_agents: vec![],
-            },
-            PlaceTurn {
-                turn: 'c',
-                speaker: PERSON,
-                speaker_class: ActorClass::Person,
-                named_agents: vec![AGENT],
-            },
+            post('a', PERSON, ActorClass::Person, vec![AGENT, 12]),
+            post('b', AGENT, ActorClass::Agent, vec![]),
+            post('c', PERSON, ActorClass::Person, vec![AGENT]),
         ];
         let stands = BTreeSet::from([AGENT, LEADER]);
-        let tasks = BTreeSet::from([LEADER, 13]);
-        let offers = BTreeSet::from([14]);
-        let taking_part =
-            participants(&turns, &stands, &tasks, &offers).expect("under the ceiling");
-        assert_eq!(
-            taking_part,
-            BTreeMap::from([
-                (PERSON, JoinCause::Wrote('a')),
-                (AGENT, JoinCause::Named('a')),
-                (LEADER, JoinCause::HoldsTask),
-                (14, JoinCause::OfferAccepted),
-            ]),
-            "12 is named but stands nowhere, 13 holds a task but stands nowhere, an agent never joins by writing"
-        );
+        let tasks = BTreeSet::from([LEADER, 13, AGENT]);
+        let offers = BTreeSet::from([14, LEADER]);
+        let expected = BTreeMap::from([
+            (PERSON, JoinCause::Wrote('a')),
+            (AGENT, JoinCause::Named('a')),
+            (LEADER, JoinCause::HoldsTask),
+            (14, JoinCause::OfferAccepted),
+        ]);
+        assert_eq!(participants(&turns, &stands, &tasks, &offers), Ok(expected));
+
+        let mut wide = [post('w', AGENT, ActorClass::Agent, vec![12; PARTICIPANT_FOLD_CEILING - 1])];
+        let none = BTreeSet::new();
+        assert_eq!(participants(&wide, &stands, &none, &none), Ok(BTreeMap::new()));
+        wide[0].named_agents.push(12);
+        assert_eq!(participants(&wide, &stands, &none, &none), Err(FoldRefusal::FoldCeiling));
     }
 }
