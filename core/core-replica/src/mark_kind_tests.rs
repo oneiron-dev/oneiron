@@ -1,39 +1,23 @@
-//! A mark that keeps the name of its row's kind (need G85): the join of two marks keeps one name on
-//! every machine, and a delete and an erase that arrive through `receive` take the rows written HERE
-//! of the kinds the marked row's kind declares, whichever arrives first.
+//! A mark carries the kind needed to remove local dependants on every machine (G85).
 
 use crate::behind::{fresh_state_for, move_copy, take_replacement, take_replacement_with};
 use crate::holding::Carriage;
 use crate::life::{BehindMove, BehindState};
 use crate::merge::{MergeRule, Merged, merge_rows};
-use crate::tests::{Copy, MEMO, NOTE, Vault, memo, mid, note_key, register, row_by, world};
+use crate::tests::{Copy, MEMO, NOTE, Vault, memo, mid, note_key, pack_kinds, registered, row_by, world};
 use crate::unit::{MarkUnit, Unit};
 use crate::{TABLE_CONFLICT, units_for_peer};
-use core_base::register::{Name, Register, RegisterBuilder};
+use core_base::register::Name;
 use core_memory::shapes::TABLE_MARK;
 use core_memory::{DeleteCause, Mark, PresenceState, delete, erase_taken, mark_key_of, mark_of};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Row, RowKey, View};
 use std::collections::BTreeSet;
 
-/// The kinds of a machine that knows the pack, where a memo declares the pack's notes as erased with it.
-fn kinds_in_force() -> Register<KindDecl> {
-    let mut b = RegisterBuilder::new("kind");
-    for d in register(true, true).iter() {
-        let mut kind = d.what.clone();
-        if kind.name == MEMO {
-            kind.erased_with = vec![NOTE];
-        }
-        b.declare(&d.owner, d.name.clone(), kind).expect("a kind declared once");
-    }
-    b.close()
-}
-
 fn machine(name: &str) -> Copy {
-    let mut c = Copy::new(name, true, true);
-    c.kinds = kinds_in_force();
-    c.handle.set_kinds(&c.kinds).expect("the table of kinds is kept");
-    c
+    let mut notes = pack_kinds();
+    notes.iter_mut().find(|k| k.name == MEMO).unwrap().erased_with.push(NOTE);
+    Copy::with_kinds(name, registered(true, [("notes", notes)]))
 }
 
 fn mark_unit(of: &Copy, marked: &RowKey) -> Unit {
@@ -50,7 +34,7 @@ fn a_delete_and_an_erase_that_arrive_take_what_the_kinds_declare_in_both_orders(
     let (memo_key, batch) = memo(&a, 10, "m1", "words a person takes back");
     a.write(10, batch);
     let first = units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None);
-    // C holds the memo too and never hears of A's delete: it erases the row itself.
+    // C erases independently of A’s delete.
     let mut c = machine("c");
     c.take_all(&v, mid("a"), &first);
     a.write(20, delete(&a.view(), &a.cx(20), &memo_key, DeleteCause::Asked).expect("A deletes the memo"));
@@ -119,7 +103,6 @@ fn mark_row(machine: &str, at: u64, mark: &Mark) -> Row {
     row
 }
 
-/// What two marks of one row come to, whichever is held: the same row in both orders.
 fn joined(key: &RowKey, x: &Row, y: &Row) -> Mark {
     let stands = |held: &Row, arriving: &Row| match merge_rows(MergeRule::StrongerMark, key, held, arriving).expect("two marks join") {
         Merged::Take(row) => row,
@@ -140,13 +123,10 @@ fn two_marks_of_one_row_keep_one_kind_on_every_machine() {
     let deleted = |kind: Option<Name>| Mark::Deleted { at: Moment(5), by_retention: false, parts: Vec::new(), kind };
     let erased = |kind: Option<Name>| Mark::Erased { at: Moment(7), case: marked.clone(), stage: PresenceState::EraseBegun, detail: None, kind };
 
-    // Two delete marks: the later one kept no kind (its machine did not hold the row).
     let both = joined(&key, &mark_row("a", 10, &deleted(kind("notes.memo"))), &mark_row("b", 20, &deleted(None)));
     assert_eq!(both.kept_kind(), kind("notes.memo").as_ref(), "the later delete mark takes the kind the earlier one kept");
-    // An erase mark that kept no kind replaces a delete mark that kept one.
     let stronger = joined(&key, &mark_row("a", 10, &deleted(kind("notes.memo"))), &mark_row("b", 20, &erased(None)));
     assert!(matches!(&stronger, Mark::Erased { kind: Some(k), .. } if *k == MEMO), "the erase stands and keeps the delete's kind");
-    // Two marks that keep different kinds: one fixed order picks, not which one was held.
     for (x, y) in [(erased(kind("notes.memo")), erased(kind("notes.page"))), (deleted(kind("notes.page")), erased(kind("notes.memo")))] {
         assert_eq!(joined(&key, &mark_row("a", 10, &x), &mark_row("b", 20, &y)).kept_kind(), kind("notes.page").as_ref());
     }

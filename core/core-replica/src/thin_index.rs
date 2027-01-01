@@ -301,533 +301,315 @@ pub(crate) fn unit_for_entity(snapshot: &dyn WholeView, key: &RowKey, row: &Row)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::behind::{Level, PeerWants, row_unit_for_peer, units_for_peer};
+    use crate::behind::{
+        Level, PeerWants, holding_digest, row_unit_for_peer, units_for_peer, units_for_rows,
+    };
     use crate::holding::{Carriage, say_opened};
-    use crate::tests::{Copy, Vault, id, mid, world};
+    use crate::tests::{Copy, Vault, id, mid, pack_kinds, registered, unit_of, world};
     use crate::tests_third_pass::{entity_at, write_as};
-    use core_base::register::RegisterBuilder;
-    use core_memory::{DeleteCause, delete, entity_key, put_entity};
+    use core_memory::{DeleteCause, delete, entity_key, holders_without, put_entity};
     use core_rows::conversation::{
-        ConversationBody, ConversationId, SessionBody, SessionId, TABLE_CONVERSATION,
+        ConversationId, MessageBody, MessageId, SessionBody, SessionId, TABLE_CONVERSATION,
         TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN, TurnBody, TurnId, conversation_key, message_key,
         session_key, turn_key,
     };
-    use core_rows::memory::{EntityBody, EntityId};
+    use core_rows::memory::{EntityId, KIND_LINEAGE};
     use core_rows::store::{Batch, Draft, KindDecl, Shape, View};
+
+    const HELD: Name = Name::new("notes.note.private");
+    const OPEN: Name = Name::new("notes.note.open");
+
+    fn source() -> Copy {
+        let note = |name| KindDecl::new(name, TABLE_ENTITY, Shape::Entity { document: None });
+        let mut notes = pack_kinds();
+        notes.extend([note(HELD).read_by(ReaderRule::Holders), note(OPEN)]);
+        Copy::with_kinds("a", registered(true, [("notes", notes)]))
+    }
+
+    fn note(
+        copy: &mut Copy,
+        at: u64,
+        kind: Name,
+        label: &str,
+        level: u8,
+        from: &[RowKey],
+    ) -> RowKey {
+        let key = EntityId::of(&[b"note", &at.to_be_bytes()]);
+        let mut body = EntityBody::new(kind.clone(), label);
+        body.level = level;
+        let batch = put_entity(
+            &copy.view(),
+            copy.kinds.get(&kind).unwrap(),
+            &copy.cx(at),
+            key,
+            world("w1"),
+            &body,
+            from,
+        )
+        .unwrap();
+        copy.write(at, batch);
+        entity_key(key)
+    }
+
+    fn shallow(v: &Vault, name: &str) -> PeerWants {
+        PeerWants {
+            level: Level::Shallow,
+            ..v.full(mid(name))
+        }
+    }
+
+    fn open(copy: &Copy, key: RowKey) -> Batch {
+        say_opened(
+            &copy.view(),
+            mid("b"),
+            &Carriage::whole_vault(),
+            &[key],
+            Moment(20),
+        )
+        .unwrap()
+    }
+
+    fn index<'a>(units: &'a [Unit], key: &RowKey) -> &'a Row {
+        let Unit::Row(carried) = unit_of(units, &thin_index_key(key)) else {
+            unreachable!()
+        };
+        &carried.row
+    }
+
+    fn conversation(a: &mut Copy, at: u64, txt: &str) -> (RowKey, RowKey) {
+        let origin = at.to_be_bytes();
+        let c = ConversationId::of(&[&origin]);
+        let s = SessionId::of(&[&origin]);
+        let t = TurnId::of(&[&origin]);
+        let m = MessageId::of(&[&origin]);
+        let conv = ConversationBody {
+            person: id("ann"),
+            at: Moment(at),
+            level: 0,
+            within: None,
+            kept: vec![],
+        };
+        let sess = SessionBody {
+            conversation: c,
+            at: Moment(at),
+            anchor: None,
+            seated: None,
+            level: 0,
+            kept: vec![],
+        };
+        let turn = TurnBody {
+            conversation: c,
+            session: s,
+            author: id("ann"),
+            at: Moment(at),
+            follows: None,
+            thread: None,
+            text: txt.into(),
+            level: 0,
+            kept: vec![],
+        };
+        let msg = MessageBody {
+            conversation: c,
+            turn: t,
+            order: 0,
+            text: txt.into(),
+            level: 0,
+            kept: vec![],
+        };
+        let w = world("w1");
+        a.write(
+            at,
+            Batch::new()
+                .put(Draft::in_form(conversation_key(c), TABLE_CONVERSATION, w, &conv).unwrap())
+                .put(Draft::in_form(session_key(c, s), TABLE_SESSION, w, &sess).unwrap())
+                .put(Draft::in_form(turn_key(c, t), TABLE_TURN, w, &turn).unwrap())
+                .put(Draft::in_form(message_key(c, t, m), TABLE_MESSAGE, w, &msg).unwrap()),
+        );
+        (conversation_key(c), turn_key(c, t))
+    }
 
     #[test]
     fn shallow_peer_gets_thin_index_matching_row_unit_for_peer_and_no_unopened_turns() {
         let v = Vault::of(&["a", "b", "c"]);
-        let mut a = Copy::new("a", true, true);
-        let (_, ann_key) = entity_at(&mut a, 10, "Ann Contact", world("w1"));
-
-        // Private/held entity (ReaderRule::Holders)
-        let private_kind = Name::new("notes.note.private");
-        let priv_decl = KindDecl::new(
-            private_kind.clone(),
-            TABLE_ENTITY,
-            Shape::Entity { document: None },
-        )
-        .read_by(ReaderRule::Holders);
-        let mut rb = RegisterBuilder::new("kind");
-        for d in a.kinds.iter() {
-            rb.declare(&d.owner, d.name.clone(), d.what.clone())
-                .unwrap();
-        }
-        rb.declare(
-            &Name::new("notes"),
-            priv_decl.name.clone(),
-            priv_decl.clone(),
-        )
-        .unwrap();
-        a.kinds = rb.close();
-        a.handle.set_kinds(&a.kinds).unwrap();
-        let priv_id = EntityId::of(&[b"private-note"]);
-        let priv_key = entity_key(priv_id);
-        let batch = put_entity(
-            &a.view(),
-            &priv_decl,
-            &a.cx(12),
-            priv_id,
-            world("w1"),
-            &EntityBody::new(private_kind.clone(), "Secret Diary"),
-            &[],
-        )
-        .expect("private entity put");
-        a.write(12, batch);
-
-        // Two rooms (conversations) with turns: B opens room 1, never opens room 2.
-        let c1 = ConversationId::of(&[b"room-1"]);
-        let c2 = ConversationId::of(&[b"room-2"]);
-        for (at, c, txt) in [(14, c1, "room 1 turn"), (15, c2, "room 2 turn")] {
-            let s = SessionId::of(&[txt.as_bytes()]);
-            let t = TurnId::of(&[txt.as_bytes()]);
-            let m = core_rows::conversation::MessageId::of(&[txt.as_bytes()]);
-            let conv = ConversationBody {
-                person: id("ann"),
-                at: Moment(at),
-                level: 0,
-                within: None,
-                kept: vec![],
-            };
-            let sess = SessionBody {
-                conversation: c,
-                at: Moment(at),
-                anchor: None,
-                seated: None,
-                level: 0,
-                kept: vec![],
-            };
-            let turn = TurnBody {
-                conversation: c,
-                session: s,
-                author: id("ann"),
-                at: Moment(at),
-                follows: None,
-                thread: None,
-                text: txt.into(),
-                level: 0,
-                kept: vec![],
-            };
-            let msg = core_rows::conversation::MessageBody {
-                conversation: c,
-                turn: t,
-                order: 0,
-                text: txt.into(),
-                level: 0,
-                kept: vec![],
-            };
-            let batch = Batch::new()
-                .put(
-                    Draft::in_form(conversation_key(c), TABLE_CONVERSATION, world("w1"), &conv)
-                        .unwrap(),
-                )
-                .put(Draft::in_form(session_key(c, s), TABLE_SESSION, world("w1"), &sess).unwrap())
-                .put(Draft::in_form(turn_key(c, t), TABLE_TURN, world("w1"), &turn).unwrap())
-                .put(
-                    Draft::in_form(message_key(c, t, m), TABLE_MESSAGE, world("w1"), &msg).unwrap(),
-                );
-            a.write(at, batch);
-        }
-        // B opens room 1 only. C opens nothing.
-        let batch = say_opened(
-            &a.view(),
-            mid("b"),
-            &Carriage::whole_vault(),
-            &[conversation_key(c1)],
-            Moment(20),
-        )
-        .unwrap();
-        write_as(&mut a, mid("b"), 20, batch);
+        let mut a = source();
+        let (_, ann) = entity_at(&mut a, 10, "Ann Contact", world("w1"));
+        let private = note(&mut a, 12, HELD, "Secret Diary", 0, &[]);
+        let (room, first) = conversation(&mut a, 14, "room 1 turn");
+        let (_, second) = conversation(&mut a, 15, "room 2 turn");
+        let opened = open(&a, room);
+        write_as(&mut a, mid("b"), 20, opened);
 
         let view = a.view();
-        let b_shallow = PeerWants {
-            level: Level::Shallow,
-            ..v.full(mid("b"))
-        };
-        let c_shallow = PeerWants {
-            level: Level::Shallow,
-            ..v.full(mid("c"))
-        };
-        let b_full = v.full(mid("b"));
-
-        // For B (shallow): gets thin index for unopened entities, turns for room 1 ONLY, NO turns for room 2.
-        let list_b = units_for_peer(&view, &v.machines, &b_shallow, None);
-        let ann_idx = thin_index_key(&ann_key);
-        let priv_idx = thin_index_key(&priv_key);
-        assert!(
-            list_b
-                .iter()
-                .any(|u| matches!(u, Unit::Row(c) if c.key == ann_idx))
-        );
-        assert!(
-            list_b
-                .iter()
-                .all(|u| !matches!(u, Unit::Row(c) if c.key == ann_key))
-        );
-
-        // Private entity's thin index carries Readers::named (preserving holders lock).
-        let priv_unit = list_b
-            .iter()
-            .find_map(|u| match u {
-                Unit::Row(c) if c.key == priv_idx => Some(c),
-                _ => None,
-            })
-            .expect("private entity has thin index row");
-        assert!(
-            priv_unit.row.readers.is_some(),
-            "held entity thin index must carry readers"
-        );
-        let entry: ThinIndexEntry = priv_unit.row.read_in_form().expect("entry decodes");
-        assert_eq!(entry.title, "Secret Diary");
-        assert_eq!(entry.kind, private_kind);
-        assert_eq!(entry.target, priv_key);
-
-        // Room 1 turns sent to B; room 2 turns NOT sent to B; neither room's turns sent to C.
-        let has_turn_for = |list: &[Unit], conv: ConversationId| {
-            list.iter().any(|u| {
-                matches!(
-                    u,
-                    Unit::Row(c) if c.key.table == TABLE_TURN && c.key.key.starts_with(&conv.0.to_stored())
-                )
-            })
-        };
-        assert!(has_turn_for(&list_b, c1), "opened room 1 turns go to B");
-        assert!(
-            !has_turn_for(&list_b, c2),
-            "unopened room 2 turns do NOT go to B"
-        );
-        let list_c = units_for_peer(&view, &v.machines, &c_shallow, None);
-        assert!(
-            !has_turn_for(&list_c, c1) && !has_turn_for(&list_c, c2),
-            "C opened nothing, gets no turns"
-        );
-
-        // Full copy gets content rows directly and NO thin index rows.
-        let list_full = units_for_peer(&view, &v.machines, &b_full, None);
-        assert!(
-            list_full
-                .iter()
-                .any(|u| matches!(u, Unit::Row(c) if c.key == ann_key))
-        );
-        assert!(
-            list_full
-                .iter()
-                .all(|u| !matches!(u, Unit::Row(c) if c.key.table == TABLE_THIN_INDEX))
-        );
-
-        // row_unit_for_peer matches units_for_peer for every content key AND thin index key!
-        let mut check_keys: Vec<RowKey> = view.raw_rows().map(|(k, _)| k.clone()).collect();
-        check_keys.push(ann_idx.clone());
-        check_keys.push(priv_idx.clone());
-        for peer in [&b_shallow, &c_shallow, &b_full] {
-            let list = units_for_peer(&view, &v.machines, peer, None);
-            for k in &check_keys {
-                let of_list = list
+        let summary = thin_index_key(&ann);
+        let private_summary = thin_index_key(&private);
+        let peer = shallow(&v, "b");
+        let mut b = Copy::new("b", true, true);
+        for (want, full, opened) in [
+            (&peer, false, true),
+            (&shallow(&v, "c"), false, false),
+            (&v.full(mid("b")), true, true),
+        ] {
+            let units = units_for_peer(&view, &v.machines, want, None);
+            let row = |key: &RowKey| {
+                units
                     .iter()
-                    .find(|u| matches!(u, Unit::Row(c) if c.key == *k))
-                    .cloned();
+                    .find(|u| matches!(u, Unit::Row(c) if &c.key == key))
+            };
+            for key in view
+                .raw_rows()
+                .map(|(k, _)| k)
+                .chain([summary.clone(), private_summary.clone()])
+            {
                 assert_eq!(
-                    row_unit_for_peer(&view, &v.machines, peer, None, k),
-                    of_list,
-                    "key {k:?}"
+                    row_unit_for_peer(&view, &v.machines, want, None, &key).as_ref(),
+                    row(&key),
+                    "{key:?}"
                 );
             }
+            assert_eq!(row(&ann).is_some(), full);
+            assert_eq!(row(&first).is_some(), opened);
+            assert_eq!(row(&second).is_some(), full);
+            if full {
+                assert!(
+                    !units
+                        .iter()
+                        .any(|u| matches!(u, Unit::Row(c) if c.key.table == TABLE_THIN_INDEX))
+                );
+                continue;
+            }
+            assert!(row(&summary).is_some());
+            let private_row = index(&units, &private);
+            assert_eq!(private_row.readers, Some(Readers::named([mid("a").0])));
+            assert_eq!(
+                private_row.read_in_form::<ThinIndexEntry>().unwrap(),
+                ThinIndexEntry {
+                    kind: HELD,
+                    title: "Secret Diary".into(),
+                    target: private.clone(),
+                    time: Moment(12),
+                }
+            );
+            if opened {
+                b.take_all(&v, a.me, &units);
+            }
         }
-
-        // Receiving a delete mark removes the thin index entry and keeps stale thin index out.
-        let mut b_copy = Copy::new("b", true, true);
-        b_copy.take_all(&v, mid("a"), &list_b);
-        assert!(
-            b_copy.view().get(&ann_idx).is_some(),
-            "B stored thin index row"
+        assert!(b.view().get(&summary).is_some());
+        assert!(b.view().get(&ann).is_none());
+        a.write(
+            30,
+            delete(&a.view(), &a.cx(30), &ann, DeleteCause::Asked).unwrap(),
         );
+        let after = units_for_peer(&a.view(), &v.machines, &peer, None);
         assert!(
-            b_copy.view().get(&ann_key).is_none(),
-            "B did NOT store full entity row"
-        );
-
-        let del = delete(&a.view(), &a.cx(30), &ann_key, DeleteCause::Asked).unwrap();
-        a.write(30, del);
-        let after_del = units_for_peer(&a.view(), &v.machines, &b_shallow, None);
-        assert!(
-            after_del
+            !after
                 .iter()
-                .all(|u| !matches!(u, Unit::Row(c) if c.key == ann_idx)),
-            "deleted entity emits no thin index"
+                .any(|u| matches!(u, Unit::Row(c) if c.key == summary))
         );
-        b_copy.take_all(&v, mid("a"), &after_del);
-        assert!(
-            b_copy.view().get(&ann_idx).is_none(),
-            "delete mark removed B's thin index row"
-        );
+        b.take_all(&v, a.me, &after);
+        assert!(b.view().get(&summary).is_none());
     }
 
     #[test]
     fn take_row_drops_stale_thin_index_and_ignores_thin_index_when_entity_held() {
-        use crate::behind::holding_digest;
         let v = Vault::of(&["a", "b"]);
         let mut a = Copy::new("a", true, true);
-        let (_, ann_key) = entity_at(&mut a, 10, "Ann Contact", world("w1"));
-        let ann_idx = thin_index_key(&ann_key);
-        let b_shallow = PeerWants {
-            level: Level::Shallow,
-            ..v.full(mid("b"))
-        };
-
-        // 1. Shallow B first syncs unopened entity -> holds thin index row only.
-        let initial = units_for_peer(&a.view(), &v.machines, &b_shallow, None);
         let mut b = Copy::new("b", true, true);
-        b.take_all(&v, mid("a"), &initial);
-        assert!(
-            b.view().get(&ann_idx).is_some(),
-            "unopened entity stores thin index"
-        );
-        assert!(
-            b.view().get(&ann_key).is_none(),
-            "unopened entity does not store body"
-        );
-        assert_eq!(
-            holding_digest(&units_for_peer(&a.view(), &v.machines, &b_shallow, None)),
-            holding_digest(&units_for_peer(&b.view(), &v.machines, &b_shallow, None)),
-            "holding digests match before opening"
-        );
-
-        // 2. B opens the entity -> receiving full TABLE_ENTITY drops stale thin_index in same batch.
-        let open_batch = say_opened(
-            &a.view(),
-            mid("b"),
-            &Carriage::whole_vault(),
-            std::slice::from_ref(&ann_key),
-            Moment(20),
-        )
-        .unwrap();
-        write_as(&mut a, mid("b"), 20, open_batch.clone());
-        write_as(&mut b, mid("b"), 20, open_batch);
-        let opened_units = units_for_peer(&a.view(), &v.machines, &b_shallow, None);
-        b.take_all(&v, mid("a"), &opened_units);
-        assert!(b.view().get(&ann_key).is_some(), "opened entity landed");
-        assert!(
-            b.view().get(&ann_idx).is_none(),
-            "receiving TABLE_ENTITY must drop stale thin_index row"
-        );
-        assert_eq!(
-            holding_digest(&units_for_peer(&a.view(), &v.machines, &b_shallow, None)),
-            holding_digest(&units_for_peer(&b.view(), &v.machines, &b_shallow, None)),
-            "holding digests still match after opening and dropping thin index"
-        );
-
-        // 3. A late TABLE_THIN_INDEX unit arriving while entity is held must not re-store stale index.
-        let stale_thin: Vec<Unit> = initial
-            .into_iter()
-            .filter(|u| matches!(u, Unit::Row(c) if c.key == ann_idx))
+        let (_, key) = entity_at(&mut a, 10, "Ann Contact", world("w1"));
+        let summary = thin_index_key(&key);
+        let units =
+            |copy: &Copy| units_for_peer(&copy.view(), &v.machines, &shallow(&v, "b"), None);
+        let initial = units(&a);
+        let stale: Vec<_> = initial
+            .iter()
+            .filter(|u| matches!(u, Unit::Row(c) if c.key == summary))
             .collect();
-        assert_eq!(stale_thin.len(), 1);
-        b.take_all(&v, mid("a"), &stale_thin);
-        assert!(
-            b.view().get(&ann_idx).is_none(),
-            "late thin_index must not land beside a locally held entity"
-        );
+        assert_eq!(stale.len(), 1);
+        for opened in [false, true] {
+            if opened {
+                let batch = open(&a, key.clone());
+                write_as(&mut a, mid("b"), 20, batch.clone());
+                write_as(&mut b, mid("b"), 20, batch);
+            }
+            let sent = units(&a);
+            b.take_all(&v, a.me, &sent);
+            assert_eq!(b.view().get(&summary).is_none(), opened);
+            assert_eq!(b.view().get(&key).is_some(), opened);
+            assert_eq!(holding_digest(&sent), holding_digest(&units(&b)));
+        }
+        b.take(&v, a.me, stale[0]).unwrap();
+        assert!(b.view().get(&summary).is_none());
+        assert_eq!(b.view().get(&key), a.view().get(&key));
     }
 
     #[test]
-    fn unit_for_entity_inherits_lineage_source_holders_level_readers_and_fails_closed() {
-        use crate::behind::units_for_rows;
-        use core_memory::{holders_without, lineage_key};
-        use core_rows::memory::{KIND_LINEAGE, TABLE_HOLDERS};
-        use std::collections::BTreeSet;
-
+    fn a_shallow_index_inherits_source_holders_and_sensitivity_and_refuses_bad_lineage() {
         let v = Vault::of(&["a", "b"]);
-        let mut a = Copy::new("a", true, true);
-        let private_kind = Name::new("notes.note.private");
-        let open_kind = Name::new("notes.note.open");
-        let priv_decl = KindDecl::new(
-            private_kind.clone(),
-            TABLE_ENTITY,
-            Shape::Entity { document: None },
-        )
-        .read_by(ReaderRule::Holders);
-        let open_decl = KindDecl::new(
-            open_kind.clone(),
-            TABLE_ENTITY,
-            Shape::Entity { document: None },
-        );
-        let mut rb = RegisterBuilder::new("kind");
-        for d in a.kinds.iter() {
-            rb.declare(&d.owner, d.name.clone(), d.what.clone())
-                .unwrap();
-        }
-        rb.declare(
-            &Name::new("notes"),
-            priv_decl.name.clone(),
-            priv_decl.clone(),
-        )
-        .unwrap();
-        rb.declare(
-            &Name::new("notes"),
-            open_decl.name.clone(),
-            open_decl.clone(),
-        )
-        .unwrap();
-        a.kinds = rb.close();
-        a.handle.set_kinds(&a.kinds).unwrap();
-
-        // Held source entity written by "ann" (a.cx uses mid("a").0).
-        let src_id = EntityId::of(&[b"held-src"]);
-        let src_key = entity_key(src_id);
-        let batch = put_entity(
-            &a.view(),
-            &priv_decl,
-            &a.cx(10),
-            src_id,
-            world("w1"),
-            &EntityBody::new(private_kind, "Held Source"),
-            &[],
-        )
-        .unwrap();
-        a.write(10, batch);
-
-        // Open-kind entity derived from held source (`row.readers` is None; restriction is via lineage -> source holders).
-        let derived_id = EntityId::of(&[b"derived-open"]);
-        let derived_key = entity_key(derived_id);
-        let batch = put_entity(
-            &a.view(),
-            &open_decl,
-            &a.cx(20),
-            derived_id,
-            world("w1"),
-            &EntityBody::new(open_kind.clone(), "Derived Open"),
-            std::slice::from_ref(&src_key),
-        )
-        .unwrap();
-        a.write(20, batch);
-
-        // Second-hop transitive open-kind entity derived from `derived_key`.
-        let hop2_id = EntityId::of(&[b"derived-hop2"]);
-        let hop2_key = entity_key(hop2_id);
-        let batch = put_entity(
-            &a.view(),
-            &open_decl,
-            &a.cx(25),
-            hop2_id,
-            world("w1"),
-            &EntityBody::new(open_kind.clone(), "Second Hop"),
-            std::slice::from_ref(&derived_key),
-        )
-        .unwrap();
-        a.write(25, batch);
-
-        let b_shallow = PeerWants {
-            level: Level::Shallow,
-            ..v.full(mid("b"))
-        };
-        let derived_idx = thin_index_key(&derived_key);
-        let hop2_idx = thin_index_key(&hop2_key);
-
-        let find_row = |units: &[Unit], key: &RowKey| -> Row {
-            units
-                .iter()
-                .find_map(|u| match u {
-                    Unit::Row(c) if &c.key == key => Some(c.row.clone()),
-                    _ => None,
-                })
-                .expect("expected thin index unit")
-        };
-
-        let units_t25 = units_for_peer(&a.view(), &v.machines, &b_shallow, None);
-        let derived_thin = find_row(&units_t25, &derived_idx);
-        let hop2_thin = find_row(&units_t25, &hop2_idx);
-        assert_eq!(
-            derived_thin.readers,
-            Some(Readers::named([mid("a").0])),
-            "derived open entity thin index must inherit source holders restriction"
-        );
-        assert_eq!(
-            hop2_thin.readers,
-            Some(Readers::named([mid("a").0])),
-            "transitive derived open entity thin index must inherit source holders restriction"
-        );
-
-        // Sync initial thin index to shallow B, then remove "ann" from source holders at t = 40.
+        let mut a = source();
         let mut b = Copy::new("b", true, true);
-        b.take_all(&v, mid("a"), &units_t25);
+        let peer = shallow(&v, "b");
+        let all = |copy: &Copy| units_for_peer(&copy.view(), &v.machines, &peer, None);
+        let held = note(&mut a, 10, HELD, "Held Source", 0, &[]);
+        let derived = note(
+            &mut a,
+            20,
+            OPEN,
+            "Derived Open",
+            0,
+            std::slice::from_ref(&held),
+        );
+        let hop = note(
+            &mut a,
+            25,
+            OPEN,
+            "Second Hop",
+            0,
+            std::slice::from_ref(&derived),
+        );
+        let initial = all(&a);
+        b.take_all(&v, a.me, &initial);
+        for key in [&derived, &hop] {
+            let row = index(&initial, key);
+            assert_eq!(row.readers, Some(Readers::named([mid("a").0])));
+            assert_eq!(b.view().get(&thin_index_key(key)).as_ref(), Some(row));
+        }
+        a.write(40, holders_without(&a.view(), mid("a").0));
+        let changed = BTreeSet::from([holders_key(&held)]);
+        let (delta, _) = units_for_rows(&a.view(), &v.machines, &peer, None, &changed);
+        let narrowed = index(&delta, &derived);
+        assert_eq!(narrowed.readers, Some(Readers::named([])));
+        assert_eq!(narrowed.stamp.when, Moment(40));
+        b.take_all(&v, a.me, &delta);
         assert_eq!(
-            b.view().get(&derived_idx).unwrap().readers,
-            Some(Readers::named([mid("a").0]))
+            b.view().get(&thin_index_key(&derived)).as_ref(),
+            Some(narrowed)
         );
 
-        let rm_batch = holders_without(&a.view(), mid("a").0);
-        a.write(40, rm_batch);
-
-        // Incremental sync when source's holders row changed must re-emit updated thin index with advanced stamp!
-        let changed = BTreeSet::from([RowKey::new(TABLE_HOLDERS, holders_key(&src_key).key)]);
-        let (inc_units, _) = units_for_rows(&a.view(), &v.machines, &b_shallow, None, &changed);
-        let updated_derived = find_row(&inc_units, &derived_idx);
+        let source = note(&mut a, 50, OPEN, "Sensitive Source", level::SENSITIVE, &[]);
+        let restricted = note(&mut a, 55, OPEN, "From Sensitive", 0, &[source]);
+        let bad = note(&mut a, 60, OPEN, "Corrupt Lineage", 0, &[]);
+        let before = all(&a);
         assert_eq!(
-            updated_derived.readers,
-            Some(Readers::named(Vec::new())),
-            "removed holder narrows derived thin index to owner-only"
+            index(&before, &restricted).readers,
+            Some(Readers::level(level::SENSITIVE))
         );
-        assert_eq!(
-            updated_derived.stamp.when,
-            Moment(40),
-            "thin index stamp advances to narrowed holders stamp"
-        );
-        b.take_all(&v, mid("a"), &inc_units);
-        assert_eq!(
-            b.view().get(&derived_idx).unwrap().readers,
-            Some(Readers::named(Vec::new())),
-            "narrowed thin index overwrites older thin index on shallow peer under LaterStamp"
-        );
-
-        // High-level open source narrows derived entity's thin index by sensitivity level.
-        let sens_id = EntityId::of(&[b"sens-src"]);
-        let sens_key = entity_key(sens_id);
-        let mut sens_body = EntityBody::new(open_kind.clone(), "Sensitive Source");
-        sens_body.level = level::SENSITIVE;
-        let batch = put_entity(
-            &a.view(),
-            &open_decl,
-            &a.cx(50),
-            sens_id,
-            world("w1"),
-            &sens_body,
-            &[],
-        )
-        .unwrap();
-        a.write(50, batch);
-        let from_sens_id = EntityId::of(&[b"from-sens"]);
-        let from_sens_key = entity_key(from_sens_id);
-        let batch = put_entity(
-            &a.view(),
-            &open_decl,
-            &a.cx(55),
-            from_sens_id,
-            world("w1"),
-            &EntityBody::new(open_kind.clone(), "From Sensitive"),
-            std::slice::from_ref(&sens_key),
-        )
-        .unwrap();
-        a.write(55, batch);
-        let from_sens_row = a.view().get(&from_sens_key).unwrap();
-        let Unit::Row(from_sens_unit) =
-            unit_for_entity(&a.view(), &from_sens_key, &from_sens_row).expect("thin index emitted")
-        else {
-            panic!("expected Row unit");
-        };
-        assert_eq!(
-            from_sens_unit.row.readers,
-            Some(Readers::level(level::SENSITIVE)),
-            "derived entity inherits source sensitivity level"
-        );
-
-        // Unreadable lineage row fails closed (returns None, never open readers: None).
-        let bad_id = EntityId::of(&[b"bad-lineage"]);
-        let bad_key = entity_key(bad_id);
-        let batch = put_entity(
-            &a.view(),
-            &open_decl,
-            &a.cx(60),
-            bad_id,
-            world("w1"),
-            &EntityBody::new(open_kind, "Corrupt Lineage"),
-            &[],
-        )
-        .unwrap();
-        a.write(60, batch);
+        assert_eq!(index(&before, &bad).readers, None);
         a.write(
             61,
             Batch::new().put(Draft::new(
-                lineage_key(&bad_key),
+                lineage_key(&bad),
                 KIND_LINEAGE,
                 world("w1"),
                 vec![0xff, 0xfe, 0xfd],
             )),
         );
-        let bad_row = a.view().get(&bad_key).unwrap();
-        assert!(
-            unit_for_entity(&a.view(), &bad_key, &bad_row).is_none(),
-            "unreadable lineage must fail closed"
-        );
+        let offered = all(&a);
+        for key in [thin_index_key(&bad), bad] {
+            assert!(row_unit_for_peer(&a.view(), &v.machines, &peer, None, &key).is_none());
+            assert!(
+                !offered
+                    .iter()
+                    .any(|u| matches!(u, Unit::Row(c) if c.key == key))
+            );
+        }
     }
 }

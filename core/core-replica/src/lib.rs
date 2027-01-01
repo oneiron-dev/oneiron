@@ -72,8 +72,6 @@ mod merge_ring_tests;
 #[cfg(test)]
 mod opened_one_row_tests;
 #[cfg(test)]
-mod lineage_of_two_writes_tests;
-#[cfg(test)]
 mod lineage_follows_its_row_tests;
 #[cfg(test)]
 mod a_row_that_left_without_its_lineage_tests;

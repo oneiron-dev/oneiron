@@ -12,11 +12,6 @@ use core_rows::layout::{CellValue, ChildPlace, ContainerId, DocumentLayout, Layo
 use core_rows::memory::{EntityBody, EntityId, Source};
 use core_rows::store::KindDecl;
 
-fn send(from: &Copy, to: &mut Copy, v: &Vault) {
-    let units = units_for_peer(&from.view(), &v.machines, &v.full(to.me), None);
-    to.take_all(v, from.me, &units);
-}
-
 fn deck() -> KindDecl {
     page_kind().laid_out_as(DocumentLayout::MovableList)
 }
@@ -36,7 +31,7 @@ fn layout_operations_made_apart_meet_through_receive_and_fold_alike() {
     a.write(12, b1);
     let (v2, b2) = edit_layout(&a.view(), &deck(), &a.cx(13), doc, &v1, vec![put(Some(v1.heads[0]))], Source::UserStated, &[]).expect("slide two");
     a.write(13, b2);
-    send(&a, &mut b, &v);
+    exchange(&v, &a, &mut b);
     let [one, two] = [v1.heads[0], v2.heads[0]].map(ContainerId::made_by);
     assert_eq!(read_layout(&b.view(), &deck(), doc, None, None).expect("B reads").containers[&root].children, vec![one, two]);
 
@@ -48,8 +43,8 @@ fn layout_operations_made_apart_meet_through_receive_and_fold_alike() {
 
     let units = units_for_peer(&a.view(), &v.machines, &v.full(b.me), None);
     assert!(units.iter().any(|u| matches!(u, Unit::Row(r) if layout_op_of_key(&r.key).is_some())), "a layout operation travels as a row");
-    send(&a, &mut b, &v);
-    send(&b, &mut a, &v);
+    exchange(&v, &a, &mut b);
+    exchange(&v, &b, &mut a);
     let (here, there) = (read_layout(&a.view(), &deck(), doc, None, None).expect("A reads"), read_layout(&b.view(), &deck(), doc, None, None).expect("B reads"));
     assert_eq!(here, there, "the same rows, the same fold");
     assert_eq!(here.containers[&root].children, vec![two], "the child taken out is not brought back by the move");

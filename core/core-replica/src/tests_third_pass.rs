@@ -1,29 +1,20 @@
-//! Tests of the third pass: Memory's moves for an arriving mark and the confirmation after the
-//! sweep (memory-20), one power for holding, the jobs that may be taken again, the two names of
-//! an erase's progress, what each residence level is sent from a machine's own word, the
-//! protected tables, the cut of a removed machine by the log's ancestry, the switch of
-//! replica-19, and the archive's fullness, files and secrets.
-#![allow(unused_imports)]
+//! Removal cuts, protected rows and the terms of a full copy.
 
-use core_schedule::JobDeclRules;
-use crate::behind::{Level, exchanged, move_copy, units_for_peer};
+use crate::behind::{Level, exchanged, move_copy};
 use crate::copies::{
-    BringIn, CarriedSecret, Fullness, ImageForm, KeyCustody, NoOpenForms, RestoreFacts, TakeOut, attached_files, bring_in, export_fullness,
-    restore_over_live, restore_over_live_under, seal_image, take_out, verify_archive,
+    BringIn, CarriedSecret, Fullness, ImageForm, KeyCustody, NoOpenForms, RestoreFacts, TakeOut,
+    attached_files, bring_in, export_fullness, restore_over_live_under, seal_image, take_out, verify_archive,
 };
 use crate::holding::Carriage;
 use crate::life::{BehindMove, BehindState};
 use crate::merge::mark_delete;
-use crate::receive::{Handed, Outcome, RemovalCut, receive, receive_with_cuts};
+use crate::receive::{Handed, Outcome, RemovalCut, receive_with_cuts};
 use crate::tests::*;
-use crate::unit::{CarriedRow, Unit, mark_key_in};
-use crate::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy, POWER_CARRY, POWER_HOLD, PROTECTED_TABLES, RESIDENCE_LEVELS, TABLE_DELETE_MARK, notion, protected_tables, words};
+use crate::unit::{Unit, mark_key_in};
+use crate::{DeletedSinceTheCopy, TABLE_DELETE_MARK, protected_tables, words};
 use core_machine::MachineId;
-use core_memory::shapes::KIND_EDGE;
 use core_rows::memory::{EntityBody, EntityId};
-use core_memory::{
-    DeleteCause, KIND_CONTACT, PresenceState, delete, entity_key, mark_key_of, presence, put_entity,
-};
+use core_memory::{DeleteCause, KIND_CONTACT, PresenceState, delete, entity_key, mark_key_of, presence, put_entity};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_secret::broker::{Binding, Destination, Placement};
@@ -32,14 +23,6 @@ use core_secret::{FileKey, Keystore};
 use core_rows::store::{Batch, BlobHash, Change, Draft, KindDecl, Op, RowKey, Stamp, View};
 use core_store::Store;
 use std::collections::{BTreeMap, BTreeSet};
-
-// ---------------------------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------------------------
-
-fn kinds_of(c: &Copy) -> Vec<KindDecl> {
-    c.kinds.iter().map(|d| d.what.clone()).collect()
-}
 
 pub(crate) fn memory_kind(name: Name) -> KindDecl {
     core_memory::kinds().into_iter().find(|k| k.name == name).expect("Memory declares the kind")
@@ -52,55 +35,21 @@ pub(crate) fn entity_at(c: &mut Copy, at: u64, name: &str, place: Place) -> (Ent
     (e, entity_key(e))
 }
 
-/// A batch committed on `c` as written by another machine (its word, arrived).
 pub(crate) fn write_as(c: &mut Copy, machine: MachineId, at: u64, batch: Batch) {
     let stamp = Stamp { who: machine.0, when: Moment(at), basis: id("act"), machine: machine.0 };
     c.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
 }
 
-/// The Gate's `receive` for one unit with RP-13's cuts given in either form.
-fn take_cut(c: &mut Copy, v: &Vault, from: MachineId, unit: &Unit, cuts: &BTreeMap<MachineId, RemovalCut>) -> Result<Outcome, Refusal> {
+fn take_cut(c: &Copy, v: &Vault, from: MachineId, unit: &Unit, cuts: &BTreeMap<MachineId, RemovalCut>) -> Result<Outcome, Refusal> {
     let view = c.view();
     let h = Handed {
-        this: c.me,
-        from,
-        machines: &v.machines,
-        this_carries: &v.carries[&c.me],
-        sender_carries: &v.carries[&from],
-        kinds: &c.kinds,
-        under_hold: &v.under_hold,
         sweep_owed: crate::receive::sweep_owed_for(unit, |w, k| view.owes_for(w, k)),
-        protected: &v.protected,
-        removed_through: &v.removed_through,
-        pins: &v.pins,
-        proves: crate::tests::proved_by_its_digest,
-        catalogue_table: None,
         at: Moment(900),
+        ..c.handed(v,from)
     };
     receive_with_cuts(&view, unit, &h, cuts).map(|t| t.outcome)
 }
 
-// ---------------------------------------------------------------------------------------------
-// 1. Memory's moves: an arriving erase, and the confirmation after the sweep (memory-20)
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// 2. One power for holding a place (gate-j3-1, gate-g7r-8)
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// 3 and 4. The jobs may be taken again; one name for each progress
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// 5a. What a machine follows: its own word, and each residence level sent what the page says
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// 5b. The protected tables; 5c. the cut of a removed machine by the log's ancestry
-// ---------------------------------------------------------------------------------------------
-
-// A peer's delete mark must not take a project's signed revisions off this machine.
 #[test]
 fn a_delete_mark_from_another_machine_for_a_projects_revisions_is_refused() {
     let mut v = Vault::of(&["a", "b"]);
@@ -113,32 +62,26 @@ fn a_delete_mark_from_another_machine_for_a_projects_revisions_is_refused() {
     assert!(b.view().get(&mark_key_in(TABLE_DELETE_MARK, &revision)).is_none(), "the mark is not in force");
 }
 
-// Guards against a removed machine's unseen row landing as if it stood in the vault.
 #[test]
 fn a_removed_machine_is_believed_only_for_a_row_whose_basis_the_remover_saw() {
     let mut v = Vault::of(&["a", "b", "x"]);
     v.machines.remove(&mid("x"));
-    let mut a = Copy::new("a", true, true);
+    let a = Copy::new("a", true, true);
     let unit = note_unit("x", 50, "nx", "written by x");
     let unseen = BTreeMap::from([(mid("x"), RemovalCut::Seen(BTreeSet::from([id("other")])))]);
-    assert_eq!(take_cut(&mut a, &v, mid("b"), &unit, &unseen).unwrap_err().word, words::WRITTEN_AFTER_REMOVAL, "the remover never saw its basis");
+    assert_eq!(take_cut(&a, &v, mid("b"), &unit, &unseen).unwrap_err().word, words::WRITTEN_AFTER_REMOVAL, "the remover never saw its basis");
     let seen = BTreeMap::from([(mid("x"), RemovalCut::Seen(BTreeSet::from([id("act")])))]);
-    assert_eq!(take_cut(&mut a, &v, mid("b"), &unit, &seen), Ok(Outcome::Applied), "its basis lies in the remover's past");
+    assert_eq!(take_cut(&a, &v, mid("b"), &unit, &seen), Ok(Outcome::Applied), "its basis lies in the remover's past");
 }
 
-// ---------------------------------------------------------------------------------------------
-// 6. A restore over a live vault: RP-3 against ME-9, one switch (replica-19)
-// ---------------------------------------------------------------------------------------------
-
-/// A vault with a record and a note, an image of it, then both deleted here: the case that divides
-/// RP-3 from ME-9.
+/// RP-3 and ME-9 differ on rows deleted after an image was sealed.
 fn deleted_since_the_image() -> (Copy, crate::copies::SavedImage, FileKey, RowKey) {
     let mut b = Copy::new("b", true, true);
     let (m, batch) = memo(&b, 10, "m1", "a record");
     b.write(10, batch);
     b.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"a note".to_string())));
     let key = FileKey::generate();
-    let image = seal_image(&b.view(), ImageForm::Backup, &kinds_of(&b), &key, None, Moment(12)).expect("an image");
+    let image = seal_image(&b.view(), ImageForm::Backup, &b.declared_kinds(), &key, None, Moment(12)).expect("an image");
     let batch = mark_delete(&b.view(), &note_key("n1"), Moment(20)).expect("deleted");
     b.write(20, batch);
     let batch = delete(&b.view(), &b.cx(21), &m, DeleteCause::Asked).expect("deleted");
@@ -147,7 +90,7 @@ fn deleted_since_the_image() -> (Copy, crate::copies::SavedImage, FileKey, RowKe
 }
 
 fn restore_under(b: &mut Copy, image: &crate::copies::SavedImage, key: &FileKey, reading: DeletedSinceTheCopy) -> u64 {
-    let kinds = kinds_of(b);
+    let kinds = b.declared_kinds();
     let custody = KeyCustody::default();
     let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let restored = restore_over_live_under(&b.view(), image, key, &facts, reading).expect("restores");
@@ -167,10 +110,6 @@ fn replica_19_under_me_9_a_row_deleted_since_the_image_comes_back_and_its_mark_i
     assert!(view.get(&mark_key_of(&m)).is_none() && view.get(&mark_key_in(TABLE_DELETE_MARK, &note_key("n1"))).is_none(), "the marks here are lifted");
 }
 
-// ---------------------------------------------------------------------------------------------
-// 7. The archive: may this copy give a whole archive; its files; its secrets
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values() {
     let mut v = Vault::of(&["a", "b"]);
@@ -184,7 +123,7 @@ fn whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values() {
     assert_eq!(full(&a, &v, Level::Shallow, &whole), Fullness::ProvedFull, "only the home keeps everything");
     assert!(matches!(full(&b, &v, Level::Shallow, &whole), Fullness::NotProved(_)), "a shallow machine holds less");
     assert!(matches!(full(&b, &v, Level::FullCopy, &whole), Fullness::NotProved(_)), "not compared with the home");
-    // Card T26: "caught up" is no proof; the record of the compare with the home, signed by both, is.
+    // A full copy requires both signatures on the same comparison.
     let fill = move_copy(&b.view(), a.me, BehindMove::Fill, BehindState::Behind, None).expect("filled");
     b.write(1, fill);
     let same = id("digest");
@@ -196,8 +135,8 @@ fn whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values() {
     for (m, k) in [(a.me, &ka), (b.me, &kb)] {
         v.machines.admit(core_machine::MachineRecord { key: ks.public(k).expect("held"), ..crate::tests::record(m, 6) });
     }
-    let point = crate::copies::point_at_home(&a.view(), &kinds_of(&a), a.me, Moment(3));
-    let signed = crate::copies::compare_with_home(&b.view(), &kinds_of(&b), &point, b.me, &ks, &kb).expect("b holds what a held");
+    let point = crate::copies::point_at_home(&a.view(), &a.declared_kinds(), a.me, Moment(3));
+    let signed = crate::copies::compare_with_home(&b.view(), &b.declared_kinds(), &point, b.me, &ks, &kb).expect("b holds what a held");
     let record = crate::copies::countersign_compare(&point, &signed, &v.machines, &ks, &ka).expect("a signs too");
     b.write(3, crate::copies::keep_compare(&record));
     assert_eq!(full(&b, &v, Level::FullCopy, &whole), Fullness::FullAsOf(record.compared.clone()), "a full copy, full as of its compare with the home");
@@ -210,7 +149,6 @@ fn whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values() {
 fn an_archive_carries_the_files_handed_in_and_brings_them_back_and_each_secret_with_its_custody_record() {
     let mut src = Copy::new("src", true, true);
     src.write(1, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"with a file".to_string())));
-    // A secret of the owner kept in custody, and its row.
     let mut ks = Keystore::in_memory();
     let signer = ks.generate();
     let binding = Binding { account: id("mail"), destination: Destination { host: "mail.example".into(), subdomains: false }, purpose: Name::new("mail.send") };
@@ -219,12 +157,11 @@ fn an_archive_carries_the_files_handed_in_and_brings_them_back_and_each_secret_w
     let secret = kept.record.id.0;
     src.write(2, Batch::new().put(Draft::of(RowKey::by_id(TABLE_CUSTODY, secret), KIND_CUSTODY_RECORD, world("w1"), &kept.record)));
 
-    // The files, as the Gate read them from the blob store: one true pair, one false.
     let good = b"the bytes of an attached file".to_vec();
     let files = BTreeMap::from([(BlobHash::of(&good), good.clone()), (BlobHash::of(b"other"), b"not those bytes".to_vec())]);
     let attached = attached_files(&files);
     assert_eq!(attached.iter().filter(|a| a.bytes.is_some()).count(), 1, "a pair whose bytes are not its file is not carried");
-    let kinds = kinds_of(&src);
+    let kinds = src.declared_kinds();
     let out = TakeOut {
         kinds: &kinds,
         open_forms: &NoOpenForms,
@@ -240,10 +177,8 @@ fn an_archive_carries_the_files_handed_in_and_brings_them_back_and_each_secret_w
     assert!(archive.files().contains_key(&format!("files/{}", BlobHash::of(&good).to_hex())));
     assert!(!archive.files().contains_key(&format!("files/{}", BlobHash::of(b"other").to_hex())));
 
-    // Brought back into an empty place: the file to stage, its use in the change, the secret with
-    // the custody record Secret's put needs.
     let mut target = Copy::new("target", true, true);
-    let here = kinds_of(&target);
+    let here = target.declared_kinds();
     let owners = BTreeSet::from([maker]);
     let cx = BringIn { kinds: &here, owner_keys: &owners, now: Moment(10), by: id("owner") };
     let brought = bring_in(&target.view(), &archive, &cx).expect("the owner's archive comes in");
@@ -261,7 +196,6 @@ fn an_archive_carries_the_files_handed_in_and_brings_them_back_and_each_secret_w
     assert!(target.view().get(&note_key("n1")).is_some());
     assert!(target.view().get(&RowKey::by_id(TABLE_CUSTODY, secret)).is_none(), "a custody row never lands from an archive");
 
-    // Someone else's archive brings no file in: its rows are retained.
     let mut other = Copy::new("other", true, true);
     let nobody = BTreeSet::new();
     let cx = BringIn { kinds: &here, owner_keys: &nobody, now: Moment(10), by: id("owner") };
