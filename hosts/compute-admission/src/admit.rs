@@ -1,8 +1,8 @@
 //! One attempt paid from credit or from a pool: every check the pack cannot make, the hold, and the act under it.
 
 use crate::evidence::{Proven, kept, prove};
-use crate::{Admitted, Prove, Taken, cash::said_yes, need, refuse};
-use core_base::{fingerprint::Id, fingerprint::Purpose, register::Name, register::Refusal};
+use crate::{Admitted, Prove, Taken, cash::said_yes, need, refuse, settle::not_sent};
+use core_base::{fingerprint::Id, register::Name, register::Refusal};
 use core_gate::meter::{End, Mode, Quote, Restriction, Scope, Stage};
 use core_gate::{Gate, types::CallAnswer, types::CallId, types::CallReq, types::Times};
 use core_line::{HeldFor, HoldRequest, IssuerRequest};
@@ -24,11 +24,9 @@ pub(crate) fn take_up(gate: &mut Gate, key: &AttemptKey, yes: Option<&Revision>,
     let found = kept::<PermitRow>(&gate.store_snapshot(), &stored::permit(key))?;
     let permit = &found.1;
     let phase = yes.map_or(AttemptPhase::Issuing, |_| AttemptPhase::AwaitYes);
-    let free = |of: &ComputeOffer| {
-        let tier = matches!(of.funding, FundingTier::OnDemandCash { .. });
-        of.cash == CashRisk::Impossible && of.unit.class != BillUnitClass::Cash && !tier
-    };
-    let free = yes.is_some() || permit.plan.as_ref().is_none_or(free);
+    let tier = |of: &ComputeOffer| matches!(of.funding, FundingTier::OnDemandCash { .. });
+    let costs = |of: &ComputeOffer| of.cash != CashRisk::Impossible || of.unit.class == BillUnitClass::Cash || tier(of);
+    let free = yes.is_some() || !permit.plan.as_ref().is_some_and(costs);
     need(free, words::CASH_POSSIBLE, "it could cost money: the Owner alone pays that")?;
     need(permit.phase == phase && permit.cancel.is_none(), words::BUSY, "the attempt does not wait for this")?;
     let paid = prove(gate, &found, times).and_then(|ready| {
@@ -46,14 +44,13 @@ pub(crate) fn take_up(gate: &mut Gate, key: &AttemptKey, yes: Option<&Revision>,
 
 /// The verb that pays in exactly this unit.
 fn verb_of(ready: &Proven) -> Result<Name, Refusal> {
-    let pays = [
-        (BillUnitClass::Credit, unit::USD_MICRO, verb::LEASE_RENT_CREDIT_USD),
-        (BillUnitClass::Credit, unit::JPY_MICRO, verb::LEASE_RENT_CREDIT_JPY),
-        (BillUnitClass::ComputeSeconds, unit::SECOND, verb::LEASE_RENT_SECONDS),
-    ];
     let of = &ready.offer.unit;
-    let found = pays.into_iter().find(|(class, name, _)| (class, name) == (&of.class, &of.name));
-    found.map(|one| one.2).ok_or_else(|| refuse(words::LINE_MISMATCH, "no verb pays in its unit"))
+    match of.class {
+        BillUnitClass::Credit if of.name == unit::USD_MICRO => Ok(verb::LEASE_RENT_CREDIT_USD),
+        BillUnitClass::Credit if of.name == unit::JPY_MICRO => Ok(verb::LEASE_RENT_CREDIT_JPY),
+        BillUnitClass::ComputeSeconds if of.name == unit::SECOND => Ok(verb::LEASE_RENT_SECONDS),
+        _ => Err(refuse(words::LINE_MISMATCH, "no verb pays in its unit")),
+    }
 }
 
 /// The one act that pays for the offer, and the hold it stands on.
@@ -101,8 +98,8 @@ fn act(gate: &Gate, of: &Proven, (verb, yes): (Name, Option<&Revision>), times: 
 /// the refusal stands as it is.
 fn denied(gate: &mut Gate, permit: &PermitRow, refusal: Refusal, times: Times) -> Taken {
     let back = permit.effect.map_or(Ok(None), |effect| give_back(gate, effect, times))?;
-    let Some((offer, _)) = permit.plan.as_ref().zip(back) else { return Err(refusal) };
-    let (provider, account) = (offer.provider.clone(), offer.account);
+    let Some((offer, _)) = permit.plan.clone().zip(back) else { return Err(refusal) };
+    let (provider, account) = (offer.provider, offer.account);
     let found = kept::<AccountRow>(&gate.store_snapshot(), &stored::account(&provider, &account));
     let domain = found.map_or(account, |(_, one)| one.billing_domain);
     let (round, word, at) = (permit.round, refusal.word, times.authority);
@@ -114,7 +111,6 @@ pub(crate) fn give_back(gate: &mut Gate, effect: Id, times: Times) -> Result<Opt
     let read = gate.read_metered(effect, times)?;
     let Some(read) = read.filter(|read| read.stage == Stage::Held && read.intents.is_empty()) else { return Ok(None) };
     let lease = &read.admission.lease;
-    let unsent = Purpose::new("compute.admission.unsent.v1");
-    let end = End::NotSent { evidence: Id::of(unsent, &[&effect.to_stored(), &lease.hold.0.to_stored()]) };
+    let end = not_sent(lease, lease.hold.0);
     gate.finish_metered(lease, &end, times).map(|_| Some(end))
 }

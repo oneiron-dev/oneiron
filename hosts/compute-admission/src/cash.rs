@@ -2,7 +2,7 @@
 
 use crate::evidence::{Proven, kept};
 use crate::{Prove, Taken, admit::take_up, need, refuse};
-use core_base::{fingerprint::Id, register::Name, register::Refusal};
+use core_base::{register::Name, register::Refusal};
 use core_checkin::{AskRow, AskState, Reply, SettledBy, TABLE_ASK};
 use core_gate::{Gate, types::CallId, types::Times};
 use core_gate_read::judge::{effect_of, held_of};
@@ -46,8 +46,7 @@ pub(crate) fn said_yes(gate: &Gate, of: &Proven, seen: &Revision, times: Times) 
     let call = CallId(yes.request_act);
     let asks = asks_of(&view, call);
     let [ask] = asks.as_slice() else { return Err(refuse(words::NO_YES, "no one ask stands behind the yes")) };
-    let once = answered_in_person(gate, &view, ask, &yes);
-    need(once, words::NO_YES, "the Owner did not answer this once, in person")?;
+    need(answered_in_person(gate, &view, ask, &yes), words::NO_YES, "the Owner did not answer this once, in person")?;
     // What was asked, byte for byte, under a limit of the Owner's that is still in force.
     let (key, round, effect, owner) = (permit.key, permit.round, of.effect, yes.owner);
     let asked_under = |auth_rev: &Revision| {
@@ -56,16 +55,21 @@ pub(crate) fn said_yes(gate: &Gate, of: &Proven, seen: &Revision, times: Times) 
         let input = ActInput { args, ..ActInput::default() };
         effect_of(call, &verb::CASH_REQUEST, &input.encode(), &key.place) == ask.act.effect
     };
-    let under = of.authorities.iter().any(asked_under);
-    need(under, words::NO_YES, "it was not asked under a signed limit in force")?;
+    need(of.authorities.iter().any(asked_under), words::NO_YES, "it was not asked under a signed limit in force")?;
     Ok(verb::LEASE_RENT_CASH_USD)
 }
 
+/// Whether the act of this call may still run on an answer: its ask waits, or has a go that is not used up.
+pub(crate) fn may_run(view: &dyn View, call: CallId) -> bool {
+    let over = |ask: &AskRow| ask.state.is_closed() || ask.state == AskState::Spent;
+    let go = |ask: &AskRow| ask.settlement.as_ref().is_none_or(|said| said.reply.is_go());
+    asks_of(view, call).iter().any(|ask| !over(ask) && go(ask))
+}
+
 /// Every ask that was opened for the act of this call.
-pub(crate) fn asks_of(view: &dyn View, call: CallId) -> Vec<AskRow> {
+fn asks_of(view: &dyn View, call: CallId) -> Vec<AskRow> {
     let rows = view.scan(&TABLE_ASK, b"").into_iter();
-    let asks = rows.filter_map(|(_, row)| row.read::<AskRow>());
-    asks.filter(|ask| ask.act.held_act == held_of(call).0).collect()
+    rows.filter_map(|(_, row)| row.read()).filter(|ask: &AskRow| ask.act.held_act == held_of(call).0).collect()
 }
 
 /// One approval of this one act, used up by it: no standing answer, no silence, no window, and nobody against it. Who
@@ -74,14 +78,12 @@ fn answered_in_person(gate: &Gate, view: &dyn View, ask: &AskRow, yes: &CashYesR
     let Some(said) = &ask.settlement else { return false };
     let in_person = said.by.iter().all(|one| {
         let human = read_person(view, one).is_some_and(|row| row.kind == PersonKind::Human);
-        human && gate.is_owner_person(one.0) && *one != ask.asker
+        // A quorum counts a standing yes as well.
+        let once = ask.votes.get(one) == Some(&Reply::ApproveOnce);
+        human && once && gate.is_owner_person(one.0) && *one != ask.asker
     });
-    let by: Vec<Id> = said.by.iter().map(|one| one.0).collect();
-    (ask.state, said.reply, said.how) == (AskState::Spent, Reply::ApproveOnce, SettledBy::Answer)
-        && (said.proof.is_some(), said.effect) == (true, ask.act.effect)
-        && !ask.window_passed
-        && ask.objections.is_empty()
-        && in_person
-        && by == yes.answerers
-        && by.contains(&yes.owner)
+    let theirs = yes.answerers.contains(&yes.owner) && said.by.iter().map(|one| &one.0).eq(&yes.answerers);
+    let alone = !ask.window_passed && ask.objections.is_empty() && said.proof.is_some();
+    let once = (ask.state, said.reply, said.how) == (AskState::Spent, Reply::ApproveOnce, SettledBy::Answer);
+    in_person && theirs && alone && once && said.effect == ask.act.effect
 }

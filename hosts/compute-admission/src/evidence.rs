@@ -12,7 +12,8 @@ use forms_compute::{BillUnitClass, LineRef, MeterLink, PayerBinding, Revision, k
 use pack_budget_presets::policy::{Kind, Scope, Use};
 use pack_budget_presets::{kinds::TABLE_LIMITS, limits_snapshot, policy};
 use pack_compute_scheduler::forms::stored::{self, Kept, OfAccount};
-use pack_compute_scheduler::forms::{AccountRow, BoxUsageRow, CreditBucketRow, DomainRow, FundingPolicyRow, PermitRow};
+use pack_compute_scheduler::forms::{AccountRow, BoxUsageRow, CashYesRow, CreditBucketRow};
+use pack_compute_scheduler::forms::{DomainRow, FundingPolicyRow, PermitRow};
 use pack_compute_scheduler::{ledger::account_name, permit};
 use std::collections::BTreeMap;
 
@@ -106,8 +107,7 @@ pub(crate) fn kept<T: Kept>(view: &dyn View, at: &RowKey) -> Result<(Row, T), Re
     let row = view.get(at);
     whole(view)?;
     let row = row.ok_or_else(|| refuse(words::NOT_FOUND, format!("no {} is here", T::KIND)))?;
-    let form = T::of(&row).ok_or_else(unreadable)?;
-    Ok((row, form))
+    T::of(&row).map(|form| (row, form)).ok_or_else(unreadable)
 }
 
 /// Every row of one kind. One that does not read refuses them all.
@@ -120,14 +120,17 @@ pub(crate) fn every<T: Kept>(view: &dyn View) -> Result<Vec<T>, Refusal> {
 /// What the scheduler keeps of one effect: its attempt while that is its round, and its create once it was asked for.
 pub(crate) type Rent = (Option<PermitRow>, Option<BoxUsageRow>);
 
-/// Every effect of the place that money may be held for.
+/// Every effect of the place that money may be held for. An unused yes names one that its permit may have left since.
 pub(crate) fn rents(view: &dyn View, place: &Place) -> Result<BTreeMap<Id, Rent>, Refusal> {
     let permits = every::<PermitRow>(view)?.into_iter().filter(|one| one.key.place == *place);
-    let permits = permits.filter_map(|one| Some((one.effect?, (Some(one), None))));
-    let mut all: BTreeMap<Id, Rent> = permits.collect();
+    let mut all: BTreeMap<Id, Rent> = permits.filter_map(|one| Some((one.effect?, (Some(one), None)))).collect();
     for one in every::<BoxUsageRow>(view)?.into_iter().filter(|one| one.key.place == *place) {
         let of_it = all.entry(one.effect).or_default();
         of_it.1 = Some(one);
+    }
+    let unused = |one: &CashYesRow| one.consumed_by.is_none() && one.key.place == *place;
+    for one in every::<CashYesRow>(view)?.into_iter().filter(unused) {
+        all.entry(one.effect).or_default();
     }
     Ok(all)
 }
@@ -150,7 +153,7 @@ pub(crate) fn prove(gate: &Gate, (row, permit): &(Row, PermitRow), times: Times)
     let (offer, effect) = permit.plan.clone().zip(permit.effect).ok_or_else(changed)?;
     let ((id, period), pay) = offer.bucket.zip(offer.pay.as_ref()).ok_or_else(changed)?;
     let its = effect == idem::effect_id(&permit.key, permit.round, &idem::offer_digest(&offer));
-    its.then_some(()).ok_or_else(changed)?;
+    need(its, words::OFFER_CHANGED, "its effect is another")?;
     need(now < offer.expires && now < offer.latest_accept, words::OFFER_EXPIRED, "the offer is over")?;
     let on = gate.machine_setting_in_force(&key::ENABLED) == Some(Value::Bool(true));
     need(on, words::OFF, "the scheduler is off")?;
@@ -159,9 +162,8 @@ pub(crate) fn prove(gate: &Gate, (row, permit): &(Row, PermitRow), times: Times)
     let (policy_at, policy) = kept::<FundingPolicyRow>(&view, &bucket.policy.row)?;
     let mut rows = [account.rev(&account_at), bucket.rev(&at), policy.rev(&policy_at)];
     rows.sort_by(|a, b| a.row.cmp(&b.row));
-    let same = rows[..] == permit.approved[..]
-        && bucket.pay.as_ref() == Some(pay)
-        && (bucket.at(), &offer.unit, &offer.funding) == (offer.at(), &pay.unit, &bucket.tier);
+    let pays = (bucket.at(), bucket.pay.as_ref(), &offer.unit) == (offer.at(), Some(pay), &pay.unit);
+    let same = pays && rows[..] == permit.approved[..] && offer.funding == bucket.tier;
     need(same, words::OFFER_CHANGED, "it was enrolled anew since")?;
     need(account.enabled_for_create && policy.enabled, words::ACCOUNT_OFF, "its account or its policy is off")?;
     need((1..=policy.per_act_max).contains(&offer.maximum), words::CAP_REACHED, "its policy allows less an act")?;
@@ -174,7 +176,7 @@ pub(crate) fn prove(gate: &Gate, (row, permit): &(Row, PermitRow), times: Times)
     let line = line.ok_or_else(|| refuse(words::NO_LINE, "the line is not here"))?;
     // The class is compared for itself: a name proves none.
     let exact = (classes(&line).0, &line.unit.name) == (pay.unit.class, &pay.unit.name)
-        && (line.payer, line.place) == (pay.payer, bucket.place)
+        && (line.line.0, line.payer, line.place) == (pay.line, pay.payer, bucket.place)
         && (line.issuer.0, line.generation) == (pay.issuer, pay.generation)
         && pay.issuer == gate.machine();
     need(exact, words::LINE_MISMATCH, "the line is another than was enrolled")?;
@@ -182,9 +184,8 @@ pub(crate) fn prove(gate: &Gate, (row, permit): &(Row, PermitRow), times: Times)
     // What is held for this very act already, from before a stop, is its own.
     let own = gate.read_metered(effect, times)?.filter(is_open).map(|read| read.hold);
     let others = has.held.saturating_sub(own.as_ref().map_or(0, |hold| hold.amount));
-    let taken = others.checked_add(has.spent);
-    let left = has.cap.zip(taken).and_then(|(cap, taken)| cap.checked_sub(taken));
-    let room = left.is_some_and(|left| left >= offer.maximum);
+    let taken = others.checked_add(has.spent).and_then(|taken| taken.checked_add(offer.maximum));
+    let room = has.cap.zip(taken).is_some_and(|(cap, taken)| taken <= cap);
     need(room, words::CAP_REACHED, "the line has no cap, or no room under it")?;
     let apart = shared_lines(&[pay.line], &older_lines(gate, pay.line)).is_empty();
     need(apart, words::UNMANAGED_OVERLAP, "the older rents draw on it too")?;
@@ -213,8 +214,8 @@ fn older_lines(gate: &Gate, line: Id) -> Vec<Id> {
     named.filter(its).map(|_| line).collect()
 }
 
-/// The Owner's signed limits over this rent: none pauses it, one in force gives authority where any was ever written for
-/// such a line, and what they leave covers the whole of it. Those that give authority are answered.
+/// The Owner's signed limits over this rent: none pauses it, one in force gives authority, whatever it is paid in, and
+/// what they leave covers the whole of it. Those that give authority are answered.
 fn signed(view: &dyn View, of: &Proven, own: Option<HoldId>, at: Moment) -> Result<Vec<Revision>, Refusal> {
     let Proven { permit, offer, line: row, .. } = of;
     let (provider, class, unit) = (offer.provider.to_string(), classes(row).1, row.unit.name.clone());
@@ -231,16 +232,10 @@ fn signed(view: &dyn View, of: &Proven, own: Option<HoldId>, at: Moment) -> Resu
     let ask = policy::QueryContext { scope: &scope, ancestors: &[], at, line_cap: None, usage: &usage };
     let signed = limits_snapshot(view)?;
     let shown = policy::show_amount(&signed, &ask, offer.maximum).map_err(|_| unreadable())?;
-    let of = |kind| {
-        let has = move |one: &&policy::Entry| one.change.limits.iter().any(|of| of.kind == kind);
-        shown.effective.iter().filter(has).map(|one| one.signed.act).collect::<Vec<Id>>()
-    };
-    need(of(Kind::Pause).is_empty(), words::STOP_NEW, "a signed limit pauses it")?;
-    let mut limits = signed.history.iter().flat_map(|one| &one.change.limits);
-    let must = row.unit.class == UnitClass::Cash || limits.any(|one| one.scope.line == shown.scope.line);
-    let live = of(Kind::Authority);
-    let given = shown.allowed && !(must && live.is_empty());
-    need(given, words::CAP_REACHED, "the signed limits do not cover it")?;
+    let all = |kind| shown.effective.iter().filter(move |one| one.change.limits.iter().any(|of| of.kind == kind));
+    need(all(Kind::Pause).next().is_none(), words::STOP_NEW, "a signed limit pauses it")?;
+    let live: Vec<Id> = all(Kind::Authority).map(|one| one.signed.act).collect();
+    need(shown.allowed && !live.is_empty(), words::CAP_REACHED, "the signed limits do not cover it")?;
     let gives = |row: &Row| row.read_in_form::<policy::Entry>().is_ok_and(|one| live.contains(&one.signed.act));
     let rows = view.scan(&TABLE_LIMITS, b"").into_iter().filter(|(_, row)| gives(row));
     Ok(rows.map(|(at, row)| Revision { row: RowKey::new(TABLE_LIMITS, at), version: row.version() }).collect())
@@ -251,8 +246,7 @@ fn signed(view: &dyn View, of: &Proven, own: Option<HoldId>, at: Moment) -> Resu
 fn usage(view: &dyn View, offer: &ComputeOffer, asked: &Scope, own: Option<HoldId>) -> Result<Vec<Use>, Refusal> {
     let same = |pay: &PayerBinding| (pay.payer, &pay.unit) == (asked.line.payer, &offer.unit);
     let of_it = every::<CreditBucketRow>(view)?.into_iter().filter(|one| one.provider == offer.provider);
-    let drawn = of_it.filter_map(|one| Some((one.pay.filter(same)?.line, one.account)));
-    let drawn: BTreeMap<Id, Id> = drawn.collect();
+    let drawn: BTreeMap<Id, Id> = of_it.filter_map(|one| Some((one.pay.filter(same)?.line, one.account))).collect();
     let mut all = Vec::new();
     for (_, row) in view.scan(&core_line::TABLE_HOLD, b"") {
         let hold = core_line::hold_row_of(&row).ok_or_else(unreadable)?;
@@ -263,8 +257,8 @@ fn usage(view: &dyn View, offer: &ComputeOffer, asked: &Scope, own: Option<HoldI
         };
         if let Some(account) = drawn.get(&hold.line.0).filter(|_| Some(hold.hold) != own) {
             let scope = Scope { account: Some(account_name(account)), ..asked.clone() };
-            let (key, at, occupied) = (hold.hold.0, row.stamp.when, held > 0);
-            all.push(Use { key, scope, ancestors: Vec::new(), at, held, spent, occupied });
+            let (key, at) = (hold.hold.0, row.stamp.when);
+            all.push(Use { key, scope, ancestors: Vec::new(), at, held, spent, occupied: held > 0 });
         }
     }
     Ok(all)

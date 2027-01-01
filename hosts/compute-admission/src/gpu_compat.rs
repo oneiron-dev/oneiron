@@ -6,6 +6,5 @@ use std::collections::BTreeSet;
 
 /// The lines both draw on. Any at all blocks a new admission on it (`compute.unmanaged_overlap`).
 pub fn shared_lines(ours: &[LineRef], older: &[LineRef]) -> BTreeSet<LineRef> {
-    let older: BTreeSet<&LineRef> = older.iter().collect();
     ours.iter().filter(|line| older.contains(line)).copied().collect()
 }

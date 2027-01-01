@@ -2,6 +2,7 @@
 //! holds nothing and sends nothing.
 
 use crate::bench::*;
+use crate::pay::Paying;
 use core_checkin::{AskRow, AskState, Reply, SettledBy, TABLE_ASK};
 use core_gate::types::{CallAnswer, CallId, HeldId};
 use core_gate_read::judge::held_of;
@@ -393,6 +394,82 @@ fn another_version_and_an_ask_under_no_limit_pay_nothing() {
     assert!(till.yes().is_some(), "the pack alone takes it");
     assert_eq!(till.pays(&permit), Err(words::NO_YES));
     till.b.nothing_moved();
+}
+
+/// Two Owners must answer. The one who pays gives a standing yes, the other one this yes: together no yes to this act.
+#[test]
+fn a_quorum_with_a_standing_answer_in_it_is_no_yes() {
+    side_by_side([Reply::StopAsking, Reply::ApproveOnce], |payers| {
+        let (mut till, permit) = Till::waiting();
+        let other = till.b.v.let_in_owner("another Owner");
+        let two = Value::Int(2);
+        till.b
+            .v
+            .put_setting(core_checkin::keys::QUORUM_HOLDERS, two);
+        till.b.pass();
+        assert_eq!(till.b.attempt("one"), permit, "the offer still waits");
+        let ask = till.request(&permit);
+        let held = till.ask(&ask);
+        let asks = till.b.v.open_asks();
+        let of_it = asks.iter().find(|one| one.verb == Some(verb::CASH_REQUEST));
+        till.b.v.answer_ask_with(of_it.expect("the ask"), payers);
+        till.b.v.ticks_and_refusals(1);
+        assert_eq!(till.yes(), None, "one of two is no quorum");
+        till.b.v.answer_the_ask_as(Some(other.key), held);
+        till.b.v.ticks_and_refusals(4);
+        assert_eq!(till.yes().expect("the pack takes both").answerers.len(), 2);
+        let said = till.pays(&permit);
+        if payers == Reply::ApproveOnce {
+            assert!(matches!(said, Ok(Admitted::Claimed { .. })), "{said:?}");
+        } else {
+            assert_eq!(said, Err(words::NO_YES));
+            till.b.nothing_moved();
+        }
+    });
+}
+
+/// A stop after the cash was held and before it was paid, and the attempt goes on to another offer: what was held for the
+/// old one comes back, unless an answer may still run its act.
+#[test]
+fn cash_held_for_an_offer_that_was_left_comes_back() {
+    let cases = [
+        (None, true),
+        (Some(AskState::Spent), true),
+        (Some(AskState::LetGo), true),
+        (Some(AskState::Open), false),
+    ];
+    side_by_side(cases, |(asked, back)| {
+        let (mut till, permit) = Till::said_yes();
+        let effect = permit.effect.unwrap();
+        let mut paying = Paying::of(&mut till.b, &permit);
+        paying.verb = verb::LEASE_RENT_CASH_USD;
+        paying.yes = Some(till.b.revision(Till::yes_at(&permit)));
+        paying.hold(&mut till.b).expect("it is held for");
+        till.b.v.reopen();
+        let plan = permit.plan.as_ref().unwrap();
+        let over = plan.expires.min(plan.latest_accept).0;
+        till.b.later(over - till.b.v.now());
+        assert_ne!(till.b.attempt("one").effect, Some(effect));
+        if let Some(state) = asked {
+            let act = till.b.read(effect).unwrap().hold.held_for.id();
+            till.forge_ask(|ask| {
+                ask.act.held_act = held_of(CallId(act)).0;
+                ask.state = state;
+            });
+        }
+        let most = permit.plan.as_ref().unwrap().maximum;
+        assert_eq!(till.b.on_line(1).1, most);
+        assert_eq!(till.b.inspect().open.len(), 1);
+        let found = till.b.pump().recovered;
+        if back {
+            assert_eq!((found.closed, found.in_doubt), (vec![effect], vec![]));
+            till.b.nothing_held();
+        } else {
+            assert_eq!((found.closed, found.in_doubt), (vec![], vec![effect]));
+            assert_eq!(till.b.on_line(1).1, most);
+        }
+        assert_eq!(till.b.creates(), 0);
+    });
 }
 
 /// The yes is good; the one who pays on it is not the Owner.

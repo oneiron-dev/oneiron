@@ -144,8 +144,79 @@ fn postings_that_come_to_no_amount_keep_the_hold() {
         assert!(report.settled.is_empty() && report.recovered.closed.is_empty());
         b.pass();
     }
+    // Nor does a word from elsewhere close it over the reading that is wrong.
+    let evidence = id("a word");
+    for word in [
+        TerminalEvidence::Posted {
+            evidence,
+            amount: 1,
+        },
+        TerminalEvidence::NeverMade { evidence },
+    ] {
+        assert_eq!(says(&mut b, made.effect, word), SettleDecision::Keep);
+    }
     assert_eq!(b.on_line(0).1, made.maximum);
     assert_eq!(status(&mut b), DomainStatus::Quarantined);
+}
+
+/// The excess that was written is said again and changes nothing. Another one is refused, and nothing hides that.
+#[test]
+fn another_excess_than_the_one_that_was_written_stops_the_pump() {
+    let mut b = Bench::enrolled();
+    let made = b.standing("one");
+    posted(&mut b, &made, made.maximum + 1);
+    b.finish(&made);
+    b.pump();
+    let (at, spent) = (stored::box_usage(&made.create_key), b.on_line(0).2);
+    let first = b.made(made.effect).invoice.unwrap();
+    assert!(b.pump().recovered.in_doubt.is_empty());
+    for (evidence, amount) in [
+        (id("a later reading"), first.amount + 1),
+        (first.evidence, first.amount + 1),
+    ] {
+        b.forge::<BoxUsageRow>(&at, |one| {
+            let invoice = one.invoice.as_mut().unwrap();
+            (invoice.evidence, invoice.amount) = (evidence, amount);
+        });
+        let report = b.issuer(|gate, times, proof| pump(gate, home(), times, proof));
+        assert!(!report.recovered.whole && report.settled.is_empty());
+        assert_eq!(report.recovered.in_doubt, [made.effect]);
+        assert_eq!(b.on_line(0).2, spent);
+    }
+    b.forge::<BoxUsageRow>(&at, |one| one.invoice = Some(first));
+    let report = b.pump();
+    assert!(report.settled.is_empty() && report.recovered.in_doubt.is_empty());
+}
+
+/// Two creates fail before they are sent, and the same word is told of both: each hold comes back.
+#[test]
+fn one_word_told_of_two_creates_gives_both_holds_back() {
+    let mut b = Bench::enrolled();
+    for name in ["one", "two"] {
+        let permit = b.chosen(name);
+        let effect = permit.effect.unwrap();
+        let claimed = Admitted::Claimed { effect };
+        assert_eq!(b.pump().admitted, [(permit.key, claimed)]);
+        let at = stored::box_usage(&b.made(effect).create_key);
+        b.forge::<BoxUsageRow>(&at, |one| one.no_send = Some(id("the same word")));
+        assert_eq!(b.pump().recovered.closed, [effect]);
+        assert_eq!(b.read(effect).unwrap().stage, Stage::Returned);
+        b.nothing_held();
+        cancel(&mut b, &permit);
+    }
+    assert_eq!(b.creates(), 0);
+}
+
+/// A create was asked for and no hold is known of it: that is no end.
+#[test]
+fn a_create_without_its_meter_is_in_doubt() {
+    let mut b = Bench::enrolled();
+    let made = b.standing("one");
+    let (at, strange) = (stored::box_usage(&made.create_key), id("no such effect"));
+    b.forge::<BoxUsageRow>(&at, |one| one.effect = strange);
+    let found = b.issuer(|gate, times, proof| recover(gate, home(), times, proof));
+    assert!(!found.whole && found.closed.is_empty());
+    assert!(found.in_doubt.contains(&strange));
 }
 
 /// The reply of a create is lost, and the vault stops: it is found again, sent for once, and charged once.
@@ -204,8 +275,11 @@ fn a_create_that_made_nothing_gives_the_whole_hold_back() {
         .no_send
         .expect("the proof that it made nothing");
     let report = b.pump();
-    let end = End::NotSent { evidence };
-    assert_eq!(report.settled, [(effect, SettleDecision::Close(end))]);
+    let [(of, SettleDecision::Close(End::NotSent { evidence: its }))] = report.settled[..] else {
+        panic!("it is given back: {report:?}")
+    };
+    // The proof is of this take alone: the provider may say the same word of another create.
+    assert_eq!((of, its == evidence), (effect, false));
     assert_eq!(b.read(effect).unwrap().stage, Stage::Returned);
     let (_, held, spent) = b.on_line(0);
     assert_eq!((held, spent), (0, 0));
@@ -277,8 +351,9 @@ fn a_word_settles_exactly_what_it_proves() {
     };
     assert_eq!(says(&mut b, effect, never.clone()), SettleDecision::Keep);
     b.pump();
-    let not_sent = SettleDecision::Close(End::NotSent { evidence });
-    assert_eq!(says(&mut b, effect, never.clone()), not_sent);
+    let said = says(&mut b, effect, never.clone());
+    assert!(matches!(said, SettleDecision::Close(End::NotSent { .. })));
+    assert_eq!(says(&mut b, effect, never.clone()), said);
     b.pass();
     let made = b.made(effect);
     // It was taken on: no word says now that it never was.

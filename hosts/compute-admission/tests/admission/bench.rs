@@ -333,6 +333,13 @@ impl Bench {
 
     /// The same, after this change to the lines before anything is enrolled.
     pub fn enrolled_as(change: impl Fn(&mut Bench)) -> Bench {
+        let mut b = Bench::unsigned_as(change);
+        b.sign(policy::Class::Credit, Kind::Authority, 100_000_000);
+        b
+    }
+
+    /// The same, and the Owner signed no limit: nothing gives authority to spend.
+    pub fn unsigned_as(change: impl Fn(&mut Bench)) -> Bench {
         let mut b = Bench::bare();
         change(&mut b);
         let put = b.policy_args();

@@ -1,11 +1,12 @@
 //! How a hold closes: once, on evidence, and never by a guess.
 
-use crate::evidence::{TerminalEvidence, every, is_open};
-use core_base::{fingerprint::Id, register::Refusal};
-use core_gate::meter::{End, Reading, Reconciliation, Stage};
+use crate::evidence::{TerminalEvidence, every, is_open, kept};
+use SettleDecision::{Close, Closed, Excess, Keep};
+use core_base::{fingerprint::Id, fingerprint::Purpose, register::Refusal};
+use core_gate::meter::{End, Lease, Reading, Reconciliation, Stage};
 use core_gate::{Gate, types::Times};
-use forms_compute::{SettleBasis, kit::money};
-use pack_compute_scheduler::forms::PermitRow;
+use forms_compute::{SettleBasis, kit::idem, kit::money, names::words};
+use pack_compute_scheduler::forms::{BoxUsageRow, PermitRow, stored};
 
 /// What the evidence makes of an open hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,21 +25,28 @@ pub(crate) type Settled = Result<SettleDecision, Refusal>;
 
 /// What `evidence` would do to the hold of `effect`. It changes nothing.
 pub fn reconcile(gate: &Gate, effect: Id, evidence: &TerminalEvidence, times: Times) -> Settled {
-    let Some(read) = gate.read_metered(effect, times)? else { return Ok(SettleDecision::Keep) };
-    if !is_open(&read) {
-        return Ok(SettleDecision::Closed);
-    }
+    let Some(read) = gate.read_metered(effect, times)? else { return Ok(Keep) };
+    let made = kept::<BoxUsageRow>(&gate.store_snapshot(), &stored::box_usage(&idem::create_key(&effect)));
+    let bad = made.map_or_else(|no| no.word != words::NOT_FOUND, |(_, made)| made.bad_posting.is_some());
     let (evidence, amount) = match *evidence {
-        TerminalEvidence::NeverMade { .. } if read.stage == Stage::Accepted => return Ok(SettleDecision::Keep),
-        TerminalEvidence::NeverMade { evidence } => return Ok(SettleDecision::Close(End::NotSent { evidence })),
+        _ if !is_open(&read) => return Ok(Closed),
+        _ if bad => return Ok(Keep),
+        TerminalEvidence::NeverMade { .. } if read.stage == Stage::Accepted => return Ok(Keep),
+        TerminalEvidence::NeverMade { evidence } => return Ok(Close(not_sent(&read.admission.lease, evidence))),
         TerminalEvidence::Posted { evidence, amount } => (evidence, Some(amount)),
         TerminalEvidence::Clocked { evidence, billed_ms } => (evidence, at_tariff(gate, effect, billed_ms)?),
     };
     Ok(match amount {
-        None => SettleDecision::Keep,
-        Some(amount) if amount <= read.hold.amount => SettleDecision::Close(End::Invoiced { evidence, amount }),
-        Some(reported) => SettleDecision::Excess(Reconciliation::Excess { evidence, reported }),
+        None => Keep,
+        Some(amount) if amount <= read.hold.amount => Close(End::Invoiced { evidence, amount }),
+        Some(reported) => Excess(Reconciliation::Excess { evidence, reported }),
     })
+}
+
+/// The end of a take nothing was sent for. The Gate takes each proof once, and one word may be told of many creates.
+pub(crate) fn not_sent(lease: &Lease, source: Id) -> End {
+    let parts = [&lease.effect.to_stored()[..], &lease.take.to_be_bytes(), &source.to_stored()];
+    End::NotSent { evidence: Id::of(Purpose::new("compute.admission.not_sent.v1"), &parts) }
 }
 
 /// The time at the tariff the offer was pinned to, rounded up; `None` where its bucket settles on postings, where the
@@ -55,16 +63,15 @@ pub(crate) fn settle(gate: &mut Gate, read: &Reading, by: &TerminalEvidence, tim
     let lease = &read.admission.lease;
     let decision = reconcile(gate, lease.effect, by, times)?;
     match (&decision, by) {
-        (SettleDecision::Close(end), _) => gate.finish_metered(lease, end, times).map(drop)?,
-        (SettleDecision::Excess(more), _) => gate.reconcile_metered(lease, more, times).map(drop)?,
+        (Close(end), _) => gate.finish_metered(lease, end, times).map(drop)?,
+        (Excess(more), _) => gate.reconcile_metered(lease, more, times).map(drop)?,
         // An excess has two commits. A stop between them left a hold that is charged in full, with no word of the rest.
-        // Said again the Gate writes what is missing and no more; of a hold that closed on another word, nothing.
-        (SettleDecision::Closed, &TerminalEvidence::Posted { evidence, amount: reported }) => {
-            let more = Reconciliation::Excess { evidence, reported };
-            let wrote = reported > read.hold.amount && gate.reconcile_metered(lease, &more, times).is_ok();
-            let now = gate.read_metered(lease.effect, times)?.map_or(0, |now| now.receipts.len());
-            if wrote && now > read.receipts.len() {
-                return Ok(SettleDecision::Excess(more));
+        // Said again the Gate writes what is missing and no more, or answers with the receipt it has. What it refuses,
+        // as another excess than the one that was written, is matched by nobody.
+        (Closed, &TerminalEvidence::Posted { evidence, amount }) if amount > read.hold.amount => {
+            let more = Reconciliation::Excess { evidence, reported: amount };
+            if !read.receipts.contains(&gate.reconcile_metered(lease, &more, times)?) {
+                return Ok(Excess(more));
             }
         }
         _ => {}

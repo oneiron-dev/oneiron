@@ -54,10 +54,8 @@ pub fn pump(gate: &mut Gate, place: Place, times: Times, prove: Prove) -> PumpRe
     let mut report = PumpReport { recovered, settled, ..PumpReport::default() };
     let permits = evidence::every::<PermitRow>(&gate.store_snapshot());
     report.recovered.whole &= permits.is_ok();
-    if !report.recovered.whole {
-        return report;
-    }
-    let waits = |one: &PermitRow| one.phase == AttemptPhase::Issuing && one.key.place == place;
+    let whole = report.recovered.whole;
+    let waits = |one: &PermitRow| whole && one.phase == AttemptPhase::Issuing && one.key.place == place;
     for PermitRow { key, .. } in permits.into_iter().flatten().filter(waits) {
         match admit(gate, &key, times, prove) {
             Ok(done) => report.admitted.push((key, done)),

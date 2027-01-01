@@ -177,6 +177,33 @@ fn the_owners_signed_limits_bind_before_the_hold() {
     });
 }
 
+/// A capped line is no word of the Owner's that it may be spent: without a signed Authority it holds nothing.
+#[test]
+fn a_capped_line_without_a_signed_authority_holds_nothing() {
+    let mut b = Bench::unsigned_as(|_| {});
+    let permit = b.chosen("one");
+    refused(&mut b, &permit, &words::CAP_REACHED);
+    let permit = b.attempt("one");
+    b.sign(Class::Credit, Kind::Authority, 100_000_000);
+    let effect = permit.effect.unwrap();
+    assert_eq!(b.admit(&permit.key), Ok(Admitted::Claimed { effect }));
+}
+
+/// The row at the line's key says that it is another line.
+#[test]
+fn a_line_row_that_names_another_line_holds_nothing() {
+    let mut b = Bench::enrolled();
+    let permit = b.chosen("one");
+    let (line, other) = (b.accounts[0].line, b.accounts[1].line);
+    b.rewrite(&core_line::line_key(&line), |row| {
+        let mut of: core_line::LineRow = row.read().expect("it reads");
+        of.line = other;
+        forms_compute::encode(&of)
+    });
+    assert_eq!(b.admit(&permit.key), Err(words::LINE_MISMATCH));
+    b.nothing_moved();
+}
+
 #[test]
 fn what_costs_cash_is_never_admitted_by_itself() {
     let (mut till, permit) = crate::cash::Till::waiting();
