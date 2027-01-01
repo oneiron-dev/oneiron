@@ -1,27 +1,14 @@
-//! Two reads through the Gate's door to Memory that packs waited for (the Memory builder's fourth run), each from
-//! a pack's seat, through the base host in a rooted vault: install, call.
-//!
-//! - the sources of a row, and the rows of the pack's own kinds that were written from a row
-//!   (`MemoryCalls::sources_of`, `MemoryCalls::rows_written_from`), over the act's own view;
-//! - a person opens their OWN sealed row: the writer of a row stamped at the sealed band is given it by a pack's
-//!   body that runs for them, and another member is not.
-
-use super::library::{CardArgs, PageArgs, card_key, kinds, verbs};
-use super::memory_from_a_body::{card, vault};
 use super::home;
+use super::library::{CardArgs, card_key, kinds, verbs};
+use super::memory_from_a_body::{card, vault};
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::types::CallAnswer;
-use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::memory::{RecordId, Source, record_key};
+use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
 use proofs_host::{decode, done};
 
-/// A member writes a page at the SEALED band with the core's own verb: it is sealed from everyone else. The pack's
-/// body, running for its WRITER, is given the page (a card is made from it); running for a second member of the
-/// same place it is not (the card is refused, as from a page that is not there). Not opened this way: a row
-/// sealed by its lineage (a source redacted or erased), which the Owner alone opens.
 #[test]
 fn the_writer_of_a_sealed_row_is_given_it_by_a_packs_body_and_another_member_is_not() {
     let mut vault = vault();
@@ -37,13 +24,29 @@ fn the_writer_of_a_sealed_row_is_given_it_by_a_packs_body_and_another_member_is_
         origin: b"sealed/own".to_vec(),
         occurred: None,
     };
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&sealed).expect("plain data"), ..ActInput::default() };
-    let key: RowKey = decode(&done(vault.call(Some(bob.key.clone()), PUT_RECORD, frame, home()), &PUT_RECORD).0);
+    let put = vault.call_at(Some(bob), PUT_RECORD, &sealed, home());
+    let key: RowKey = decode(&done(put, &PUT_RECORD).0);
     let page = Id::from_stored(&key.key).expect("a record's key is its id");
 
-    let others = vault.call_as(&carol.key, verbs::MAKE_CARD, &CardArgs { filed_under: Some(b"carol".to_vec()), ..card(page, "from a page sealed by another") }, home());
-    assert!(matches!(others, CallAnswer::Refused { .. }), "a second member's act is not given the sealed page: {others:?}");
-    // The writer's act is given the page: the card written from it lands.
+    let others = vault.call_as(
+        &carol.key,
+        verbs::MAKE_CARD,
+        &CardArgs {
+            filed_under: Some(b"carol".to_vec()),
+            ..card(page, "from a page sealed by another")
+        },
+        home(),
+    );
+    assert!(
+        matches!(others, CallAnswer::Refused { .. }),
+        "a second member's act is not given the sealed page: {others:?}"
+    );
     let _: () = vault.done_by(Some(bob.key), verbs::MAKE_CARD, &card(page, "from my own sealed page"), home());
-    assert!(vault.stored_rows().into_iter().any(|(stored, _)| stored == card_key(page)), "the writer's card stands");
+    assert!(
+        vault
+            .stored_rows()
+            .into_iter()
+            .any(|(stored, _)| stored == card_key(page)),
+        "the writer's card stands"
+    );
 }

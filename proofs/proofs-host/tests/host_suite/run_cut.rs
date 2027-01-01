@@ -1,36 +1,27 @@
-//! End-to-end base-host proofs for narrowed agent runs (`gate-cut-follows-agent-work`).
-//!
-//! Exercises `core_pack_api::carry::RunCut` through fresh rooted base-host vaults (`proofs-host`),
-//! real pack install/Grant/door/commit/tick/reopen, explicit fixture time, and local enrolled
-//! device keys — never injecting origins, run records, or judged state.
+//! Run cuts follow real work through retries, reopening, and nested calls.
 
-use core_gate::core_body::part_b::{
-    grant as grant_verbs, machine as machine_verbs, people as people_verbs,
-};
-use core_gate::types::{CallAnswer, CallId, CallReq, Receipt, ReceiptEnd};
-use core_grant::Reach;
-use core_machine::MachineId;
-use core_machine::acts::AgentNamed;
+use super::runs::{Forward, Run, Verbs, carries, read, refusal};
+use core_gate::core_body::part_b::grant;
+use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_grant::{GrantId, GrantState, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::body::{AgentRun, EnqueueWork, NextMove, WorkTry};
-use core_pack_api::carry::{CarryDecl, CarryLive, Narrowing, RunCut};
+use core_pack_api::body::{AgentRun, NextMove, WorkTry};
+use core_pack_api::carry::RunCut;
 use core_pack_api::decls::grant::{Holder, powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{
-    ActContext, ActInput, Answer, ArmMove, BodyForm, Callers, CompiledBody, CoreCalls, Declaration,
-    EffectDecl, GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, PortAnswer,
-    PortCall, PortDecl, PortOperation, Undo, VerbDecl, VerbPattern, Version, WorkDecl,
+    ActContext, ActInput, Answer, BodyForm, Callers, CoreCalls, Declaration, EffectDecl, InnerCall,
+    PortAnswer, PortCall, PortDecl, PortOperation, VerbDecl, VerbPattern, Version,
 };
-use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
-use core_people::{PersonId, PersonKind, Presented};
-use core_secret::{KeyHandle, Keystore};
-use proofs_host::{Build, Vault, done};
+use core_people::PersonId;
+use proofs_host::openings::at;
+use proofs_host::{LetIn, Vault, decode, done};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 const BRIDGE_PACK: Name = Name::new("cutbridge");
 const BRIDGE_START: Name = Name::new("cutbridge.start");
@@ -39,11 +30,9 @@ const BRIDGE_LOOKALIKE: Name = Name::new("cutbridge.lookalike");
 const BRIDGE_STEP: Name = Name::new("cutbridge.step");
 const BRIDGE_EFF: Name = Name::new("cutbridge.work");
 const BRIDGE_NOTE_KIND: Name = Name::new("cutbridge.note");
-const BRIDGE_NOTE_TABLE: Name = Name::new("cutbridge.note");
 
 const TARGET_PACK: Name = Name::new("cuttarget");
 const TARGET_ITEM_KIND: Name = Name::new("cuttarget.item");
-const TARGET_ITEM_TABLE: Name = Name::new("cuttarget.item");
 const TARGET_WRITE_OK: Name = Name::new("cuttarget.write_ok");
 const TARGET_WRITE_BLOCKED: Name = Name::new("cuttarget.write_blocked");
 const TARGET_WRITE_NO_GRANT: Name = Name::new("cuttarget.write_no_grant");
@@ -68,19 +57,12 @@ const GATE_TARGET_REFUSED_WHY: &str =
 const GATE_RUN_NARROWED_WHY: &str = "this act is outside the narrowed run";
 const GRANT_MISSING_POWER: Name = Name::new("grant.missing_power");
 
-fn world_id(label: &str) -> Id {
-    Id::of(
-        Purpose::new("test.proofs_host.run_cut.world"),
-        &[label.as_bytes()],
-    )
-}
-
 fn item_key(tag: &str) -> RowKey {
-    RowKey::new(TARGET_ITEM_TABLE, tag.as_bytes().to_vec())
+    RowKey::new(TARGET_ITEM_KIND, tag.as_bytes().to_vec())
 }
 
 fn bridge_note_key(tag: &str) -> RowKey {
-    RowKey::new(BRIDGE_NOTE_TABLE, tag.as_bytes().to_vec())
+    RowKey::new(BRIDGE_NOTE_KIND, tag.as_bytes().to_vec())
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -119,840 +101,404 @@ struct ItemRow {
     value: String,
 }
 
-#[derive(Clone, Debug, Default)]
-struct Log {
-    step_agent_runs: Vec<(String, u32, Option<AgentRun>)>,
-    target_agent_runs: Vec<(String, Option<AgentRun>)>,
-    filler_agent_runs: Vec<Option<AgentRun>>,
-    child_agent_runs: Vec<(String, Option<AgentRun>)>,
-    child_seen_items: Vec<(String, Vec<String>)>,
-    child_nested_blocked_word: Vec<(String, Option<String>)>,
-    forward_answers: BTreeMap<String, Result<Vec<u8>, (String, String)>>,
-    second_forward_answers: BTreeMap<String, Result<Vec<u8>, (String, String)>>,
-    nested_ok_words: Vec<(String, Result<(), String>)>,
-    nested_blocked_words: Vec<(String, Result<(), String>)>,
-    fill_results: Vec<(String, Result<Vec<u8>, String>)>,
+impl WriteArgs {
+    fn new(key: &str, value: &str) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            ..Self::default()
+        }
+    }
 }
 
-type SharedLog = Arc<Mutex<Log>>;
+impl StepPlan {
+    fn new(tag: &str, verb: Name, args: &impl Serialize, place: Place) -> Self {
+        Self {
+            tag: tag.into(),
+            enqueue_key: format!("{tag}-w"),
+            verb: verb.as_str().into(),
+            args: postcard::to_allocvec(args).expect("step arguments"),
+            place: Some(place),
+            ..Self::default()
+        }
+    }
 
-struct BridgeBody {
-    decl: Declaration,
-    log: SharedLog,
+    fn retry(mut self) -> Self {
+        self.try_again_first = true;
+        self
+    }
+}
+
+#[derive(Default)]
+struct Log {
+    steps: BTreeMap<String, BTreeMap<u32, Option<AgentRun>>>,
+    targets: BTreeMap<String, Option<AgentRun>>,
+    forwards: BTreeMap<String, Forward>,
+    nested: BTreeMap<String, BTreeMap<Name, InnerCall>>,
+    fills: BTreeMap<String, PortAnswer>,
+    filler_runs: Vec<Option<AgentRun>>,
+    children: BTreeMap<String, Child>,
+}
+
+struct Child {
+    run: Option<AgentRun>,
+    items: Vec<String>,
+    nested: InnerCall,
 }
 
 fn bridge_decl() -> Declaration {
-    let mut d = Declaration::new(BRIDGE_PACK, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.kinds = vec![
-        KindDecl::new(BRIDGE_NOTE_KIND, BRIDGE_NOTE_TABLE, Shape::Table)
-            .read_by(ReaderRule::AnyoneInThePlace),
-    ];
-    d.effects = vec![EffectDecl {
-        name: BRIDGE_EFF,
-        guarded: false,
-    }];
-    let form = Name::new("cutbridge.form");
-    let rev = core_checkin::classes::REVERSIBLE_WORK;
-    let send = core_checkin::classes::OUTBOUND_SEND;
-    d.verbs = vec![
-        VerbDecl::write(
-            BRIDGE_START,
-            form.clone(),
-            form.clone(),
-            rev.clone(),
-            Undo::Unstated,
-            &[BRIDGE_EFF],
-        ),
-        VerbDecl::write(
-            BRIDGE_HELD_START,
-            form.clone(),
-            form.clone(),
-            send,
-            Undo::OneWay,
-            &[BRIDGE_EFF],
-        ),
-        VerbDecl::write(
-            BRIDGE_LOOKALIKE,
-            form.clone(),
-            form.clone(),
-            rev.clone(),
-            Undo::Unstated,
-            &[BRIDGE_EFF],
-        ),
-        VerbDecl {
-            callers: Callers::CoreOnly,
-            ..VerbDecl::write(
-                BRIDGE_STEP,
-                form.clone(),
-                form,
-                core_checkin::classes::STANDING_GRANT_WORK,
-                Undo::Unstated,
-                &[BRIDGE_EFF],
-            )
-        },
-    ];
-    d.work = vec![WorkDecl::new(BRIDGE_STEP).may_be_taken_again(&[])];
-    d.carries = vec![
-        CarryDecl {
-            entry: BRIDGE_START,
-            targets: vec![VerbPattern::Under(TARGET_PACK)],
-            reads_only: false,
-            live: CarryLive::Run,
-        },
-        CarryDecl {
-            entry: BRIDGE_HELD_START,
-            targets: vec![VerbPattern::Under(TARGET_PACK)],
-            reads_only: false,
-            live: CarryLive::Run,
-        },
-    ];
-    d.grant_asked = GrantAsked {
-        powers: [
-            BRIDGE_START,
-            BRIDGE_HELD_START,
-            BRIDGE_LOOKALIKE,
-            BRIDGE_STEP,
-        ]
-        .into_iter()
-        .collect(),
+    let v = Verbs {
+        form: Name::new("cutbridge.form"),
+        effect: BRIDGE_EFF,
     };
+    let mut d = v.pack(
+        BRIDGE_PACK,
+        BRIDGE_NOTE_KIND,
+        BRIDGE_STEP,
+        vec![
+            v.entry(BRIDGE_START),
+            v.send(BRIDGE_HELD_START),
+            v.entry(BRIDGE_LOOKALIKE),
+            v.worker(BRIDGE_STEP),
+        ],
+    );
+    d.carries = carries(
+        [BRIDGE_START, BRIDGE_HELD_START],
+        vec![VerbPattern::Under(TARGET_PACK)],
+    );
     d
 }
 
-impl CompiledBody for BridgeBody {
-    fn pin(&self) -> Pin {
-        self.decl.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let frame: ActInput = postcard::from_bytes(input)
-            .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, "bad bridge frame"))?;
-        if *name == BRIDGE_START || *name == BRIDGE_HELD_START || *name == BRIDGE_LOOKALIKE {
-            let plan: StepPlan = postcard::from_bytes(&frame.args)
-                .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, "bad plan"))?;
-            if plan.enqueue_key.is_empty() {
-                return Ok(Answer::default());
-            }
-            let work = vec![EnqueueWork {
-                kind: BRIDGE_STEP,
-                key: plan.enqueue_key.as_bytes().to_vec(),
-                bytes: postcard::to_allocvec(&plan).expect("plan encodes"),
-            }];
-            return Ok(Answer {
-                work,
-                ..Answer::default()
-            });
-        }
-        if *name == BRIDGE_STEP {
-            let tr = WorkTry::read(input)?;
-            let plan: StepPlan = postcard::from_bytes(&tr.bytes)
-                .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, "bad step plan"))?;
-            self.log.lock().expect("log").step_agent_runs.push((
-                plan.tag.clone(),
-                tr.number,
-                core.agent_run(),
-            ));
-            if plan.try_again_first && tr.left.is_none() {
-                return Ok(Answer {
-                    next: NextMove::TryAgainAfter {
-                        after_ms: 50,
-                        left: b"second-try".to_vec(),
-                    },
-                    ..Answer::default()
-                });
-            }
-            let verb = Name::parse(&plan.verb).expect("valid verb name");
-            let fwd_input = ActInput {
-                place: plan.place,
-                args: plan.args.clone(),
-                ..ActInput::default()
-            }
-            .encode();
-            let narrowing = Narrowing {
-                verbs: None,
-                place: plan.narrow_place,
-            };
-            let outcome = match core.forward(&verb, &fwd_input, &narrowing) {
-                InnerCall::Done(bytes) => Ok(bytes),
-                InnerCall::Refused(r) => Err((r.word.as_str().to_string(), r.why)),
-                InnerCall::Held(_) => Err(("held".into(), "held".into())),
-                InnerCall::DoneNotAtHand(_) => Err(("not_at_hand".into(), "not_at_hand".into())),
-            };
-            self.log
-                .lock()
-                .expect("log")
-                .forward_answers
-                .insert(plan.tag.clone(), outcome);
-            if plan.second_forward {
-                let second = match core.forward(&verb, &fwd_input, &narrowing) {
-                    InnerCall::Done(bytes) => Ok(bytes),
-                    InnerCall::Refused(r) => Err((r.word.as_str().to_string(), r.why)),
-                    InnerCall::Held(_) => Err(("held".into(), "held".into())),
-                    InnerCall::DoneNotAtHand(_) => {
-                        Err(("not_at_hand".into(), "not_at_hand".into()))
-                    }
-                };
-                self.log
-                    .lock()
-                    .expect("log")
-                    .second_forward_answers
-                    .insert(plan.tag, second);
-            }
-            if let Some(note_tag) = plan.write_note_after_forward {
-                let batch = Batch::new().put(Draft::of(
-                    bridge_note_key(&note_tag),
-                    BRIDGE_NOTE_KIND,
-                    cx.place,
-                    &ItemRow {
-                        tag: note_tag,
-                        value: "leaked".into(),
-                    },
-                ));
-                return Ok(Answer {
-                    batch,
-                    ..Answer::default()
-                });
-            }
+fn bridge(
+    log: &Mutex<Log>,
+    name: &Name,
+    cx: &ActContext,
+    _: &dyn View,
+    input: &[u8],
+    core: &dyn CoreCalls,
+) -> Result<Answer, Refusal> {
+    let frame: ActInput = read(input, "bad bridge frame")?;
+    if *name == BRIDGE_START || *name == BRIDGE_HELD_START || *name == BRIDGE_LOOKALIKE {
+        let plan: StepPlan = read(&frame.args, "bad plan")?;
+        if plan.enqueue_key.is_empty() {
             return Ok(Answer::default());
         }
-        Err(Refusal::new(
+        return Ok(Answer::default().enqueuing(
+            BRIDGE_STEP,
+            plan.enqueue_key.as_bytes(),
+            frame.args,
+        ));
+    }
+    if *name != BRIDGE_STEP {
+        return Err(Refusal::new(
             core_pack_api::words::INPUT_FRAME,
             "unknown bridge verb",
-        ))
+        ));
     }
 
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+    let attempt = WorkTry::read(input)?;
+    let plan: StepPlan = read(&attempt.bytes, "bad step plan")?;
+    log.lock()
+        .expect("log")
+        .steps
+        .entry(plan.tag.clone())
+        .or_default()
+        .insert(attempt.number, core.agent_run());
+    if plan.try_again_first && attempt.left.is_none() {
+        return Ok(Answer::default().then(NextMove::TryAgainAfter {
+            after_ms: 50,
+            left: b"second-try".to_vec(),
+        }));
     }
-}
+    let frame = ActInput {
+        place: plan.place,
+        args: plan.args,
+        ..ActInput::default()
+    };
+    let result = Forward::run(
+        core,
+        &plan.verb,
+        frame,
+        plan.narrow_place,
+        plan.second_forward,
+    );
+    log.lock().expect("log").forwards.insert(plan.tag, result);
 
-struct TargetBody {
-    decl: Declaration,
-    log: SharedLog,
+    let mut answer = Answer::default();
+    if let Some(tag) = plan.write_note_after_forward {
+        let key = bridge_note_key(&tag);
+        let note = ItemRow {
+            tag,
+            value: "leaked".into(),
+        };
+        answer.batch = Batch::new().put(Draft::of(key, BRIDGE_NOTE_KIND, cx.place, &note));
+    }
+    Ok(answer)
 }
 
 fn target_decl() -> Declaration {
-    let mut d = Declaration::new(TARGET_PACK, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.kinds = vec![
-        KindDecl::new(TARGET_ITEM_KIND, TARGET_ITEM_TABLE, Shape::Table)
-            .read_by(ReaderRule::AnyoneInThePlace),
-    ];
-    d.effects = vec![EffectDecl {
-        name: TARGET_EFF,
-        guarded: false,
-    }];
-    let form = Name::new("cuttarget.form");
-    let rev = core_checkin::classes::REVERSIBLE_WORK;
-    d.ports_offered =
+    let v = Verbs {
+        form: Name::new("cuttarget.form"),
+        effect: TARGET_EFF,
+    };
+    let mut d = v.pack(
+        TARGET_PACK,
+        TARGET_ITEM_KIND,
+        TARGET_CHILD_WORK,
         vec![
-            PortDecl::new(TARGET_PORT, form.clone(), form.clone()).with(PortOperation::new(
-                TARGET_PORT_OP,
-                core_pack_api::Reach::Inside,
-                form.clone(),
-                form.clone(),
-            )),
-        ];
-    let w_input = |name: Name| VerbDecl {
-        place: PlaceFrom::Input,
-        ..VerbDecl::write(
-            name,
-            form.clone(),
-            form.clone(),
-            rev.clone(),
-            Undo::Unstated,
-            &[TARGET_EFF],
-        )
-    };
-    let write_ok = w_input(TARGET_WRITE_OK).calling(TARGET_PORT, TARGET_PORT_OP);
-    d.verbs = vec![
-        write_ok,
-        w_input(TARGET_WRITE_BLOCKED),
-        w_input(TARGET_WRITE_NO_GRANT),
-        VerbDecl {
-            place: PlaceFrom::Input,
-            ..VerbDecl::read(TARGET_READ_ITEMS, form.clone(), form.clone())
-        },
-        w_input(TARGET_NESTED_OK),
-        w_input(TARGET_NESTED_BLOCKED),
-        VerbDecl {
-            callers: Callers::CoreOnly,
-            ..VerbDecl::write(
-                TARGET_CHILD_WORK,
-                form.clone(),
-                form.clone(),
-                core_checkin::classes::STANDING_GRANT_WORK,
-                Undo::Unstated,
-                &[TARGET_EFF],
-            )
-        },
-        VerbDecl::write(
-            TARGET_ARM_JOB,
-            form.clone(),
-            form,
-            rev,
-            Undo::Unstated,
-            &[TARGET_EFF],
-        ),
-    ];
-    d.work = vec![WorkDecl::new(TARGET_CHILD_WORK).may_be_taken_again(&[])];
-    d.jobs = vec![JobDecl::new(TARGET_ARM_JOB, When::PerArming).at_its_subject()];
-    d.grant_asked = GrantAsked {
-        powers: [
-            powers::READ,
-            powers::WORK,
-            TARGET_WRITE_OK,
-            TARGET_WRITE_BLOCKED,
-            TARGET_WRITE_NO_GRANT,
-            TARGET_READ_ITEMS,
-            TARGET_NESTED_OK,
-            TARGET_NESTED_BLOCKED,
-            TARGET_CHILD_WORK,
-            TARGET_ARM_JOB,
-        ]
-        .into_iter()
-        .collect(),
-    };
+            v.write(TARGET_WRITE_OK)
+                .calling(TARGET_PORT, TARGET_PORT_OP),
+            v.write(TARGET_WRITE_BLOCKED),
+            v.write(TARGET_WRITE_NO_GRANT),
+            v.read(TARGET_READ_ITEMS),
+            v.write(TARGET_NESTED_OK),
+            v.write(TARGET_NESTED_BLOCKED),
+            v.worker(TARGET_CHILD_WORK),
+            v.entry(TARGET_ARM_JOB),
+        ],
+    );
+    let operation = PortOperation::new(
+        TARGET_PORT_OP,
+        core_pack_api::Reach::Inside,
+        v.form.clone(),
+        v.form.clone(),
+    );
+    d.ports_offered
+        .push(PortDecl::new(TARGET_PORT, v.form.clone(), v.form).with(operation));
+    d.jobs
+        .push(JobDecl::new(TARGET_ARM_JOB, When::PerArming).at_its_subject());
+    d.grant_asked.powers.extend([powers::READ, powers::WORK]);
     d
 }
 
-impl CompiledBody for TargetBody {
-    fn pin(&self) -> Pin {
-        self.decl.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let frame: ActInput = postcard::from_bytes(input)
-            .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, "bad target frame"))?;
-        if *name == TARGET_READ_ITEMS {
-            let mut tags: Vec<String> = view
-                .scan(&TARGET_ITEM_TABLE, b"")
-                .into_iter()
-                .filter_map(|(_, row)| row.read::<ItemRow>().map(|item| item.tag))
-                .collect();
-            tags.sort();
-            return Ok(Answer {
-                output: postcard::to_allocvec(&tags).expect("tags encode"),
-                ..Answer::default()
-            });
-        }
-        if *name == TARGET_NESTED_OK || *name == TARGET_NESTED_BLOCKED {
-            let tag: String = postcard::from_bytes(&frame.args).unwrap_or_default();
-            self.log
-                .lock()
-                .expect("log")
-                .target_agent_runs
-                .push((format!("{}:{}", name.as_str(), tag), core.agent_run()));
-            let key = item_key(&format!("nested-{tag}"));
-            let batch = Batch::new().put(Draft::of(
-                key,
-                TARGET_ITEM_KIND,
-                cx.place,
-                &ItemRow {
-                    tag: format!("nested-{tag}"),
-                    value: "ok".into(),
-                },
-            ));
-            return Ok(Answer {
-                batch,
-                ..Answer::default()
-            });
-        }
-        if *name == TARGET_CHILD_WORK {
-            let tr = WorkTry::read(input)?;
-            let tag = String::from_utf8(tr.bytes).unwrap_or_default();
-            let seen: Vec<String> = view
-                .scan(&TARGET_ITEM_TABLE, b"")
-                .into_iter()
-                .filter_map(|(_, row)| row.read::<ItemRow>().map(|item| item.tag))
-                .collect();
-            let nested = core.call_verb(
-                &TARGET_NESTED_BLOCKED,
-                &ActInput {
-                    place: Some(cx.place),
-                    args: postcard::to_allocvec(&tag).expect("tag"),
-                    ..ActInput::default()
-                }
-                .encode(),
-            );
-            let blocked_word = match nested {
-                InnerCall::Refused(r) => Some(r.word.as_str().to_string()),
-                _ => None,
-            };
-            let mut g = self.log.lock().expect("log");
-            g.child_agent_runs.push((tag.clone(), core.agent_run()));
-            g.child_seen_items.push((tag.clone(), seen));
-            g.child_nested_blocked_word.push((tag, blocked_word));
-            return Ok(Answer::default());
-        }
-        let args: WriteArgs = postcard::from_bytes(&frame.args)
-            .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, "bad write args"))?;
-        self.log
-            .lock()
-            .expect("log")
-            .target_agent_runs
-            .push((args.key.clone(), core.agent_run()));
-        if args.call_nested_ok {
-            let res = match core.call_verb(
-                &TARGET_NESTED_OK,
-                &ActInput {
-                    place: Some(cx.place),
-                    args: postcard::to_allocvec(&args.key).expect("tag"),
-                    ..ActInput::default()
-                }
-                .encode(),
-            ) {
-                InnerCall::Done(_) => Ok(()),
-                InnerCall::Refused(r) => Err(r.word.as_str().to_string()),
-                _ => Err("other".into()),
-            };
-            self.log
-                .lock()
-                .expect("log")
-                .nested_ok_words
-                .push((args.key.clone(), res));
-        }
-        if args.call_nested_blocked {
-            let res = match core.call_verb(
-                &TARGET_NESTED_BLOCKED,
-                &ActInput {
-                    place: Some(cx.place),
-                    args: postcard::to_allocvec(&args.key).expect("tag"),
-                    ..ActInput::default()
-                }
-                .encode(),
-            ) {
-                InnerCall::Done(_) => Ok(()),
-                InnerCall::Refused(r) => Err(r.word.as_str().to_string()),
-                _ => Err("other".into()),
-            };
-            self.log
-                .lock()
-                .expect("log")
-                .nested_blocked_words
-                .push((args.key.clone(), res));
-        }
-        if let Some(why) = args.refuse_run_narrowed {
-            return Err(Refusal::new(GATE_RUN_NARROWED, why));
-        }
-        if args.call_fill {
-            let call = PortCall::new(TARGET_PORT, TARGET_PORT_OP).filled_by(FILLER_PACK);
-            let res = match core.call_port(&call, args.key.as_bytes(), None) {
-                PortAnswer::Answered(bytes) => Ok(bytes),
-                PortAnswer::Refused(r) => Err(r.word.as_str().to_string()),
-                _ => Err("other".into()),
-            };
-            self.log
-                .lock()
-                .expect("log")
-                .fill_results
-                .push((args.key.clone(), res));
-        }
-        let put_place = args.draft_place.unwrap_or(cx.place);
-        let key = item_key(&args.key);
-        let batch = Batch::new().put(Draft::of(
-            key.clone(),
-            TARGET_ITEM_KIND,
-            put_place,
-            &ItemRow {
-                tag: args.key.clone(),
-                value: args.value,
-            },
-        ));
-        let work = args
-            .enqueue_child
-            .map(|child_tag| {
-                vec![EnqueueWork {
-                    kind: TARGET_CHILD_WORK,
-                    key: child_tag.as_bytes().to_vec(),
-                    bytes: child_tag.into_bytes(),
-                }]
-            })
-            .unwrap_or_default();
-        let arms = if args.try_arm_job {
-            vec![ArmMove::Arm {
-                job: TARGET_ARM_JOB,
-                about: key,
-                due_at: core_pack_api::rows::scope::Moment(cx.at.0 + 100),
-            }]
-        } else {
-            Vec::new()
-        };
-        Ok(Answer {
-            output: args.key.into_bytes(),
-            batch,
-            work,
-            arms,
+fn target(
+    log: &Mutex<Log>,
+    name: &Name,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    core: &dyn CoreCalls,
+) -> Result<Answer, Refusal> {
+    let frame: ActInput = read(input, "bad target frame")?;
+    let visible = || {
+        view.scan(&TARGET_ITEM_KIND, b"")
+            .into_iter()
+            .filter_map(|(_, row)| row.read::<ItemRow>().map(|item| item.tag))
+            .collect::<Vec<_>>()
+    };
+    if *name == TARGET_READ_ITEMS {
+        let mut tags = visible();
+        tags.sort();
+        return Ok(Answer {
+            output: postcard::to_allocvec(&tags).expect("tags"),
             ..Answer::default()
-        })
+        });
+    }
+    if *name == TARGET_NESTED_OK || *name == TARGET_NESTED_BLOCKED {
+        let tag: String = read(&frame.args, "bad nested tag")?;
+        log.lock()
+            .expect("log")
+            .targets
+            .insert(format!("{name}:{tag}"), core.agent_run());
+        let row = ItemRow {
+            tag: format!("nested-{tag}"),
+            value: "ok".into(),
+        };
+        let batch = Batch::new().put(Draft::of(
+            item_key(&row.tag),
+            TARGET_ITEM_KIND,
+            cx.place,
+            &row,
+        ));
+        return Ok(Answer {
+            batch,
+            ..Answer::default()
+        });
+    }
+    if *name == TARGET_CHILD_WORK {
+        let tag = String::from_utf8(WorkTry::read(input)?.bytes).expect("child tag");
+        let items = visible();
+        let nested = core.call_verb(&TARGET_NESTED_BLOCKED, &at(cx.place, &tag).encode());
+        let child = Child {
+            run: core.agent_run(),
+            items,
+            nested,
+        };
+        log.lock().expect("log").children.insert(tag, child);
+        return Ok(Answer::default());
     }
 
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+    let args: WriteArgs = read(&frame.args, "bad write args")?;
+    log.lock()
+        .expect("log")
+        .targets
+        .insert(args.key.clone(), core.agent_run());
+    for (call, verb) in [
+        (args.call_nested_ok, TARGET_NESTED_OK),
+        (args.call_nested_blocked, TARGET_NESTED_BLOCKED),
+    ] {
+        if call {
+            let result = core.call_verb(&verb, &at(cx.place, &args.key).encode());
+            log.lock()
+                .expect("log")
+                .nested
+                .entry(args.key.clone())
+                .or_default()
+                .insert(verb, result);
+        }
     }
-}
+    if let Some(why) = args.refuse_run_narrowed {
+        return Err(Refusal::new(GATE_RUN_NARROWED, why));
+    }
+    if args.call_fill {
+        let call = PortCall::new(TARGET_PORT, TARGET_PORT_OP).filled_by(FILLER_PACK);
+        let result = core.call_port(&call, args.key.as_bytes(), None);
+        log.lock()
+            .expect("log")
+            .fills
+            .insert(args.key.clone(), result);
+    }
 
-struct FillerBody {
-    decl: Declaration,
-    log: SharedLog,
+    let place = args.draft_place.unwrap_or(cx.place);
+    let key = item_key(&args.key);
+    let row = ItemRow {
+        tag: args.key,
+        value: args.value,
+    };
+    let mut answer = Answer {
+        batch: Batch::new().put(Draft::of(key.clone(), TARGET_ITEM_KIND, place, &row)),
+        output: row.tag.into_bytes(),
+        ..Answer::default()
+    };
+    if let Some(tag) = args.enqueue_child {
+        answer = answer.enqueuing(TARGET_CHILD_WORK, tag.as_bytes(), tag.as_bytes().to_vec());
+    }
+    if args.try_arm_job {
+        answer = answer.arming(TARGET_ARM_JOB, key, Moment(cx.at.0 + 100));
+    }
+    Ok(answer)
 }
 
 fn filler_decl() -> Declaration {
     let mut d = Declaration::new(FILLER_PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
+    d.effects.push(EffectDecl {
         name: FILLER_EFF,
         guarded: false,
-    }];
-    d.ports_filled = vec![TARGET_PORT];
-    let form = Name::new("cutfiller.form");
-    d.verbs = vec![VerbDecl {
-        callers: Callers::CoreOnly,
-        ..VerbDecl::write(
-            FILLER_FILL,
-            form.clone(),
-            form,
-            core_checkin::classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[FILLER_EFF],
-        )
-        .filling(TARGET_PORT, TARGET_PORT_OP)
-    }];
-    d.grant_asked = GrantAsked {
-        powers: [FILLER_FILL, powers::READ].into_iter().collect(),
+    });
+    d.ports_filled.push(TARGET_PORT);
+    let v = Verbs {
+        form: Name::new("cutfiller.form"),
+        effect: FILLER_EFF,
     };
+    d.verbs.push(VerbDecl {
+        callers: Callers::CoreOnly,
+        ..v.entry(FILLER_FILL).filling(TARGET_PORT, TARGET_PORT_OP)
+    });
+    d.grant_asked.powers = [FILLER_FILL, powers::READ].into();
     d
 }
 
-impl CompiledBody for FillerBody {
-    fn pin(&self) -> Pin {
-        self.decl.pin()
-    }
-
-    fn call(
-        &self,
-        _name: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let frame: ActInput = postcard::from_bytes(input)
-            .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, "bad filler frame"))?;
-        self.log
-            .lock()
-            .expect("log")
-            .filler_agent_runs
-            .push(core.agent_run());
-        Ok(Answer {
-            output: frame.args,
-            ..Answer::default()
-        })
-    }
-
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
+fn filler(
+    log: &Mutex<Log>,
+    _: &Name,
+    _: &ActContext,
+    _: &dyn View,
+    input: &[u8],
+    core: &dyn CoreCalls,
+) -> Result<Answer, Refusal> {
+    let frame: ActInput = read(input, "bad filler frame")?;
+    log.lock().expect("log").filler_runs.push(core.agent_run());
+    Ok(Answer {
+        output: frame.args,
+        ..Answer::default()
+    })
 }
 
-/// Local test harness around a fresh rooted base-host vault with an explicit local key device.
-struct Fixture {
-    vault: Vault,
-    keys: Keystore,
-    owner_key: KeyHandle,
-    call_seq: u64,
-    log: SharedLog,
-    home: Place,
-    proj_a: Place,
-    proj_b: Place,
-}
+type Fixture = Run<Log>;
 
-impl Fixture {
-    fn new() -> Fixture {
-        let log = Arc::new(Mutex::new(Log::default()));
-        let b_decl = bridge_decl();
-        let t_decl = target_decl();
-        let f_decl = filler_decl();
-        let build = Build::default()
-            .with_pack(
-                b_decl.clone(),
-                BridgeBody {
-                    decl: b_decl.clone(),
-                    log: log.clone(),
-                },
-            )
-            .with_pack(
-                t_decl.clone(),
-                TargetBody {
-                    decl: t_decl.clone(),
-                    log: log.clone(),
-                },
-            )
-            .with_pack(
-                f_decl.clone(),
-                FillerBody {
-                    decl: f_decl.clone(),
-                    log: log.clone(),
-                },
-            );
-        let mut vault = Vault::open(build);
-        vault.never_ask_for_reversible_work();
-        vault.install(&t_decl);
-        vault.install(&f_decl);
-        vault.install(&b_decl);
-
-        let w = world_id("home");
-        let home = Place::whole_world(w);
-        let proj_a = vault.start_project("alpha", w);
-        let proj_b = vault.start_project("beta", w);
-        let mut keys = Keystore::in_memory();
-        let owner = vault.owner_person();
-        let vault_id = vault
-            .host()
-            .gate()
-            .open_report()
-            .expect("open report")
-            .vault;
-        let owner_key = keys.generate();
-        let public = keys.public(&owner_key).expect("owner public key");
-        let possession = keys
-            .sign(
-                &owner_key,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(vault_id, owner, public, KeyClass::Device),
-            )
-            .expect("owner possession signature");
-        let enrol = vault.owner_answer(
-            people_verbs::ENROL_KEY,
-            &people_verbs::EnrolKeyArgs {
-                person: owner,
-                key: public,
-                class: KeyClass::Device,
-                possession: Some(possession),
-            },
-            core_vault::log::log_place(),
-        );
-        vault.done_or_confirmed(enrol, &people_verbs::ENROL_KEY);
-        Fixture {
-            vault,
-            keys,
-            owner_key,
-            call_seq: 0,
-            log,
-            home,
-            proj_a,
-            proj_b,
-        }
+impl Run<Log> {
+    fn configured(setup: impl FnOnce(&mut Vault)) -> Self {
+        let world = Id::of(Purpose::new("test.proofs_host.run_cut.world"), &[b"home"]);
+        Self::open(
+            world,
+            b"run_cut_test_call",
+            (bridge_decl(), bridge),
+            &[(target_decl(), target), (filler_decl(), filler)],
+            setup,
+        )
     }
 
-    fn enroll_person(&mut self, kind: PersonKind, label: &str) -> (PersonId, KeyHandle) {
-        let place = core_vault::log::log_place();
-        let invited: people_verbs::Invited = self.vault.owner(
-            people_verbs::INVITE,
-            &people_verbs::InviteArgs {
-                kind,
-                label: label.into(),
-                lasts: 86_400_000,
-                by_link: false,
-                asks_account: false,
-            },
-            place,
-        );
-        done(
-            self.vault.owner_answer(
-                people_verbs::ACCEPT,
-                &people_verbs::InvitationArgs {
-                    invitation: invited.invitation,
-                },
-                place,
-            ),
-            &people_verbs::ACCEPT,
-        );
-        let vault_id = self
-            .vault
-            .host()
-            .gate()
-            .open_report()
-            .expect("open report")
-            .vault;
-        let key = self.keys.generate();
-        let public = self.keys.public(&key).expect("public key");
-        let possession = self
-            .keys
-            .sign(
-                &key,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(vault_id, invited.person, public, KeyClass::Device),
-            )
-            .expect("possession signature");
-        let ans = self.vault.owner_answer(
-            people_verbs::ENROL_KEY,
-            &people_verbs::EnrolKeyArgs {
-                person: invited.person,
-                key: public,
-                class: KeyClass::Device,
-                possession: Some(possession),
-            },
-            place,
-        );
-        self.vault.done_or_confirmed(ans, &people_verbs::ENROL_KEY);
-        (invited.person, key)
-    }
-
-    fn name_agent_on_this_machine(&mut self, agent: PersonId) {
-        let machine_id = self.vault.host().gate().machine();
-        let ans = self.vault.owner_answer(
-            machine_verbs::NAME_AGENT,
-            &AgentNamed {
-                agent,
-                machine: MachineId(machine_id),
-                moved_from: None,
-            },
-            core_vault::log::log_place(),
-        );
-        self.vault
-            .done_or_confirmed(ans, &machine_verbs::NAME_AGENT);
-    }
-
-    fn next_call_id(&mut self) -> CallId {
-        self.vault.machine.later(10);
-        self.call_seq += 1;
-        CallId::of(&[b"run_cut_test_call", &self.call_seq.to_le_bytes()])
-    }
-
-    fn call_raw(
-        &mut self,
-        key: &KeyHandle,
-        verb: Name,
-        input: Vec<u8>,
-        for_whom: Option<Holder>,
-        place: Place,
-    ) -> CallAnswer {
-        let call = self.next_call_id();
-        let challenge = self.vault.host().challenge(call);
-        let public = self.keys.public(key).expect("public");
-        let signature = self
-            .keys
-            .sign(
-                key,
-                core_people::proof::PURPOSE_CALLER_PROOF,
-                &challenge.message(),
-            )
-            .expect("sign");
-        self.vault.host().call(CallReq {
-            call,
-            verb,
-            input,
-            presented: Presented::Key {
-                key: public,
-                signature,
-            },
-            for_whom,
-            place,
-        })
-    }
-
-    fn receipts_for(&mut self, verb: &Name) -> Vec<Receipt> {
-        let rows = self.vault.stored_rows();
-        self.vault.reopen();
-        let mut out: Vec<Receipt> = rows
-            .into_iter()
-            .filter(|(k, _)| k.table == core_gate::kinds::TABLE_RECEIPT)
-            .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
-            .filter(|r| r.verb == *verb)
-            .collect();
-        out.sort_by_key(|r| r.at);
-        out
+    fn new() -> Self {
+        let mut fx = Self::configured(Vault::never_ask_for_reversible_work);
+        fx.enrol_owner();
+        fx
     }
 
     fn seed_item(&mut self, key: &str, value: &str, place: Place) {
-        let frame = ActInput {
-            place: Some(place),
-            args: postcard::to_allocvec(&WriteArgs {
-                key: key.into(),
-                value: value.into(),
-                ..WriteArgs::default()
-            })
-            .expect("args"),
-            ..ActInput::default()
-        };
+        let args = WriteArgs::new(key, value);
         done(
-            self.vault.owner_frame(TARGET_WRITE_OK, frame, place),
+            self.vault.call_at(None, TARGET_WRITE_OK, &args, place),
             &TARGET_WRITE_OK,
         );
     }
 
-    fn grant_agent_standard(&mut self, person: PersonId, reach: Reach) {
+    fn grant_standard(&mut self, person: PersonId) {
+        let powers = [
+            powers::READ,
+            powers::WORK,
+            BRIDGE_START,
+            BRIDGE_HELD_START,
+            BRIDGE_LOOKALIKE,
+            TARGET_WRITE_OK,
+            TARGET_WRITE_BLOCKED,
+            TARGET_READ_ITEMS,
+            TARGET_NESTED_OK,
+            TARGET_NESTED_BLOCKED,
+            FILLER_FILL,
+        ];
         self.vault.give(
             Holder::person(person),
             Some(roles::MEMBER),
-            &[
-                powers::READ,
-                powers::WORK,
-                BRIDGE_START,
-                BRIDGE_HELD_START,
-                BRIDGE_LOOKALIKE,
-                TARGET_WRITE_OK,
-                TARGET_WRITE_BLOCKED,
-                TARGET_READ_ITEMS,
-                TARGET_NESTED_OK,
-                TARGET_NESTED_BLOCKED,
-                FILLER_FILL,
-            ],
-            reach,
+            &powers,
+            Reach::At(self.home),
         );
     }
 
-    fn start_step(
-        &mut self,
-        key: &KeyHandle,
-        entry_verb: Name,
-        cut: Option<&RunCut>,
-        plan: &StepPlan,
-        place: Place,
-    ) -> CallAnswer {
-        let entry = ActInput {
-            args: postcard::to_allocvec(plan).expect("plan"),
-            ..ActInput::default()
+    fn writer(&mut self, label: &str, role: Option<Name>) -> LetIn {
+        let member = self.vault.let_in(label, None);
+        self.vault.give(
+            Holder::person(member.person),
+            role,
+            &[BRIDGE_START, TARGET_WRITE_OK],
+            Reach::At(self.home),
+        );
+        member
+    }
+
+    fn launch_grant(&mut self, member: LetIn) -> GrantId {
+        let shown: grant::Shown = self.vault.owner(grant::SHOW, &(), self.home);
+        let ids: Vec<_> = shown
+            .grants
+            .into_iter()
+            .filter(|(g, state)| {
+                *state == GrantState::Standing
+                    && g.holder == Holder::person(member.person)
+                    && g.powers.contains(&TARGET_WRITE_OK)
+            })
+            .map(|(grant, _)| grant.id)
+            .collect();
+        let [id] = ids.as_slice() else {
+            panic!("expected one launch grant: {ids:?}")
         };
-        let input = match cut {
-            Some(c) => c.frame(&entry),
-            None => entry.encode(),
-        };
-        self.call_raw(key, entry_verb, input, None, place)
+        *id
+    }
+
+    fn launch(&mut self, actor: LetIn, cut: Option<&RunCut>, plan: StepPlan, place: Place) {
+        done(
+            self.start_step(&actor.key, BRIDGE_START, cut, &plan, place),
+            &BRIDGE_START,
+        );
     }
 
     fn tick_several(&mut self) {
@@ -962,981 +508,393 @@ impl Fixture {
     }
 }
 
-#[test]
-fn gate_cut_follows_agent_work() {
-    let mut fx = Fixture::new();
-    let (agent, agent_key) = fx.enroll_person(PersonKind::Agent, "scout-agent");
-    fx.name_agent_on_this_machine(agent);
-    fx.grant_agent_standard(agent, Reach::At(fx.home));
-
-    // Seed content in proj_a (same place) and proj_b (elsewhere).
-    fx.seed_item("in-alpha", "alpha-secret", fx.proj_a);
-    fx.seed_item("in-beta", "beta-secret", fx.proj_b);
-
-    // 1. Direct call and lookalike work must observe `agent_run() == None`.
-    let direct_frame = ActInput {
-        place: Some(fx.proj_a),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "direct-write".into(),
-            value: "direct".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        ..ActInput::default()
-    };
-    done(
-        fx.call_raw(
-            &agent_key,
-            TARGET_WRITE_OK,
-            direct_frame.encode(),
-            None,
-            fx.proj_a,
-        ),
-        &TARGET_WRITE_OK,
-    );
-    let lookalike = StepPlan {
-        tag: "lookalike".into(),
-        verb: TARGET_WRITE_OK.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "lookalike-write".into(),
-            value: "v".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "lookalike-k".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(&agent_key, BRIDGE_LOOKALIKE, None, &lookalike, fx.home),
-        &BRIDGE_LOOKALIKE,
-    );
-    fx.tick_several();
-    {
-        let log = fx.log.lock().expect("log");
-        assert!(
-            log.target_agent_runs
-                .iter()
-                .any(|(k, r)| k == "direct-write" && r.is_none()),
-            "direct call gets None for agent_run: {:?}",
-            log.target_agent_runs
-        );
-        assert!(
-            log.step_agent_runs
-                .iter()
-                .any(|(t, _, r)| t == "lookalike" && r.is_none()),
-            "lookalike work enqueued by non-entry gets None for agent_run: {:?}",
-            log.step_agent_runs
-        );
-    }
-
-    // 2. Plain Run 1 (no RunCut): blocked verb succeeds and read sees both alpha and beta.
-    let plain1_write = StepPlan {
-        tag: "plain1-write".into(),
-        verb: TARGET_WRITE_BLOCKED.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "plain1-blocked-ok".into(),
-            value: "ok".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_b),
-        enqueue_key: "plain1-w".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(&agent_key, BRIDGE_START, None, &plain1_write, fx.home),
-        &BRIDGE_START,
-    );
-    let plain1_read = StepPlan {
-        tag: "plain1-read".into(),
-        verb: TARGET_READ_ITEMS.as_str().into(),
-        args: Vec::new(),
-        place: Some(fx.proj_a),
-        enqueue_key: "plain1-r".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(&agent_key, BRIDGE_START, None, &plain1_read, fx.home),
-        &BRIDGE_START,
-    );
-    fx.tick_several();
-    {
-        let log = fx.log.lock().expect("log");
-        assert!(
-            log.forward_answers
-                .get("plain1-write")
-                .is_some_and(Result::is_ok)
-        );
-        let bytes = log
-            .forward_answers
-            .get("plain1-read")
-            .expect("plain1-read")
-            .as_ref()
-            .expect("plain1-read ok");
-        let tags: Vec<String> = postcard::from_bytes(bytes).expect("tags");
-        assert!(tags.contains(&"in-alpha".to_string()));
-        assert!(tags.contains(&"in-beta".to_string()));
-    }
-
-    // 3. Cut Run: exact verbs + proj_a place union.
-    let cut = RunCut {
-        verbs: Some(BTreeSet::from([
-            TARGET_WRITE_OK,
-            TARGET_WRITE_NO_GRANT,
-            TARGET_READ_ITEMS,
-            TARGET_NESTED_OK,
-            TARGET_CHILD_WORK,
-            FILLER_FILL,
-        ])),
-        places: Some(BTreeSet::from([fx.proj_a])),
+fn at_project(project: Place) -> RunCut {
+    RunCut {
+        places: Some([project].into()),
         ..RunCut::default()
-    };
-
-    // 3a. Allowed effect + nested ok + nested blocked + fill + descendant enqueue, with TryAgainAfter across reopen!
-    let cut_allowed = StepPlan {
-        tag: "cut-allowed".into(),
-        try_again_first: true,
-        verb: TARGET_WRITE_OK.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "cut-ok".into(),
-            value: "allowed-in-alpha".into(),
-            call_nested_ok: true,
-            call_nested_blocked: true,
-            call_fill: true,
-            enqueue_child: Some("child-1".into()),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "cut-allowed-k".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(&agent_key, BRIDGE_START, Some(&cut), &cut_allowed, fx.home),
-        &BRIDGE_START,
-    );
-    // First tick runs try 1 (answers TryAgainAfter).
-    fx.vault.tick_after(20);
-    // Reopen vault before try 2!
-    fx.vault.reopen();
-    // Try 2 executes the forward and enqueues child-1, then finishes parent run.
-    fx.vault.tick_after(200);
-    // Reopen again after parent run ended, then tick to run descendant child-1!
-    fx.vault.reopen();
-    fx.tick_several();
-
-    let cut_run_id = {
-        let log = fx.log.lock().expect("log");
-        assert!(
-            log.forward_answers
-                .get("cut-allowed")
-                .is_some_and(Result::is_ok),
-            "allowed forward failed: {:?}",
-            log.forward_answers.get("cut-allowed")
-        );
-        let step_try1 = log
-            .step_agent_runs
-            .iter()
-            .find(|(t, n, _)| t == "cut-allowed" && *n == 1)
-            .and_then(|(_, _, r)| r.clone())
-            .expect("try 1 saw agent_run");
-        let step_try2 = log
-            .step_agent_runs
-            .iter()
-            .find(|(t, n, _)| t == "cut-allowed" && *n == 2)
-            .and_then(|(_, _, r)| r.clone())
-            .expect("try 2 saw agent_run across reopen");
-        assert_eq!(
-            step_try1, step_try2,
-            "same run across TryAgainAfter and reopen"
-        );
-        assert_eq!(step_try1.agent, agent.0);
-        assert_eq!(step_try1.parent, None);
-
-        let target_run = log
-            .target_agent_runs
-            .iter()
-            .find(|(k, _)| k == "cut-ok")
-            .and_then(|(_, r)| r.clone())
-            .expect("forwarded target saw agent_run");
-        assert_eq!(target_run, step_try1);
-
-        assert!(
-            log.nested_ok_words
-                .iter()
-                .any(|(k, r)| k == "cut-ok" && r.is_ok()),
-            "nested allowed verb succeeds: {:?}",
-            log.nested_ok_words
-        );
-        assert!(
-            log.nested_blocked_words.iter().any(|(k, r)| {
-                k == "cut-ok"
-                    && r.as_ref().map_err(|s| s.as_str()) == Err(GATE_RUN_NARROWED.as_str())
-            }),
-            "nested excluded verb refused gate.run_narrowed: {:?}",
-            log.nested_blocked_words
-        );
-        assert!(
-            log.fill_results
-                .iter()
-                .any(|(k, r)| k == "cut-ok" && r.is_ok()),
-            "allowed port fill succeeds: {:?}",
-            log.fill_results
-        );
-        assert_eq!(
-            log.filler_agent_runs.last().cloned().flatten(),
-            Some(step_try1.clone())
-        );
-
-        // Descendant child work inherited cut & parent across parent end + reopen!
-        let child_run = log
-            .child_agent_runs
-            .iter()
-            .find(|(t, _)| t == "child-1")
-            .and_then(|(_, r)| r.clone())
-            .expect("descendant work saw agent_run");
-        assert_eq!(child_run.agent, agent.0);
-        assert_eq!(child_run.parent, Some(step_try1.id));
-        assert_ne!(child_run.id, step_try1.id);
-        let child_items = log
-            .child_seen_items
-            .iter()
-            .find(|(t, _)| t == "child-1")
-            .map(|(_, v)| v.clone())
-            .expect("child read items");
-        assert!(child_items.contains(&"in-alpha".to_string()));
-        assert!(
-            !child_items.contains(&"in-beta".to_string()),
-            "child view stays cut to alpha: {child_items:?}"
-        );
-        assert!(
-            log.child_nested_blocked_word
-                .iter()
-                .any(|(t, w)| t == "child-1" && w.as_deref() == Some(GATE_RUN_NARROWED.as_str())),
-            "child nested excluded verb refused gate.run_narrowed: {:?}",
-            log.child_nested_blocked_word
-        );
-        step_try1.id
-    };
-
-    // 3b. Excluded verb -> gate.run_narrowed in BOTH answer and receipt.
-    let cut_excl_verb = StepPlan {
-        tag: "cut-excl-verb".into(),
-        verb: TARGET_WRITE_BLOCKED.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "should-not-write-v".into(),
-            value: "no".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "cut-excl-verb-k".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(
-            &agent_key,
-            BRIDGE_START,
-            Some(&cut),
-            &cut_excl_verb,
-            fx.home,
-        ),
-        &BRIDGE_START,
-    );
-
-    // 3c. Excluded place (proj_b) -> gate.run_narrowed in BOTH answer and receipt.
-    let cut_excl_place = StepPlan {
-        tag: "cut-excl-place".into(),
-        verb: TARGET_WRITE_OK.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "should-not-write-p".into(),
-            value: "no".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_b),
-        enqueue_key: "cut-excl-place-k".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(
-            &agent_key,
-            BRIDGE_START,
-            Some(&cut),
-            &cut_excl_place,
-            fx.home,
-        ),
-        &BRIDGE_START,
-    );
-
-    // 3d. In-envelope verb with missing live Grant -> grant.missing_power (NOT gate.run_narrowed).
-    let cut_no_grant = StepPlan {
-        tag: "cut-no-grant".into(),
-        verb: TARGET_WRITE_NO_GRANT.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "should-not-write-g".into(),
-            value: "no".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "cut-no-grant-k".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(&agent_key, BRIDGE_START, Some(&cut), &cut_no_grant, fx.home),
-        &BRIDGE_START,
-    );
-
-    // 3e. Same-place vs elsewhere content read across reopen under cut.
-    let cut_read = StepPlan {
-        tag: "cut-read".into(),
-        try_again_first: true,
-        verb: TARGET_READ_ITEMS.as_str().into(),
-        args: Vec::new(),
-        place: Some(fx.proj_a),
-        enqueue_key: "cut-read-k".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(&agent_key, BRIDGE_START, Some(&cut), &cut_read, fx.home),
-        &BRIDGE_START,
-    );
-    fx.vault.tick_after(20);
-    fx.vault.reopen();
-    fx.tick_several();
-
-    {
-        let log = fx.log.lock().expect("log");
-        let (word, _) = log
-            .forward_answers
-            .get("cut-excl-verb")
-            .expect("excl verb")
-            .as_ref()
-            .expect_err("excl verb must fail");
-        assert_eq!(word, GATE_RUN_NARROWED.as_str());
-
-        let (word, _) = log
-            .forward_answers
-            .get("cut-excl-place")
-            .expect("excl place")
-            .as_ref()
-            .expect_err("excl place must fail");
-        assert_eq!(word, GATE_RUN_NARROWED.as_str());
-
-        let (word, _) = log
-            .forward_answers
-            .get("cut-no-grant")
-            .expect("no grant")
-            .as_ref()
-            .expect_err("no grant must fail");
-        assert_eq!(word, GRANT_MISSING_POWER.as_str());
-
-        let read_bytes = log
-            .forward_answers
-            .get("cut-read")
-            .expect("cut-read")
-            .as_ref()
-            .expect("cut-read ok");
-        let tags: Vec<String> = postcard::from_bytes(read_bytes).expect("tags");
-        assert!(tags.contains(&"in-alpha".to_string()));
-        assert!(tags.contains(&"cut-ok".to_string()));
-        assert!(
-            !tags.contains(&"in-beta".to_string()),
-            "elsewhere content hidden across reopen: {tags:?}"
-        );
-    }
-
-    // Check receipts for gate.run_narrowed and grant.missing_power!
-    let blocked_recs = fx.receipts_for(&TARGET_WRITE_BLOCKED);
-    assert!(
-        blocked_recs
-            .iter()
-            .any(|r| r.end == ReceiptEnd::Refused && r.word == Some(GATE_RUN_NARROWED)),
-        "excluded verb receipt records gate.run_narrowed: {blocked_recs:?}"
-    );
-    let ok_recs = fx.receipts_for(&TARGET_WRITE_OK);
-    assert!(
-        ok_recs
-            .iter()
-            .any(|r| r.end == ReceiptEnd::Refused && r.word == Some(GATE_RUN_NARROWED)),
-        "excluded place receipt records gate.run_narrowed: {ok_recs:?}"
-    );
-    let ng_recs = fx.receipts_for(&TARGET_WRITE_NO_GRANT);
-    assert!(
-        ng_recs
-            .iter()
-            .any(|r| r.end == ReceiptEnd::Refused && r.word == Some(GRANT_MISSING_POWER)),
-        "in-envelope missing grant receipt records grant.missing_power: {ng_recs:?}"
-    );
-
-    // 4. Plain Run 2 (same agent, after cut run and refusals): unrestricted again & distinct run id!
-    let plain2_write = StepPlan {
-        tag: "plain2-write".into(),
-        verb: TARGET_WRITE_BLOCKED.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "plain2-blocked-ok".into(),
-            value: "ok-again".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_b),
-        enqueue_key: "plain2-w".into(),
-        ..StepPlan::default()
-    };
-    let plain2_read = StepPlan {
-        tag: "plain2-read".into(),
-        verb: TARGET_READ_ITEMS.as_str().into(),
-        args: Vec::new(),
-        place: Some(fx.proj_a),
-        enqueue_key: "plain2-r".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(&agent_key, BRIDGE_START, None, &plain2_write, fx.home),
-        &BRIDGE_START,
-    );
-    done(
-        fx.start_step(&agent_key, BRIDGE_START, None, &plain2_read, fx.home),
-        &BRIDGE_START,
-    );
-    fx.tick_several();
-    {
-        let log = fx.log.lock().expect("log");
-        assert!(
-            log.forward_answers
-                .get("plain2-write")
-                .is_some_and(Result::is_ok)
-        );
-        let plain2_run = log
-            .step_agent_runs
-            .iter()
-            .find(|(t, _, _)| t == "plain2-write")
-            .and_then(|(_, _, r)| r.clone())
-            .expect("plain2 saw agent_run");
-        assert_ne!(plain2_run.id, cut_run_id);
-        let bytes = log
-            .forward_answers
-            .get("plain2-read")
-            .expect("plain2-read")
-            .as_ref()
-            .expect("plain2-read ok");
-        let tags: Vec<String> = postcard::from_bytes(bytes).expect("tags");
-        assert!(tags.contains(&"in-alpha".to_string()));
-        assert!(tags.contains(&"in-beta".to_string()));
     }
 }
 
 #[test]
-fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
-    // Part A: Bug #1 (multi-grant ordering + revoke original), Bug #2 (session at proj_a, forward at proj_b -> gate.run_narrowed),
-    // and Bug #5 (body-stage gate.run_narrowed not masked as gate.carry_target_refused).
+fn gate_cut_follows_agent_work() {
+    let mut fx = Fixture::new();
+    let agent = fx.vault.agent("scout-agent");
+    fx.grant_standard(agent.person);
+    let (alpha, beta) = (fx.proj_a, fx.proj_b);
+    fx.seed_item("in-alpha", "alpha-secret", alpha);
+    fx.seed_item("in-beta", "beta-secret", beta);
+
+    let direct = WriteArgs::new("direct-write", "direct");
+    done(
+        fx.vault
+            .call_at(Some(agent), TARGET_WRITE_OK, &direct, alpha),
+        &TARGET_WRITE_OK,
+    );
+    let lookalike = StepPlan::new(
+        "lookalike",
+        TARGET_WRITE_OK,
+        &WriteArgs::new("lookalike-write", "v"),
+        alpha,
+    );
+    done(
+        fx.start_step(&agent.key, BRIDGE_LOOKALIKE, None, &lookalike, fx.home),
+        &BRIDGE_LOOKALIKE,
+    );
+    fx.tick_several();
     {
-        let mut fx = Fixture::new();
-        let (member, member_key) = fx.enroll_person(PersonKind::Human, "multi-grant-member");
-        fx.vault.give(
-            Holder::person(member),
-            Some(roles::MEMBER),
-            &[BRIDGE_START, TARGET_WRITE_OK],
-            Reach::At(fx.home),
-        );
-        fx.seed_item("beta-guard", "keep", fx.proj_b);
+        let log = fx.log();
+        assert_eq!(log.targets["direct-write"], None);
+        assert_eq!(log.steps["lookalike"][&1], None);
+    }
 
-        let wide_cut = RunCut {
-            verbs: None,
-            places: None,
-            ..RunCut::default()
-        };
-        let keep_ok_plan = StepPlan {
-            tag: "keep-ok-after-extra-grants".into(),
-            try_again_first: true,
-            verb: TARGET_WRITE_OK.as_str().into(),
-            args: postcard::to_allocvec(&WriteArgs {
-                key: "keep-ok-k".into(),
-                value: "ok".into(),
-                ..WriteArgs::default()
-            })
-            .expect("args"),
-            place: Some(fx.proj_a),
-            enqueue_key: "keep-ok-w".into(),
-            ..StepPlan::default()
-        };
-        let extra_blocked_plan = StepPlan {
-            tag: "extra-blocked".into(),
-            try_again_first: true,
-            verb: TARGET_WRITE_NO_GRANT.as_str().into(),
-            args: postcard::to_allocvec(&WriteArgs {
-                key: "extra-blocked-k".into(),
-                value: "no".into(),
-                ..WriteArgs::default()
-            })
-            .expect("args"),
-            place: Some(fx.proj_a),
-            enqueue_key: "extra-blocked-w".into(),
-            ..StepPlan::default()
-        };
-        done(
-            fx.start_step(
-                &member_key,
-                BRIDGE_START,
-                Some(&wide_cut),
-                &keep_ok_plan,
-                fx.home,
-            ),
-            &BRIDGE_START,
-        );
-        done(
-            fx.start_step(
-                &member_key,
-                BRIDGE_START,
-                Some(&wide_cut),
-                &extra_blocked_plan,
-                fx.home,
-            ),
-            &BRIDGE_START,
-        );
-        fx.vault.tick_after(20);
-
-        // Remember launch-time Grant id(s) before adding post-launch Grants.
-        let shown_before: grant_verbs::Shown = fx.vault.owner(grant_verbs::SHOW, &(), fx.home);
-        let launch_grants: Vec<core_grant::GrantId> = shown_before
-            .grants
-            .into_iter()
-            .filter(|(g, st)| {
-                *st == core_grant::GrantState::Standing
-                    && g.holder == Holder::person(member)
-                    && g.powers.contains(&TARGET_WRITE_OK)
-            })
-            .map(|(g, _)| g.id)
-            .collect();
-        assert_eq!(launch_grants.len(), 1);
-
-        // Add 8 post-launch Grants that include BOTH TARGET_WRITE_OK and TARGET_WRITE_NO_GRANT
-        // (with ~99.6% probability at least one sorts before the launch GrantId in BTreeMap).
-        for _ in 0..8 {
-            fx.vault.give(
-                Holder::person(member),
-                None,
-                &[TARGET_WRITE_OK, TARGET_WRITE_NO_GRANT],
-                Reach::At(fx.home),
-            );
-        }
-        fx.tick_several();
-        {
-            let log = fx.log.lock().expect("log");
-            assert!(
-                log.forward_answers
-                    .get("keep-ok-after-extra-grants")
-                    .is_some_and(Result::is_ok),
-                "originally-granted verb must still succeed even when newer Grants exist: {:?}",
-                log.forward_answers.get("keep-ok-after-extra-grants")
-            );
-            let (w, _) = log
-                .forward_answers
-                .get("extra-blocked")
-                .expect("extra-blocked")
-                .as_ref()
-                .expect_err("newly granted verb must refuse gate.run_narrowed");
-            assert_eq!(w, GATE_RUN_NARROWED.as_str());
-        }
-
-        // Now test revoke-original + keep-newer: launch a cut with original G1 + post-launch Grants,
-        // wait no — start fresh with ONLY G1 at launch, add G2 after launch, revoke G1 -> gate.run_narrowed!
-        let (m2, m2_key) = fx.enroll_person(PersonKind::Human, "revoke-replace-member");
-        fx.vault.give(
-            Holder::person(m2),
-            Some(roles::MEMBER),
-            &[BRIDGE_START, TARGET_WRITE_OK],
-            Reach::At(fx.home),
-        );
-        let m2_shown: grant_verbs::Shown = fx.vault.owner(grant_verbs::SHOW, &(), fx.home);
-        let m2_launch_gid = m2_shown
-            .grants
-            .into_iter()
-            .find(|(g, st)| {
-                *st == core_grant::GrantState::Standing
-                    && g.holder == Holder::person(m2)
-                    && g.powers.contains(&TARGET_WRITE_OK)
-            })
-            .expect("m2 launch grant")
-            .0
-            .id;
-        let rep_plan = StepPlan {
-            tag: "revoked-and-replaced".into(),
-            try_again_first: true,
-            verb: TARGET_WRITE_OK.as_str().into(),
-            args: postcard::to_allocvec(&WriteArgs {
-                key: "rep-k".into(),
-                value: "no".into(),
-                ..WriteArgs::default()
-            })
-            .expect("args"),
-            place: Some(fx.proj_a),
-            enqueue_key: "revoked-and-replaced-w".into(),
-            ..StepPlan::default()
-        };
-        done(
-            fx.start_step(&m2_key, BRIDGE_START, Some(&wide_cut), &rep_plan, fx.home),
-            &BRIDGE_START,
-        );
-        fx.vault.tick_after(20);
-        // Give replacement Grant AFTER launch, then revoke original launch Grant!
-        fx.vault.give(
-            Holder::person(m2),
+    let unrestricted = |fx: &mut Fixture, label: &str, value| {
+        let write = format!("{label}-write");
+        let read = format!("{label}-read");
+        let args = WriteArgs::new(&format!("{label}-blocked-ok"), value);
+        fx.launch(
+            agent,
             None,
-            &[TARGET_WRITE_OK],
-            Reach::At(fx.home),
-        );
-        let take = fx.vault.owner_answer(
-            grant_verbs::TAKE_BACK,
-            &core_grant::fold::TakeBack {
-                grant: m2_launch_gid,
-            },
+            StepPlan::new(&write, TARGET_WRITE_BLOCKED, &args, beta),
             fx.home,
         );
-        match take {
-            CallAnswer::Done { .. } => {}
-            CallAnswer::Held { held, .. } => {
-                fx.vault.answer_the_ask_of(held);
-                fx.vault.tick_after(1);
-            }
-            other => panic!("take_back failed: {other:?}"),
-        }
-        fx.tick_several();
-        {
-            let log = fx.log.lock().expect("log");
-            let (w, _) = log
-                .forward_answers
-                .get("revoked-and-replaced")
-                .expect("revoked-and-replaced")
-                .as_ref()
-                .expect_err(
-                    "replacement Grant added after launch cannot stand in for revoked launch Grant",
-                );
-            assert_eq!(w, GATE_RUN_NARROWED.as_str());
-        }
-
-        // Bug #2: Session opened at proj_a with cut.places = Some({proj_a}), forward at proj_b -> gate.run_narrowed!
-        let cut_a = RunCut {
-            verbs: None,
-            places: Some(BTreeSet::from([fx.proj_a])),
-            ..RunCut::default()
-        };
-        let sess_a_plan = StepPlan {
-            tag: "session-a-forward-b".into(),
-            verb: TARGET_WRITE_OK.as_str().into(),
-            args: postcard::to_allocvec(&WriteArgs {
-                key: "sess-a-b".into(),
-                value: "no".into(),
-                ..WriteArgs::default()
-            })
-            .expect("args"),
-            place: Some(fx.proj_b),
-            enqueue_key: "session-a-forward-b-w".into(),
-            ..StepPlan::default()
-        };
-        done(
-            fx.start_step(
-                &member_key,
-                BRIDGE_START,
-                Some(&cut_a),
-                &sess_a_plan,
-                fx.proj_a,
-            ),
-            &BRIDGE_START,
-        );
-
-        // Bug #5: Body-stage write-place violation returns gate.run_narrowed directly from core.forward!
-        let body_stage_plan = StepPlan {
-            tag: "body-stage-overwrite".into(),
-            verb: TARGET_WRITE_OK.as_str().into(),
-            args: postcard::to_allocvec(&WriteArgs {
-                key: "beta-guard".into(),
-                value: "clobber".into(),
-                ..WriteArgs::default()
-            })
-            .expect("args"),
-            place: Some(fx.proj_a),
-            enqueue_key: "body-stage-overwrite-w".into(),
-            ..StepPlan::default()
-        };
-        done(
-            fx.start_step(
-                &member_key,
-                BRIDGE_START,
-                Some(&cut_a),
-                &body_stage_plan,
-                fx.home,
-            ),
-            &BRIDGE_START,
-        );
-        fx.tick_several();
-        {
-            let log = fx.log.lock().expect("log");
-            let (w1, _) = log
-                .forward_answers
-                .get("session-a-forward-b")
-                .expect("session-a-forward-b")
-                .as_ref()
-                .expect_err("out-of-cut place must refuse gate.run_narrowed");
-            assert_eq!(w1, GATE_RUN_NARROWED.as_str());
-            let (w2, _) = log
-                .forward_answers
-                .get("body-stage-overwrite")
-                .expect("body-stage-overwrite")
-                .as_ref()
-                .expect_err("body-stage write-place refusal must surface as gate.run_narrowed");
-            assert_eq!(w2, GATE_RUN_NARROWED.as_str());
-        }
-    }
-
-    // Part B: Bug #3 & #7 — post-launch Check-in mode widening & role Grant addition cannot bypass launch-time AlwaysAsk!
-    {
-        let log = Arc::new(Mutex::new(Log::default()));
-        let b_decl = bridge_decl();
-        let t_decl = target_decl();
-        let f_decl = filler_decl();
-        let build = Build::default()
-            .with_pack(
-                b_decl.clone(),
-                BridgeBody {
-                    decl: b_decl.clone(),
-                    log: log.clone(),
-                },
-            )
-            .with_pack(
-                t_decl.clone(),
-                TargetBody {
-                    decl: t_decl.clone(),
-                    log: log.clone(),
-                },
-            )
-            .with_pack(
-                f_decl.clone(),
-                FillerBody {
-                    decl: f_decl.clone(),
-                    log: log.clone(),
-                },
-            );
-        let mut vault = Vault::open(build);
-        // Deliberately do NOT call `never_ask_for_reversible_work()` before launch!
-        vault.install(&t_decl);
-        vault.install(&f_decl);
-        vault.install(&b_decl);
-        let w = world_id("home");
-        let home = Place::whole_world(w);
-        let proj_a = vault.start_project("alpha", w);
-        let proj_b = vault.start_project("beta", w);
-        let mut keys = Keystore::in_memory();
-        let owner_key = keys.generate();
-        let mut fx = Fixture {
-            vault,
-            keys,
-            owner_key,
-            call_seq: 0,
-            log,
-            home,
-            proj_a,
-            proj_b,
-        };
-
-        let (m, m_key) = fx.enroll_person(PersonKind::Human, "no-role-human");
-        // Role-less Grant, and the Owner's row -> Check-in mode at launch is AlwaysAsk!
-        fx.vault.give(
-            Holder::person(m),
+        fx.launch(
+            agent,
             None,
-            &[BRIDGE_START, TARGET_WRITE_OK],
-            Reach::At(fx.home),
-        );
-        let asks_at_launch = fx.vault.always_ask_for_reversible_work_of(m);
-
-        let cut = RunCut {
-            verbs: Some(BTreeSet::from([TARGET_WRITE_OK])),
-            places: Some(BTreeSet::from([fx.proj_a])),
-            ..RunCut::default()
-        };
-        let plan = StepPlan {
-            tag: "after-checkin-widen".into(),
-            try_again_first: true,
-            verb: TARGET_WRITE_OK.as_str().into(),
-            args: postcard::to_allocvec(&WriteArgs {
-                key: "checkin-widened".into(),
-                value: "no".into(),
-                ..WriteArgs::default()
-            })
-            .expect("args"),
-            place: Some(fx.proj_a),
-            enqueue_key: "after-checkin-widen-w".into(),
-            ..StepPlan::default()
-        };
-        let launch = fx.start_step(&m_key, BRIDGE_START, Some(&cut), &plan, fx.home);
-        let CallAnswer::Held { held, .. } = launch else {
-            panic!("a human whose reversible work asks must be held at launch: {launch:?}");
-        };
-        fx.vault.answer_the_ask_of(held);
-        fx.vault.tick_after(1);
-        fx.vault.tick_after(1);
-        assert!(
-            !fx.log
-                .lock()
-                .expect("log")
-                .forward_answers
-                .contains_key("after-checkin-widen")
-        );
-
-        // AFTER launch: widen Check-in (his row taken back, "never ask" for all) AND give roles::MEMBER!
-        fx.vault.take_back_mode_row(asks_at_launch);
-        fx.vault.never_ask_for_reversible_work();
-        fx.vault.give(
-            Holder::person(m),
-            Some(roles::MEMBER),
-            &[],
-            Reach::At(fx.home),
+            StepPlan::new(&read, TARGET_READ_ITEMS, &(), alpha),
+            fx.home,
         );
         fx.tick_several();
-
-        let log = fx.log.lock().expect("log");
-        let (word, _) = log
-            .forward_answers
-            .get("after-checkin-widen")
-            .expect("after-checkin-widen")
-            .as_ref()
-            .expect_err(
-                "post-launch Check-in widening & role addition must refuse gate.run_narrowed",
+        let log = fx.log();
+        assert_eq!(log.forwards[&write].output(), args.key.as_bytes());
+        let tags: Vec<String> = decode(log.forwards[&read].output());
+        for key in ["in-alpha", "in-beta"] {
+            assert!(
+                tags.iter().any(|s| s == key),
+                "{label} can see {key}: {tags:?}"
             );
-        assert_eq!(word, GATE_RUN_NARROWED.as_str());
+        }
+        log.steps[&write][&1].as_ref().expect("unrestricted run").id
+    };
+    let first_run = unrestricted(&mut fx, "plain1", "ok");
+
+    let cut = RunCut {
+        verbs: Some(
+            [
+                TARGET_WRITE_OK,
+                TARGET_WRITE_NO_GRANT,
+                TARGET_READ_ITEMS,
+                TARGET_NESTED_OK,
+                TARGET_CHILD_WORK,
+                FILLER_FILL,
+            ]
+            .into(),
+        ),
+        ..at_project(alpha)
+    };
+    let allowed = WriteArgs {
+        call_nested_ok: true,
+        call_nested_blocked: true,
+        call_fill: true,
+        enqueue_child: Some("child-1".into()),
+        ..WriteArgs::new("cut-ok", "allowed-in-alpha")
+    };
+    let plan = StepPlan::new("cut-allowed", TARGET_WRITE_OK, &allowed, alpha).retry();
+    fx.launch(agent, Some(&cut), plan, fx.home);
+
+    // Both the retry and its child must recover the original cut from disk.
+    fx.vault.tick_after(20);
+    fx.vault.reopen();
+    fx.vault.tick_after(200);
+    fx.vault.reopen();
+    fx.tick_several();
+    let cut_run = {
+        let log = fx.log();
+        assert_eq!(log.forwards["cut-allowed"].output(), b"cut-ok");
+        let attempts = &log.steps["cut-allowed"];
+        let run = attempts[&1].as_ref().expect("first try saw agent_run");
+        assert_ne!(run.id, first_run);
+        assert_eq!(attempts[&2].as_ref(), Some(run));
+        assert_eq!(run.agent, agent.person.0);
+        assert_eq!(run.parent, None);
+        assert_eq!(log.targets["cut-ok"].as_ref(), Some(run));
+        let nested = &log.nested["cut-ok"];
+        assert!(matches!(nested[&TARGET_NESTED_OK], InnerCall::Done(_)));
+        assert_eq!(
+            refusal(&nested[&TARGET_NESTED_BLOCKED]).word,
+            GATE_RUN_NARROWED
+        );
+        assert!(matches!(log.fills["cut-ok"], PortAnswer::Answered(_)));
+        assert_eq!(log.filler_runs.last().and_then(Option::as_ref), Some(run));
+
+        let child = &log.children["child-1"];
+        let child_run = child.run.as_ref().expect("child saw agent_run");
+        assert_eq!(child_run.agent, agent.person.0);
+        assert_eq!(child_run.parent, Some(run.id));
+        assert_ne!(child_run.id, run.id);
+        assert!(child.items.iter().any(|s| s == "in-alpha"));
+        assert!(!child.items.iter().any(|s| s == "in-beta"));
+        assert_eq!(refusal(&child.nested).word, GATE_RUN_NARROWED);
+        run.id
+    };
+
+    let denied = [
+        (
+            "cut-excl-verb",
+            TARGET_WRITE_BLOCKED,
+            alpha,
+            "should-not-write-v",
+            GATE_RUN_NARROWED,
+        ),
+        (
+            "cut-excl-place",
+            TARGET_WRITE_OK,
+            beta,
+            "should-not-write-p",
+            GATE_RUN_NARROWED,
+        ),
+        (
+            "cut-no-grant",
+            TARGET_WRITE_NO_GRANT,
+            alpha,
+            "should-not-write-g",
+            GRANT_MISSING_POWER,
+        ),
+    ];
+    for (tag, verb, place, key, _) in &denied {
+        let plan = StepPlan::new(tag, verb.clone(), &WriteArgs::new(key, "no"), *place);
+        fx.launch(agent, Some(&cut), plan, fx.home);
     }
+    let read = StepPlan::new("cut-read", TARGET_READ_ITEMS, &(), alpha).retry();
+    fx.launch(agent, Some(&cut), read, fx.home);
+    fx.vault.tick_after(20);
+    fx.vault.reopen();
+    fx.tick_several();
+    let tags: Vec<String> = decode(fx.log().forwards["cut-read"].output());
+    assert!(tags.iter().any(|s| s == "in-alpha"));
+    assert!(tags.iter().any(|s| s == "cut-ok"));
+    assert!(!tags.iter().any(|s| s == "in-beta"));
+    for (tag, verb, _, key, expected) in denied {
+        assert_eq!(fx.log().forwards[tag].refusal().word, expected, "{tag}");
+        let receipts = fx.receipts_for(&verb);
+        assert!(
+            receipts
+                .iter()
+                .any(|r| r.end == ReceiptEnd::Refused && r.word.as_ref() == Some(&expected)),
+            "{tag}: {receipts:?}"
+        );
+        assert!(
+            !fx.vault
+                .rows_and_reopen()
+                .iter()
+                .any(|(k, _)| *k == item_key(key)),
+            "{tag} still wrote {key}"
+        );
+    }
+    let last_run = unrestricted(&mut fx, "plain2", "ok-again");
+    assert_ne!(last_run, cut_run);
+}
+
+#[test]
+fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
+    let mut fx = Fixture::new();
+    let (alpha, beta) = (fx.proj_a, fx.proj_b);
+    let member = fx.writer("multi-grant-member", Some(roles::MEMBER));
+    fx.seed_item("beta-guard", "keep", beta);
+    let wide = RunCut::default();
+    for (tag, verb, key, value) in [
+        (
+            "keep-ok-after-extra-grants",
+            TARGET_WRITE_OK,
+            "keep-ok-k",
+            "ok",
+        ),
+        (
+            "extra-blocked",
+            TARGET_WRITE_NO_GRANT,
+            "extra-blocked-k",
+            "no",
+        ),
+    ] {
+        let plan = StepPlan::new(tag, verb, &WriteArgs::new(key, value), alpha).retry();
+        fx.launch(member, Some(&wide), plan, fx.home);
+    }
+    fx.vault.tick_after(20);
+    let initial = fx.launch_grant(member);
+    for _ in 0..8 {
+        let later = fx.vault.grant(
+            Holder::person(member.person),
+            None,
+            &[TARGET_WRITE_OK, TARGET_WRITE_NO_GRANT],
+            Reach::At(fx.home),
+        );
+        assert_ne!(later, initial);
+    }
+    fx.tick_several();
+    {
+        let log = fx.log();
+        assert_eq!(
+            log.forwards["keep-ok-after-extra-grants"].output(),
+            b"keep-ok-k"
+        );
+        assert_eq!(
+            log.forwards["extra-blocked"].refusal().word,
+            GATE_RUN_NARROWED
+        );
+    }
+
+    let other = fx.writer("revoke-replace-member", Some(roles::MEMBER));
+    let original = fx.launch_grant(other);
+    let replacement = StepPlan::new(
+        "revoked-and-replaced",
+        TARGET_WRITE_OK,
+        &WriteArgs::new("rep-k", "no"),
+        alpha,
+    )
+    .retry();
+    fx.launch(other, Some(&wide), replacement, fx.home);
+    fx.vault.tick_after(20);
+    fx.vault.give(
+        Holder::person(other.person),
+        None,
+        &[TARGET_WRITE_OK],
+        Reach::At(fx.home),
+    );
+    let take = fx.vault.owner_answer(
+        grant::TAKE_BACK,
+        &core_grant::fold::TakeBack { grant: original },
+        fx.home,
+    );
+    match take {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { held, .. } => {
+            fx.vault.answer_the_ask_of(held);
+            fx.vault.tick_after(1);
+        }
+        other => panic!("take_back failed: {other:?}"),
+    }
+    fx.tick_several();
+    assert_eq!(
+        fx.log().forwards["revoked-and-replaced"].refusal().word,
+        GATE_RUN_NARROWED
+    );
+
+    let cut = at_project(alpha);
+    let outside = StepPlan::new(
+        "session-a-forward-b",
+        TARGET_WRITE_OK,
+        &WriteArgs::new("sess-a-b", "no"),
+        beta,
+    );
+    fx.launch(member, Some(&cut), outside, alpha);
+    let overwrite = StepPlan::new(
+        "body-stage-overwrite",
+        TARGET_WRITE_OK,
+        &WriteArgs::new("beta-guard", "clobber"),
+        alpha,
+    );
+    fx.launch(member, Some(&cut), overwrite, fx.home);
+    fx.tick_several();
+    for tag in ["session-a-forward-b", "body-stage-overwrite"] {
+        assert_eq!(
+            fx.log().forwards[tag].refusal().word,
+            GATE_RUN_NARROWED,
+            "{tag}"
+        );
+    }
+
+    // Start a new vault under its original Check-in policy. Change both the mode and
+    // the role after launch, before the retry has a chance to forward.
+    let mut fx = Fixture::configured(|_| {});
+    let member = fx.writer("no-role-human", None);
+    let asks_at_launch = fx.vault.always_ask_for_reversible_work_of(member.person);
+    let cut = RunCut {
+        verbs: Some([TARGET_WRITE_OK].into()),
+        ..at_project(fx.proj_a)
+    };
+    let plan = StepPlan::new(
+        "after-checkin-widen",
+        TARGET_WRITE_OK,
+        &WriteArgs::new("checkin-widened", "no"),
+        fx.proj_a,
+    )
+    .retry();
+    let launch = fx.start_step(&member.key, BRIDGE_START, Some(&cut), &plan, fx.home);
+    let CallAnswer::Held { held, .. } = launch else {
+        panic!("a human whose reversible work asks must be held at launch: {launch:?}");
+    };
+    fx.vault.answer_the_ask_of(held);
+    fx.vault.tick_after(1);
+    fx.vault.tick_after(1);
+    assert!(!fx.log().forwards.contains_key(&plan.tag));
+    fx.vault.take_back_mode_row(asks_at_launch);
+    fx.vault.never_ask_for_reversible_work();
+    fx.vault.give(
+        Holder::person(member.person),
+        Some(roles::MEMBER),
+        &[],
+        Reach::At(fx.home),
+    );
+    fx.tick_several();
+    assert_eq!(
+        fx.log().forwards[&plan.tag].refusal().word,
+        GATE_RUN_NARROWED
+    );
 }
 
 #[test]
 fn forwarded_target_run_narrowed_is_masked() {
     let mut fx = Fixture::new();
-    let (member, member_key) = fx.enroll_person(PersonKind::Human, "mask-member");
-    fx.grant_agent_standard(member, Reach::At(fx.home));
+    let member = fx.vault.let_in("mask-member", None);
+    fx.grant_standard(member.person);
     fx.seed_item("beta-mask-guard", "protected", fx.proj_b);
 
-    // 1. Plain carry (no active RunCut): a target body returning forged `gate.run_narrowed`
-    // with private text must be masked to `gate.carry_target_refused` with `TARGET_REFUSED_WHY`,
-    // and both second-forward and `keeps_nothing` batch write must fail with `carry_answer_not_kept`.
-    let plain_canary = "private-canary-plain";
-    let plain_plan = StepPlan {
-        tag: "plain-forged".into(),
-        verb: TARGET_WRITE_OK.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "plain-forged-key".into(),
-            value: "ignored".into(),
-            refuse_run_narrowed: Some(plain_canary.into()),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "plain-forged-w".into(),
-        second_forward: true,
-        write_note_after_forward: Some("plain-leak".into()),
-        ..StepPlan::default()
+    let alpha = fx.proj_a;
+    let cut = at_project(alpha);
+    let limited = RunCut {
+        verbs: Some([TARGET_WRITE_OK].into()),
+        ..at_project(alpha)
     };
-    done(
-        fx.start_step(&member_key, BRIDGE_START, None, &plain_plan, fx.proj_a),
-        &BRIDGE_START,
-    );
-
-    // 2. Narrowed-run carry: target body returning forged `gate.run_narrowed` with private text
-    // must likewise be masked and enforce `carried_answer` / `keeps_nothing`.
-    let cut_a = RunCut {
-        verbs: None,
-        places: Some(BTreeSet::from([fx.proj_a])),
-        ..RunCut::default()
-    };
-    let narrowed_canary = "private-canary-narrowed";
-    let narrowed_plan = StepPlan {
-        tag: "narrowed-forged".into(),
-        verb: TARGET_WRITE_OK.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "narrowed-forged-key".into(),
-            value: "ignored".into(),
-            refuse_run_narrowed: Some(narrowed_canary.into()),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "narrowed-forged-w".into(),
-        second_forward: true,
-        write_note_after_forward: Some("narrowed-leak".into()),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(
-            &member_key,
-            BRIDGE_START,
-            Some(&cut_a),
-            &narrowed_plan,
-            fx.proj_a,
+    // A real nested refusal must not lend its provenance to a matching word
+    // returned by the target itself.
+    let cases = [
+        (
+            "plain-forged",
+            None,
+            "private-canary-plain",
+            "plain-leak",
+            false,
         ),
-        &BRIDGE_START,
-    );
-
-    // 3. Narrowed-run carry where the target first triggers a real nested Gate cut refusal
-    // (`TARGET_NESTED_BLOCKED`) and then returns forged `gate.run_narrowed` with the generic why
-    // text: provenance must still identify this as a target refusal and mask it.
-    let cut_verbs_a = RunCut {
-        verbs: Some(BTreeSet::from([TARGET_WRITE_OK])),
-        places: Some(BTreeSet::from([fx.proj_a])),
-        ..RunCut::default()
-    };
-    let nested_spoof_plan = StepPlan {
-        tag: "nested-spoof".into(),
-        verb: TARGET_WRITE_OK.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "nested-spoof-key".into(),
-            value: "ignored".into(),
-            call_nested_blocked: true,
-            refuse_run_narrowed: Some(GATE_RUN_NARROWED_WHY.into()),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "nested-spoof-w".into(),
-        second_forward: true,
-        write_note_after_forward: Some("nested-spoof-leak".into()),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(
-            &member_key,
-            BRIDGE_START,
-            Some(&cut_verbs_a),
-            &nested_spoof_plan,
-            fx.proj_a,
+        (
+            "narrowed-forged",
+            Some(&cut),
+            "private-canary-narrowed",
+            "narrowed-leak",
+            false,
         ),
-        &BRIDGE_START,
-    );
-
-    // 4. Genuine Gate post-body cut refusal (`check_body_writes` blocking an overwrite of a row
-    // living outside `cut_a`): still surfaces as `gate.run_narrowed` with generic `RUN_NARROWED_WHY`.
-    let gate_cut_plan = StepPlan {
-        tag: "genuine-gate-cut".into(),
-        verb: TARGET_WRITE_OK.as_str().into(),
-        args: postcard::to_allocvec(&WriteArgs {
-            key: "beta-mask-guard".into(),
-            value: "clobber".into(),
-            ..WriteArgs::default()
-        })
-        .expect("args"),
-        place: Some(fx.proj_a),
-        enqueue_key: "genuine-gate-cut-w".into(),
-        ..StepPlan::default()
-    };
-    done(
-        fx.start_step(
-            &member_key,
-            BRIDGE_START,
-            Some(&cut_a),
-            &gate_cut_plan,
-            fx.proj_a,
+        (
+            "nested-spoof",
+            Some(&limited),
+            GATE_RUN_NARROWED_WHY,
+            "nested-spoof-leak",
+            true,
         ),
-        &BRIDGE_START,
-    );
+    ];
+    for (tag, scope, why, leak, nested) in cases {
+        let args = WriteArgs {
+            call_nested_blocked: nested,
+            refuse_run_narrowed: Some(why.into()),
+            ..WriteArgs::new(&format!("{tag}-key"), "ignored")
+        };
+        let plan = StepPlan {
+            second_forward: true,
+            write_note_after_forward: Some(leak.into()),
+            ..StepPlan::new(tag, TARGET_WRITE_OK, &args, alpha)
+        };
+        fx.launch(member, scope, plan, alpha);
+    }
+    let overwrite = WriteArgs::new("beta-mask-guard", "clobber");
+    let genuine = StepPlan::new("genuine-gate-cut", TARGET_WRITE_OK, &overwrite, alpha);
+    fx.launch(member, Some(&cut), genuine, alpha);
 
     let (_, tick_refusals) = fx.vault.ticks_and_refusals(8);
     assert_eq!(
@@ -1944,93 +902,53 @@ fn forwarded_target_run_narrowed_is_masked() {
             .iter()
             .filter(|r| r.word == GATE_CARRY_ANSWER_NOT_KEPT)
             .count(),
-        3,
-        "all three masked target-refusal steps must fail keeps_nothing with carry_answer_not_kept: {tick_refusals:?}"
+        cases.len(),
+        "{tick_refusals:?}"
     );
 
     {
-        let log = fx.log.lock().expect("log");
-        for (tag, canary) in [
-            ("plain-forged", plain_canary),
-            ("narrowed-forged", narrowed_canary),
-            ("nested-spoof", GATE_RUN_NARROWED_WHY),
-        ] {
-            let (word, why) = log
-                .forward_answers
-                .get(tag)
-                .unwrap_or_else(|| panic!("missing forward answer for {tag}"))
-                .as_ref()
-                .expect_err("forged target refusal must return InnerCall::Refused");
-            assert_eq!(
-                word,
-                GATE_CARRY_TARGET_REFUSED.as_str(),
-                "{tag} must be masked to gate.carry_target_refused"
-            );
-            assert_eq!(
-                why, GATE_TARGET_REFUSED_WHY,
-                "{tag} must receive only TARGET_REFUSED_WHY"
-            );
+        let log = fx.log();
+        for (tag, _, canary, _, _) in cases {
+            let attempt = &log.forwards[tag];
+            let masked = attempt.refusal();
+            assert_eq!(masked.word, GATE_CARRY_TARGET_REFUSED, "{tag}");
+            assert_eq!(masked.why, GATE_TARGET_REFUSED_WHY, "{tag}");
             assert!(
-                !why.contains(canary),
-                "{tag} must never leak target refusal text"
+                !masked.why.contains(canary),
+                "{tag} leaked target refusal text"
             );
-
-            let (second_word, _) = log
-                .second_forward_answers
-                .get(tag)
-                .unwrap_or_else(|| panic!("missing second forward answer for {tag}"))
-                .as_ref()
-                .expect_err("second forward after masked target refusal must be refused");
             assert_eq!(
-                second_word,
-                GATE_CARRY_ANSWER_NOT_KEPT.as_str(),
-                "{tag} must keep carried_answer set for subsequent forwards"
+                attempt.second_refusal().word,
+                GATE_CARRY_ANSWER_NOT_KEPT,
+                "{tag}"
             );
         }
-
-        assert!(
-            log.nested_blocked_words.iter().any(|(k, r)| {
-                k == "nested-spoof-key"
-                    && r.as_ref().map_err(|s| s.as_str()) == Err(GATE_RUN_NARROWED.as_str())
-            }),
-            "nested blocked call inside target body must have hit a real Gate cut refusal"
-        );
-
-        let (cut_word, cut_why) = log
-            .forward_answers
-            .get("genuine-gate-cut")
-            .expect("genuine-gate-cut")
-            .as_ref()
-            .expect_err("genuine post-body Gate cut refusal must refuse");
-        assert_eq!(cut_word, GATE_RUN_NARROWED.as_str());
-        assert_eq!(cut_why, GATE_RUN_NARROWED_WHY);
+        let nested = &log.nested["nested-spoof-key"][&TARGET_NESTED_BLOCKED];
+        assert_eq!(refusal(nested).word, GATE_RUN_NARROWED);
+        let gate = log.forwards["genuine-gate-cut"].refusal();
+        assert_eq!(gate.word, GATE_RUN_NARROWED);
+        assert_eq!(gate.why, GATE_RUN_NARROWED_WHY);
     }
-
-    let step_refusals = fx
+    let steps = fx
         .receipts_for(&BRIDGE_STEP)
         .into_iter()
         .filter(|r| r.end == ReceiptEnd::Refused && r.word == Some(GATE_CARRY_ANSWER_NOT_KEPT))
         .count();
-    assert!(
-        step_refusals >= 3,
-        "keeps_nothing must refuse bridge writes after masked target refusals, got {step_refusals}"
-    );
-
+    assert!(steps >= cases.len(), "refused bridge steps: {steps}");
     let rows = fx.vault.stored_rows();
-    for leak_tag in ["plain-leak", "narrowed-leak", "nested-spoof-leak"] {
-        let key = bridge_note_key(leak_tag);
+    for (_, _, _, leak, _) in cases {
         assert!(
-            !rows.iter().any(|(k, _)| *k == key),
-            "bridge note {leak_tag} must not be stored when keeps_nothing holds"
+            !rows.iter().any(|(key, _)| *key == bridge_note_key(leak)),
+            "stored {leak}"
         );
     }
-    let guard_key = item_key("beta-mask-guard");
-    let guard_row = rows
+    let (_, guard) = rows
         .iter()
-        .find(|(k, _)| *k == guard_key)
-        .map(|(_, row)| row)
-        .expect("beta-mask-guard must remain intact");
-    assert_eq!(guard_row.place, fx.proj_b);
-    let guard_item: ItemRow = guard_row.read().expect("guard item decodes");
-    assert_eq!(guard_item.value, "protected");
+        .find(|(key, _)| *key == item_key("beta-mask-guard"))
+        .expect("guard row");
+    assert_eq!(guard.place, fx.proj_b);
+    assert_eq!(
+        guard.read::<ItemRow>().expect("guard item").value,
+        "protected"
+    );
 }

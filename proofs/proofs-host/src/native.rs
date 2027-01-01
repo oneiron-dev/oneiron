@@ -13,6 +13,8 @@
 //! The seats and their records are what `tools/m3` leaves of a company, but for its place: the clock serves a whole
 //! world, and the tools give a company a project.
 
+mod listener;
+
 use crate::output_of;
 use crate::program::{
     Home, PATIENCE, Seat, counters, definition, kit_env, now_ms, output, program, script, text,
@@ -27,7 +29,6 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -591,47 +592,41 @@ pub fn delivered<T>(
     came.expect("a wake is delivered")
 }
 
-/// A door with nothing behind it but the test's own answers. It gives a connection a reply a line, and keeps what it
-/// heard.
+/// A test door records each method and params, then delegates the response to the caller.
 pub struct StandInDoor {
+    _listener: listener::Listener,
     folder: tempfile::TempDir,
     pub door: PathBuf,
     heard: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
 impl StandInDoor {
-    /// `reply` is told the method and its params, and gives the `result` or the `error` in an object; `null` hangs up
-    /// without an answer.
+    /// Return an object containing `result` or `error`, or null to hang up.
     pub fn new(reply: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> StandInDoor {
         let folder = crate::a_folder();
         let door = folder.path().join("door");
-        let listener = UnixListener::bind(&door).expect("the door opens");
         let heard = Arc::new(Mutex::new(Vec::new()));
-        let (kept, reply) = (heard.clone(), Arc::new(reply));
-        std::thread::spawn(move || {
-            for peer in listener.incoming().flatten() {
-                let (kept, reply) = (kept.clone(), reply.clone());
-                std::thread::spawn(move || {
-                    for line in BufReader::new(&peer).lines().map_while(Result::ok) {
-                        let request: Value =
-                            serde_json::from_str(&line).expect("a request is JSON");
-                        let method = request["method"].as_str().expect("a method");
-                        kept.lock()
-                            .expect("what it heard")
-                            .push((method.to_owned(), request["params"].clone()));
-                        let answer = reply(method, &request["params"]);
-                        if answer.is_null() {
-                            return;
-                        }
-                        let answer = with(&answer, json!({"jsonrpc": "2.0", "id": request["id"]}));
-                        if writeln!(&peer, "{answer}").is_err() {
-                            return;
-                        }
-                    }
-                });
+        let kept = heard.clone();
+        let listener = listener::Listener::bind(&door, move |mut peer| {
+            for line in BufReader::new(peer).lines().map_while(Result::ok) {
+                let request: Value = serde_json::from_str(&line).expect("a request is JSON");
+                let method = request["method"].as_str().expect("a method");
+                let params = &request["params"];
+                kept.lock()
+                    .expect("what it heard")
+                    .push((method.to_owned(), params.clone()));
+                let answer = reply(method, params);
+                if answer.is_null() {
+                    return;
+                }
+                let answer = with(&answer, json!({"jsonrpc": "2.0", "id": request["id"]}));
+                if writeln!(peer, "{answer}").is_err() {
+                    return;
+                }
             }
         });
         StandInDoor {
+            _listener: listener,
             folder,
             door,
             heard,
@@ -720,27 +715,15 @@ mod tests {
 
     #[test]
     fn house_clock_fail_fast_detects_stopped_before_run_event() {
-        let events = [
-            json!({"kind": "end", "outcome": "complete"}),
-            json!({"kind": "end", "outcome": "stopped-before-run"}),
-            json!({"kind": "end", "outcome": "no-take"}),
-        ];
+        let mut events = vec![json!({"kind": "start", "outcome": "stopped-before-run"})];
+        let normal = ["complete", "no-take", "stopped", "deadline", "unknown"];
+        events.extend(normal.map(|outcome| json!({"kind": "end", "outcome": outcome})));
+        check_no_stopped_before_run(&events).unwrap();
+
+        events.insert(2, json!({"kind": "end", "outcome": "stopped-before-run"}));
         let start = Instant::now();
         let why = check_no_stopped_before_run(&events).unwrap_err();
         assert!(start.elapsed() < Duration::from_millis(100));
         assert!(why.contains("stopped-before-run"));
-    }
-
-    #[test]
-    fn house_clock_fail_fast_ignores_normal_end_outcomes() {
-        let events = [
-            json!({"kind": "start", "outcome": "stopped-before-run"}),
-            json!({"kind": "end", "outcome": "no-take"}),
-            json!({"kind": "end", "outcome": "complete"}),
-            json!({"kind": "end", "outcome": "stopped"}),
-            json!({"kind": "end", "outcome": "deadline"}),
-            json!({"kind": "end", "outcome": "unknown"}),
-        ];
-        check_no_stopped_before_run(&events).unwrap();
     }
 }

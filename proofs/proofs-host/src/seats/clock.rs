@@ -541,29 +541,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp home");
         let journal = dir.path().join(".oneiron/clock/v1/w1/events.jsonl");
         std::fs::create_dir_all(journal.parent().expect("parent")).expect("clock dir");
-        let contents = [
+        let events = [
             json!({"kind": "intent", "session": "s1"}),
             json!({"kind": "start", "session": "s1"}),
             json!({"kind": "end", "session": "s1", "outcome": "done"}),
-        ]
-        .into_iter()
-        .map(|event| event.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-        std::fs::write(&journal, format!("{contents}\n")).expect("journal written");
-
-        let all = clock_journal_at(dir.path(), "v1", "w1");
-        assert_eq!(all.len(), 3);
-
-        let ends = clock_events_at(dir.path(), "v1", "w1", "end");
-        assert_eq!(ends.len(), 1);
-        assert_eq!(ends[0]["kind"], "end");
-        assert_eq!(ends[0]["outcome"], "done");
-
-        let native = clock_events_at(dir.path(), "v1", "w1", "native");
-        assert!(native.is_empty());
-
-        let missing = clock_events_at(dir.path(), "v1", "missing-world", "end");
-        assert!(missing.is_empty());
+        ];
+        let mut file = std::fs::File::create(journal).expect("new journal");
+        for event in &events {
+            writeln!(file, "{event}").expect("journal written");
+        }
+        assert_eq!(clock_journal_at(dir.path(), "v1", "w1"), events);
+        assert_eq!(clock_events_at(dir.path(), "v1", "w1", "end"), events[2..]);
+        for (world, kind) in [("w1", "native"), ("missing-world", "end")] {
+            assert!(clock_events_at(dir.path(), "v1", world, kind).is_empty());
+        }
     }
 }

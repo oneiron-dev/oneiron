@@ -771,17 +771,18 @@ pub fn artifact(file: &Value) -> Value {
 
 /// These bytes in hex.
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    core_pack_api::base::hex::encode(bytes)
 }
 
 /// The SHA-256 of these bytes in hex.
 pub fn sha256(bytes: &[u8]) -> String {
-    String::from_utf8(fed(&mut Command::new("sha256sum"), bytes).stdout).unwrap()[..64].to_owned()
+    said(fed(&mut Command::new("sha256sum"), bytes))[..64].to_owned()
 }
 
 /// These bytes in base64.
 pub fn base64(bytes: &[u8]) -> String {
-    String::from_utf8(fed(Command::new("base64").arg("-w0"), bytes).stdout).unwrap()
+    // Darwin appends a newline even with wrapping disabled. The kit decodes strictly.
+    said(fed(Command::new("base64").arg("-w0"), bytes)).trim_end().to_owned()
 }
 
 /// The names in a folder, in order.
