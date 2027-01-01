@@ -1098,6 +1098,9 @@ mod tests {
             assert_eq!(output(&caught), "ReferenceError");
             trapped(&format!("{head} undeclared=f(1);"), "ReferenceError");
         }
+        let overflow = r#""use strict"; function r(n) { return r(n + 1); }
+            try { r(0); } catch (e) { finish(String(e)); }"#;
+        assert_eq!(output(overflow), "InternalError: stack overflow");
         let source = r#"function a() {
             function h() { return 1; }
             var h = 2;
@@ -1116,6 +1119,12 @@ mod tests {
         await b();
         new C().boom();
         "#;
-        trapped(source, "RangeError: exact-line (at line 13:");
+        let act = RunValues {
+            unix_ms: 1_749_124_800_123,
+            seed: [1; 32],
+        };
+        with_run_values(act, || {
+            trapped(source, "RangeError: exact-line (at line 13:");
+        });
     }
 }
