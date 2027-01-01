@@ -2317,7 +2317,9 @@ pub fn select_scope_power(
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{Bench, core_declaration, id, output, registered, world};
+    use super::super::testing::{
+        Bench, core_declaration, id, output, refused_with, registered, world,
+    };
     use super::*;
     use core_decls::grant::{GrantBasis, GrantId, Holder, Reach};
     use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
@@ -2390,8 +2392,7 @@ mod tests {
             (ana, inside, THREAD_PLACE_IN_ROOM),
             (bob, place, NOT_A_MEMBER),
         ] {
-            let r = b.call(&START_THREAD, who, at, &parent).unwrap_err();
-            assert_eq!(r.word, word);
+            refused_with(b.call(&START_THREAD, who, at, &parent), word);
         }
         let thread = b.thread(ana, place, parent);
         assert_eq!(
@@ -2406,8 +2407,7 @@ mod tests {
             who: cat.id,
             history: History::FromNow,
         };
-        let denied = b.call(&ADD_TO_THREAD, cat, place, &add).unwrap_err();
-        assert_eq!(denied.word, NOT_A_MEMBER);
+        refused_with(b.call(&ADD_TO_THREAD, cat, place, &add), NOT_A_MEMBER);
         let seen = b.join_thread(bob, place, thread, cat, History::Full);
         assert!(roster_of(seen).member(&cat.id).is_some());
         b.call(&LEAVE_THREAD, bob, place, &thread).unwrap();
@@ -2415,10 +2415,7 @@ mod tests {
             thread,
             who: cat.id,
         };
-        let denied = b
-            .call(&REMOVE_FROM_THREAD, bob, place, &remove)
-            .unwrap_err();
-        assert_eq!(denied.word, NOT_A_MEMBER);
+        refused_with(b.call(&REMOVE_FROM_THREAD, bob, place, &remove), NOT_A_MEMBER);
         let roster = roster_of(b.ask(&REMOVE_FROM_THREAD, ana, place, &remove));
         assert_eq!(roster.members.len(), 1);
         assert_eq!(roster.members[0].who, ana.id);
@@ -2491,16 +2488,11 @@ mod tests {
             contact: id("hana"),
             sights: Vec::new(),
         };
-        let denied = b
-            .call(&GIVE_CONTACT_SCOPE, ana, world(), &clear)
-            .unwrap_err();
-        assert_eq!(denied.word, core_scope::words::NOT_THE_OWNER);
+        use core_scope::words::NOT_THE_OWNER;
+        refused_with(b.call(&GIVE_CONTACT_SCOPE, ana, world(), &clear), NOT_THE_OWNER);
         use_device(&mut b, owner);
         roster(&mut b);
-        let refused = b
-            .call(&GIVE_CONTACT_SCOPE, owner, world(), &clear)
-            .unwrap_err();
-        assert_eq!(refused.word, core_scope::words::NOT_THE_OWNER);
+        refused_with(b.call(&GIVE_CONTACT_SCOPE, owner, world(), &clear), NOT_THE_OWNER);
         b.folded.rooted = false;
         b.call(&GIVE_CONTACT_SCOPE, owner, world(), &clear).unwrap();
     }
@@ -2519,10 +2511,8 @@ mod tests {
             contact,
             sights: vec![sight],
         };
-        let refusal = b
-            .call(&GIVE_CONTACT_SCOPE, dreamer, world(), &sights)
-            .unwrap_err();
-        assert_eq!(refusal.word, core_scope::words::NOT_THE_OWNER);
+        use core_scope::words::NOT_THE_OWNER;
+        refused_with(b.call(&GIVE_CONTACT_SCOPE, dreamer, world(), &sights), NOT_THE_OWNER);
         let given: ContactScope = b.ask(&GIVE_CONTACT_SCOPE, owner, world(), &sights);
         let row = b
             .view()
@@ -2975,10 +2965,7 @@ mod tests {
     }
 
     fn denied(result: Result<ReleaseOutput, Refusal>) {
-        assert_eq!(
-            result.unwrap_err().word,
-            core_scope::words::RELEASE_UNAUTHORIZED
-        );
+        refused_with(result, core_scope::words::RELEASE_UNAUTHORIZED);
     }
 
     #[test]
@@ -3230,10 +3217,7 @@ mod tests {
                 explicit(None),
             )
         };
-        assert_eq!(
-            link(place).unwrap_err().word,
-            core_project::words::UNKNOWN_PROJECT
-        );
+        refused_with(link(place), core_project::words::UNKNOWN_PROJECT);
         let linked = link(world()).unwrap();
         assert_eq!(linked.acts.len(), 1);
         assert_eq!(linked.acts[0].kind, core_scope::acts::ACT_ROOM_LINKED);
@@ -3344,8 +3328,7 @@ mod tests {
     }
 
     fn source_refused(result: Result<ReleaseOutput, Refusal>) {
-        let err = result.unwrap_err();
-        assert_eq!(err.word, core_scope::words::RELEASE_UNAUTHORIZED);
+        let err = refused_with(result, core_scope::words::RELEASE_UNAUTHORIZED);
         assert_eq!(err.why, "declared source is not authorized for release");
     }
 

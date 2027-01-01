@@ -818,6 +818,14 @@ pub(crate) mod testing {
     pub(crate) fn output<T: DeserializeOwned>(answer: &CoreAnswer) -> T {
         postcard::from_bytes(&answer.output).expect("the output decodes as its form")
     }
+
+    /// The refusal of an answer that must be one, with exactly this word.
+    #[track_caller]
+    pub(crate) fn refused_with<T: std::fmt::Debug>(r: Result<T, Refusal>, word: Name) -> Refusal {
+        let refusal = r.unwrap_err();
+        assert_eq!(refusal.word, word);
+        refusal
+    }
 }
 
 #[cfg(test)]

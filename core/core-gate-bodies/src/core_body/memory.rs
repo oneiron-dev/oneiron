@@ -3135,8 +3135,9 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
 #[cfg(test)]
 mod tests {
     use super::super::testing::{
-        Bench, entity_input, id, output, project, record_input, text_query, world,
+        Bench, entity_input, id, output, project, record_input, refused_with, text_query, world,
     };
+    use super::super::words::INPUT_UNREADABLE;
     use super::*;
     use core_memory::shapes::KIND_CLAIM;
     use core_memory::{BeliefState, ClaimBody, PresenceState, presence};
@@ -3255,8 +3256,7 @@ mod tests {
             assert_eq!(row.stamp.when, b.now(), "learned when it was written");
         }
         let cut = bytes[..bytes.len() - 1].to_vec();
-        let refused = b.call_raw(&PUT_RECORD, ana, world(), cut).unwrap_err();
-        assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
+        refused_with(b.call_raw(&PUT_RECORD, ana, world(), cut), INPUT_UNREADABLE);
     }
 
     fn splice(entity: EntityId, offset: usize, remove: usize, text: &str) -> EditDocumentInput {
@@ -3387,10 +3387,8 @@ mod tests {
         let mut valid = vec![legacy.clone()];
         let mut refuse = |bytes: &[u8]| {
             assert!(decode(bytes).is_err());
-            let err = b
-                .call_raw(&EDIT_DOCUMENT, who, world(), bytes.to_vec())
-                .unwrap_err();
-            assert_eq!(err.word, super::super::words::INPUT_UNREADABLE);
+            let refused = b.call_raw(&EDIT_DOCUMENT, who, world(), bytes.to_vec());
+            refused_with(refused, INPUT_UNREADABLE);
         };
         for (form, base) in [
             (plain, None),
@@ -3447,10 +3445,7 @@ mod tests {
         for tail in [&[2u8][..], &[1], &[1, 2], &[1, 0, 0]] {
             let args = [bytes.as_slice(), tail].concat();
             assert!(postcard::from_bytes::<DocumentReadForm>(&args).is_err());
-            let err = b
-                .call_raw(&READ_DOCUMENT_AT, who, world(), args)
-                .unwrap_err();
-            assert_eq!(err.word, super::super::words::INPUT_UNREADABLE);
+            refused_with(b.call_raw(&READ_DOCUMENT_AT, who, world(), args), INPUT_UNREADABLE);
         }
         for (offset, count, tail, shown, start, next) in [
             (None, None, None, text, 0, None),
@@ -3550,12 +3545,7 @@ mod tests {
         assert!(hidden.is_none(), "an archived row is not shown");
         b.call(&RESTORE, ana, world(), &key).unwrap();
         assert_eq!(presence(&b.view(), &key), Some(PresenceState::Shown));
-        assert_eq!(
-            b.call(&DELETE_OWN, dreamer, world(), &key)
-                .unwrap_err()
-                .word,
-            core_memory::words::NO_SUCH_ROW
-        );
+        refused_with(b.call(&DELETE_OWN, dreamer, world(), &key), core_memory::words::NO_SUCH_ROW);
         b.call(&DELETE_OWN, ana, world(), &key).unwrap();
         assert_eq!(presence(&b.view(), &key), Some(PresenceState::Deleted));
         assert!(b.view().get(&key).is_none());
@@ -3791,10 +3781,7 @@ mod tests {
             let put = b.call(&PUT_EDGE, owner, place, &link(beta, gamma, Some(bad)));
             let set = b.call(&SET_EDGE_WEIGHT, owner, place, &edit(bad));
             for result in [put, set] {
-                assert_eq!(
-                    result.unwrap_err().word,
-                    core_memory::words::WEIGHT_NOT_FINITE
-                );
+                refused_with(result, core_memory::words::WEIGHT_NOT_FINITE);
             }
         }
         let updated: RowKey = b.ask(&SET_EDGE_WEIGHT, editor, place, &edit(16.0));

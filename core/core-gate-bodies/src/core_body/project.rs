@@ -758,7 +758,7 @@ fn read_root_lead(
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{Bench, id, output, registered, world};
+    use super::super::testing::{Bench, id, output, refused_with, registered, world};
     use super::*;
     use core_decls::grant::Holder;
     use core_grant::{HolderPerson, Reach};
@@ -908,16 +908,11 @@ mod tests {
         let mut next: Revision = b.ask(&DRAFT_REVISION, owner, world(), &project);
         let place = next.place;
         let signed = SignedRevision::unsigned(next.clone(), PersonId(bob.id));
-        let other = b
-            .call(&REVISE, owner, place, &Revised::Signed(signed))
-            .unwrap_err();
-        assert_eq!(other.word, words::SIGNER_NOT_ACTOR);
+        refused_with(b.call(&REVISE, owner, place, &Revised::Signed(signed)), words::SIGNER_NOT_ACTOR);
         b.folded.rooted = true;
         next.goal = None;
-        let refused = b
-            .call(&REVISE, owner, place, &Revised::Unsigned(next))
-            .unwrap_err();
-        assert_eq!(refused.word, core_project::words::UNSIGNED_IN_ROOTED_VAULT);
+        let unsigned = b.call(&REVISE, owner, place, &Revised::Unsigned(next));
+        refused_with(unsigned, core_project::words::UNSIGNED_IN_ROOTED_VAULT);
     }
 
     #[test]
@@ -925,15 +920,12 @@ mod tests {
         let (mut b, owner, root) = Bench::with_project_root();
         let agent = b.person("dreamer", PersonKind::Agent);
         let proposal = card(root, PersonId(owner.id));
-        let denied = b.call(&PROPOSE, agent, world(), &proposal).unwrap_err();
-        assert_eq!(denied.word, core_project::words::PROPOSER_NOT_ASKED);
+        refused_with(b.call(&PROPOSE, agent, world(), &proposal), core_project::words::PROPOSER_NOT_ASKED);
         let card = b.ask(&PROPOSE, owner, world(), &proposal);
         let start = StartInput { card, signed: None };
-        let refused = b.call(&START, agent, world(), &start).unwrap_err();
-        assert_eq!(refused.word, core_project::words::NOT_SHOWN_TO);
+        refused_with(b.call(&START, agent, world(), &start), core_project::words::NOT_SHOWN_TO);
         b.call(&DISMISS, owner, world(), &card).unwrap();
-        let closed = b.call(&START, owner, world(), &start).unwrap_err();
-        assert_eq!(closed.word, core_project::words::CARD_CLOSED);
+        refused_with(b.call(&START, owner, world(), &start), core_project::words::CARD_CLOSED);
     }
 
     // Keep the core_body::project test path even though the verbs live under part_a.
@@ -962,8 +954,7 @@ mod tests {
                     },
                     expected_revision: Some(0),
                 };
-                let denied = b.call(&SET_GOAL_SPEC, ana, elsewhere, &input).unwrap_err();
-                assert_eq!(denied.word, words::OUTSIDE_THE_PLACE);
+                refused_with(b.call(&SET_GOAL_SPEC, ana, elsewhere, &input), words::OUTSIDE_THE_PLACE);
                 let set: GoalSpecSeen =
                     output(&b.call(&SET_GOAL_SPEC, ana, world(), &input).unwrap());
                 let within: Option<GoalSpecSeen> =

@@ -1626,7 +1626,7 @@ fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{Bench, KEY_CAP, KEY_LOCAL, id, output, world};
+    use super::super::testing::{Bench, KEY_CAP, KEY_LOCAL, id, output, refused_with, world};
     use super::*;
     use core_rows::scope::{Axis, Place};
     use core_people::PersonKind;
@@ -1759,12 +1759,9 @@ mod tests {
         let mark = |to| MarkMove { key: KEY_CAP, to };
         b.call(&MOVE_MARK, owner, world(), &mark(SetBy::Risky))
             .unwrap();
-        let denied = b
-            .call(&MOVE_MARK, member, world(), &mark(SetBy::Normal))
-            .unwrap_err();
-        assert_eq!(denied.word, core_setting::words::MARK_NEEDS_OWNER);
-        let denied = b.call(&SET, member, world(), &cap(4)).unwrap_err();
-        assert_eq!(denied.word, core_setting::words::RISKY_NEEDS_OWNER);
+        let moved = b.call(&MOVE_MARK, member, world(), &mark(SetBy::Normal));
+        refused_with(moved, core_setting::words::MARK_NEEDS_OWNER);
+        refused_with(b.call(&SET, member, world(), &cap(4)), core_setting::words::RISKY_NEEDS_OWNER);
 
         let power = core_grant::setting_key_power(&KEY_CAP).unwrap();
         b.give(owner, member, [power], Reach::Vault);
@@ -2223,10 +2220,7 @@ mod tests {
         let mut delay = preview;
         delay.recovery = RecoveryPolicy::OwnerAfterDelay(1);
         for invalid in [loss, delay] {
-            assert_eq!(
-                set(&rv, &delegate(invalid), 9000, 5000).unwrap_err().word,
-                GOVERNANCE_QUORUM_UNMET
-            );
+            refused_with(set(&rv, &delegate(invalid), 9000, 5000), GOVERNANCE_QUORUM_UNMET);
         }
 
         rv.b.n = 4999;
@@ -2236,8 +2230,7 @@ mod tests {
         assert_eq!(stored, version);
         assert_eq!(review.recovery_deadline, Some(deadline));
         let recover = GovernanceProof::Recover { version };
-        let early = set(&rv, &recover, deadline + 1000, deadline - 1).unwrap_err();
-        assert_eq!(early.word, GOVERNANCE_RECOVERY_PENDING);
+        refused_with(set(&rv, &recover, deadline + 1000, deadline - 1), GOVERNANCE_RECOVERY_PENDING);
         let ready = set(&rv, &recover, deadline - 1000, deadline).unwrap();
         rv.b.n = deadline - 1;
         rv.count(rv.key, ready);
@@ -2270,8 +2263,7 @@ mod tests {
 
         let limit = rv.block(owner, Reach::Vault, restrict(core_setting::ACT_MOVE_MARK));
         change.to = SetBy::Normal;
-        let err = rv.b.call(&MOVE_MARK, actor, vault, &change).unwrap_err();
-        assert_eq!(err.word, core_setting::words::MARK_NEEDS_OWNER);
+        refused_with(rv.b.call(&MOVE_MARK, actor, vault, &change), core_setting::words::MARK_NEEDS_OWNER);
         let draft = ActDraft {
             kind: core_setting::ACT_MOVE_MARK,
             payload: change.encode(),
@@ -2309,10 +2301,7 @@ mod tests {
         let set = |rv: &Rooted, area, key, proof: Option<&GovernanceProof>| {
             governed_set(&rv.b, second, area, key, proof, rv.b.facts().times)
         };
-        assert_eq!(
-            set(&rv, a, KEY_GOV, None).unwrap_err().word,
-            GOVERNANCE_RECOVERY_PENDING
-        );
+        refused_with(set(&rv, a, KEY_GOV, None), GOVERNANCE_RECOVERY_PENDING);
         let accepted = set(&rv, a, KEY_GOV, Some(&recover)).unwrap();
         let delegate_a = delegate(review(&rv, KEY_GOV2, a, rv.b.now()));
         let delegate_b = delegate(review(&rv, KEY_GOV2, b, rv.b.now()));
@@ -2327,8 +2316,7 @@ mod tests {
         ] {
             let limit = rv.block(second, reach, restrict(power));
             assert_eq!(set(&rv, a, KEY_GOV, None).unwrap_err().word, BOUND_REFUSED);
-            let blocked = set(&rv, a, KEY_GOV, Some(&recover)).unwrap_err();
-            assert_eq!(blocked.word, refusal);
+            refused_with(set(&rv, a, KEY_GOV, Some(&recover)), refusal);
             let stale = rv.sign(key, accepted.clone());
             assert_eq!(rv.fold(&stale).outcome, FoldOutcome::Refused);
             let other_key = set(&rv, a, KEY_GOV2, Some(&delegate_a));
@@ -2432,9 +2420,8 @@ mod tests {
                 vec![core_checkin::effects::SECURITY_CONTROL_OFF]
             );
             let (frame, cx) = b.framed(&registered(&name), owner, world(), args);
-            let refused =
-                preflight_proposal(&name, &cx, &b.view(), &frame, &b.facts()).unwrap_err();
-            assert_eq!(refused.word, core_grant::words::MISSING_POWER);
+            let proposal = preflight_proposal(&name, &cx, &b.view(), &frame, &b.facts());
+            refused_with(proposal, core_grant::words::MISSING_POWER);
         }
         raw.push(2);
         let (frame, cx) = b.framed(&registered(&SET), owner, world(), raw.clone());
@@ -2481,19 +2468,13 @@ mod tests {
         };
         let actor = pack_holder(&ALPHA);
         probe(actor, None).unwrap();
-        assert_eq!(
-            probe(pack_holder(&ghost), None).unwrap_err().word,
-            words::PACK_ACTOR_UNNAMED
-        );
+        refused_with(probe(pack_holder(&ghost), None), words::PACK_ACTOR_UNNAMED);
         probe(pack_holder(&ghost), Some(&ghost)).unwrap();
         let (_, batch) =
             core_pack::catalogue::install_given(&b.view(), &alpha, false, world()).unwrap();
         b.apply(id("core"), batch).unwrap();
         b.folded.refresh_active_catalogue(&b.view(), &b.tables);
-        let inactive = b
-            .call(&SET, pack_holder(&BETA), world(), &slot)
-            .unwrap_err();
-        assert_eq!(inactive.word, words::PACK_ACTOR_UNNAMED);
+        refused_with(b.call(&SET, pack_holder(&BETA), world(), &slot), words::PACK_ACTOR_UNNAMED);
         let change: Change = b.ask(&SET, actor, world(), &slot);
         assert_eq!(
             (change.direction, change.relation),
@@ -2532,10 +2513,7 @@ mod tests {
             key: KEY_CAP,
             place: edit.place,
         };
-        assert_eq!(
-            b.call(&READ_SLOT, parent, world(), &read).unwrap_err().word,
-            words::OUTSIDE_THE_PLACE
-        );
+        refused_with(b.call(&READ_SLOT, parent, world(), &read), words::OUTSIDE_THE_PLACE);
         let own: Change = b.ask(&SET, parent, world(), &write(parent, 6));
         assert_eq!(own.relation, RowRelation::Own);
     }

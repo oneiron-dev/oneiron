@@ -2421,7 +2421,7 @@ fn list_verbs(
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{Bench, output, world};
+    use super::super::testing::{Bench, output, refused_with, world};
     use super::*;
     use core_pack_api::{BodyForm, Version};
     use core_people::PersonKind;
@@ -2538,10 +2538,8 @@ mod tests {
         assert_eq!(b.vault_value(&PROVIDER), STOCK);
         let choice = select(Name::new("select"), provider.name.clone());
         let approved = review(&mut b, owner, &choice, None).unwrap();
-        let denied = b
-            .call_raw(&pv::INSTALL, other, world(), approved.clone())
-            .unwrap_err();
-        assert_eq!(denied.word, core_grant::words::MISSING_POWER);
+        let denied = b.call_raw(&pv::INSTALL, other, world(), approved.clone());
+        refused_with(denied, core_grant::words::MISSING_POWER);
         assert_eq!(b.vault_value(&PROVIDER), STOCK);
         assert!(
             core_pack::read_row(&b.view(), &choice.name)
@@ -2554,10 +2552,8 @@ mod tests {
             core_grant::setting_key_power(&PROVIDER).unwrap(),
         ];
         b.give(owner, other, powers, Reach::Vault);
-        let stale = b
-            .call_raw(&pv::INSTALL, other, world(), approved)
-            .unwrap_err();
-        assert_eq!(stale.word, core_gate_read::words::STALE);
+        let stale = b.call_raw(&pv::INSTALL, other, world(), approved);
+        refused_with(stale, core_gate_read::words::STALE);
         let approved = review(&mut b, other, &choice, None).unwrap();
         let installed: CatalogueAnswer =
             output(&b.call_raw(&pv::INSTALL, other, world(), approved).unwrap());
@@ -2659,12 +2655,8 @@ mod tests {
         b.call_raw(&pv::INSTALL, owner, world(), next.encode())
             .unwrap();
         b.tables = put_together(&core, &[next]).unwrap();
-        assert_eq!(
-            core_pack::check_install(&b.tables, &alpha)
-                .unwrap_err()
-                .word,
-            core_pack::words::DECLARED_TWICE
-        );
+        let twice = core_pack::words::DECLARED_TWICE;
+        refused_with(core_pack::check_install(&b.tables, &alpha), twice);
         let reached = rollback(&mut b, &alpha, basis, PackState::Removed);
         assert!(reached.contains(&core_checkin::GuardedEffect::SecurityControlOff.name()));
         assert_eq!(b.vault_value(&guard), Value::Bool(true));
@@ -2689,12 +2681,8 @@ mod tests {
                 .put(stripped),
         )
         .unwrap();
-        assert_eq!(
-            review(&mut b, owner, &missing, Some(basis))
-                .unwrap_err()
-                .word,
-            core_gate_read::words::STALE
-        );
+        let stale = review(&mut b, owner, &missing, Some(basis));
+        refused_with(stale, core_gate_read::words::STALE);
     }
 
     #[test]
@@ -2875,8 +2863,7 @@ mod tests {
             (bad.encode(), core_pack::words::RESERVED_NAME),
             (vec![1, 2, 3], core_pack::words::DECLARATION_UNREADABLE),
         ] {
-            let denial = b.call_raw(&pv::INSTALL, ana, world(), bytes).unwrap_err();
-            assert_eq!(denial.word, reason);
+            refused_with(b.call_raw(&pv::INSTALL, ana, world(), bytes), reason);
         }
     }
 
@@ -2901,23 +2888,10 @@ mod tests {
         let empty = AcceptNonWideningUpgradesArgs {
             upgrades: Vec::new(),
         };
-        assert_eq!(
-            b.call(&pv::ACCEPT_NON_WIDENING_UPGRADES, member, world(), &empty)
-                .unwrap_err()
-                .word,
-            core_pack::words::UPGRADE_WAITS
-        );
-        assert_eq!(
-            b.call_raw(
-                &pv::ACCEPT_NON_WIDENING_UPGRADES,
-                owner,
-                world(),
-                vec![9, 8, 7]
-            )
-            .unwrap_err()
-            .word,
-            super::super::words::INPUT_UNREADABLE
-        );
+        let accept = &pv::ACCEPT_NON_WIDENING_UPGRADES;
+        refused_with(b.call(accept, member, world(), &empty), core_pack::words::UPGRADE_WAITS);
+        let unreadable = b.call_raw(accept, owner, world(), vec![9, 8, 7]);
+        refused_with(unreadable, super::super::words::INPUT_UNREADABLE);
         let ans: AcceptNonWideningUpgradesAnswer =
             b.ask(&pv::ACCEPT_NON_WIDENING_UPGRADES, owner, world(), &empty);
         assert!(ans.landed.is_empty() && ans.skipped.is_empty());
@@ -3122,12 +3096,8 @@ mod tests {
         let digest = |frame: &[u8]| {
             once_target_digest_with(&read, &read.snapshot, &verb, world(), frame, Some(&planned))
         };
-        assert_eq!(
-            once_target_digest(&read, &read.snapshot, &verb, world(), &mixed)
-                .unwrap_err()
-                .word,
-            OTHER_EFFECT
-        );
+        let other = once_target_digest(&read, &read.snapshot, &verb, world(), &mixed);
+        refused_with(other, OTHER_EFFECT);
         assert_eq!(digest(&mixed).unwrap(), planned.target_digest());
         assert_eq!(digest(&frame(vec![ghost])).unwrap_err().word, OTHER_EFFECT);
 
