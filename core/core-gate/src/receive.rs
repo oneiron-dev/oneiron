@@ -817,12 +817,31 @@ mod reconnect_tests {
         g.call(request, t(ms))
     }
 
-    fn paired(dir: &TempDir) -> (Gate, Gate) {
-        let home = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t(1))
+    fn in_memory(owner: &str, ms: u64) -> Gate {
+        OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t(ms))
             .start(Start::OwnersKey)
-            .first_person("Owner")
+            .first_person(owner)
             .open()
-            .unwrap();
+            .unwrap()
+    }
+
+    #[track_caller]
+    fn replay(
+        g: &mut Gate,
+        e: ReconnectExchange,
+        units: Vec<Vec<u8>>,
+        ms: u64,
+        external: bool,
+    ) -> ReplayStepReport {
+        g.reconnect_and_replay(e, units, t(ms), None, external).unwrap()
+    }
+
+    fn try_state(view: &dyn View, tr: core_run::TryId) -> TryState {
+        core_run::read_try(view, tr).unwrap().state()
+    }
+
+    fn paired(dir: &TempDir) -> (Gate, Gate) {
+        let home = in_memory("Owner", 1);
         pair_leaf(home, dir)
     }
 
@@ -872,10 +891,7 @@ mod reconnect_tests {
             assert_eq!(ready.len(), 1);
             let next = core_run::read_try(&view, ready[0]).unwrap();
             assert_eq!(next.goes_on_from(), Some(pack));
-            assert_eq!(
-                core_run::read_try(&view, wire).unwrap().state(),
-                TryState::Unconfirmed
-            );
+            assert_eq!(try_state(&view, wire), TryState::Unconfirmed);
         }
     }
 
@@ -923,9 +939,7 @@ mod reconnect_tests {
             assert!(b.may_act_now(t(ms), None).is_err());
         }
         let attempt = proof(me(&home), 200_001);
-        let blocked = b
-            .reconnect_and_replay(attempt, vec![], t(200_001), None, false)
-            .unwrap();
+        let blocked = replay(&mut b, attempt, vec![], 200_001, false);
         assert!(matches!(
             blocked.reason,
             Some(ReconnectBlockReason::NotCaughtUp { .. })
@@ -933,26 +947,20 @@ mod reconnect_tests {
         let e = proof(me(&home), 200_002);
         compare(&mut b, e);
         hand_lane(&mut b, e);
-        let ready = b
-            .reconnect_and_replay(e, vec![], t(200_002), None, false)
-            .unwrap();
+        let ready = replay(&mut b, e, vec![], 200_002, false);
         assert_eq!(
             (ready.phase, ready.reclaimed_tries),
             (ReconnectPhase::Ready, 1)
         );
         let seq = b.seq();
-        let again = b
-            .reconnect_and_replay(e, vec![], t(200_003), None, false)
-            .unwrap();
+        let again = replay(&mut b, e, vec![], 200_003, false);
         assert!(again.already_applied);
         assert_eq!((again.reclaimed_tries, b.seq()), (0, seq));
         assert!(b.may_act_now(t(200_102), None).is_err());
         assert_eq!(b.reconnect_state().phase, ReconnectPhase::Fenced);
         drop(b);
         let mut b = leaf(&dir, 200_103);
-        let replay = b
-            .reconnect_and_replay(e, vec![], t(200_103), None, false)
-            .unwrap();
+        let replay = replay(&mut b, e, vec![], 200_103, false);
         assert!(replay.already_applied && replay.external_release_held);
         assert_eq!(b.reconnect_state().cut, Some(e.cut));
         assert!(!b.reconnect_state().reclaimed_after_restart);
@@ -1007,9 +1015,7 @@ mod reconnect_tests {
             let e = proof(me(&home), 130);
             compare(&mut b, e);
             hand_lane(&mut b, e);
-            let result = b
-                .reconnect_and_replay(e, vec![], t(130), None, false)
-                .unwrap();
+            let result = replay(&mut b, e, vec![], 130, false);
             assert_eq!(result.phase, Ready, "{result:?}");
             assert!(result.external_release_held);
             let view = b.store.snapshot();
@@ -1024,10 +1030,7 @@ mod reconnect_tests {
             let batch = core_run::claim(&view, &here, ready[0], worker, 10, None).unwrap();
             land(&mut b, batch, 131);
             assert!(core_run::ready(&b.store.snapshot()).is_empty());
-            assert_eq!(
-                core_run::read_try(&view, abandoned[1]).unwrap().state(),
-                TryState::Unconfirmed
-            );
+            assert_eq!(try_state(&view, abandoned[1]), TryState::Unconfirmed);
         }
     }
 
@@ -1039,9 +1042,7 @@ mod reconnect_tests {
         let units = f.b.units_for(me(&f.a), t(61));
         let e = proof(me(&f.b), 62);
         compare(&mut f.a, e);
-        let phone =
-            f.a.reconnect_and_replay(e, units.clone(), t(62), None, true)
-                .unwrap();
+        let phone = replay(&mut f.a, e, units.clone(), 62, true);
         assert_eq!(
             phone.reason,
             Some(ReconnectBlockReason::OfflineExternalHold),
@@ -1049,9 +1050,7 @@ mod reconnect_tests {
         );
         assert!(phone.external_release_held && f.a.store.snapshot().get(&note).is_some());
         let seq = f.a.seq();
-        let again =
-            f.a.reconnect_and_replay(e, units, t(63), None, true)
-                .unwrap();
+        let again = replay(&mut f.a, e, units, 63, true);
         assert!(again.already_applied && again.external_release_held);
         assert_eq!(f.a.seq(), seq);
         assert!(f.a.may_act_now(t(63), None).is_err());
@@ -1059,17 +1058,13 @@ mod reconnect_tests {
             home_term: 0,
             ..proof(me(&f.b), 64)
         };
-        let stale =
-            f.a.reconnect_and_replay(lower, vec![], t(64), None, false)
-                .unwrap();
+        let stale = replay(&mut f.a, lower, vec![], 64, false);
         assert_eq!(stale.reason, Some(ReconnectBlockReason::StaleExchange));
         let reused = ReconnectExchange {
             cut: id("other cut"),
             ..e
         };
-        let stale =
-            f.a.reconnect_and_replay(reused, vec![], t(65), None, false)
-                .unwrap();
+        let stale = replay(&mut f.a, reused, vec![], 65, false);
         assert_eq!(stale.reason, Some(ReconnectBlockReason::StaleExchange));
     }
 
@@ -1085,11 +1080,7 @@ mod reconnect_tests {
         };
         let set = crate::core_body::part_a::setting::SET;
         assert_eq!(f.a.recheck_authority(Moment(50)).away_gap_ms, 300_000);
-        let other = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t(51))
-            .start(Start::OwnersKey)
-            .first_person("Other")
-            .open()
-            .unwrap();
+        let other = in_memory("Other", 51);
         assert!(matches!(
             call(&mut f.a, Some(&other), set.clone(), &slot, 52),
             CallAnswer::Refused { .. }
@@ -1102,9 +1093,7 @@ mod reconnect_tests {
         assert_eq!(f.a.recheck_authority(Moment(55)).away_gap_ms, 17);
         let e = proof(me(&f.b), 60);
         compare(&mut f.a, e);
-        let stale =
-            f.a.reconnect_and_replay(e, vec![], t(77), None, false)
-                .unwrap();
+        let stale = replay(&mut f.a, e, vec![], 77, false);
         assert_eq!(stale.reason, Some(ReconnectBlockReason::StaleExchange));
         for (at, key) in [(80, keys::TRY_LEASE_MS), (81, core_run::KEY_LEASE_MS)] {
             let slot = SlotValue {
@@ -1119,9 +1108,7 @@ mod reconnect_tests {
         }
         let e = proof(me(&f.b), 90);
         compare(&mut f.a, e);
-        let held =
-            f.a.reconnect_and_replay(e, vec![], t(90), None, false)
-                .unwrap();
+        let held = replay(&mut f.a, e, vec![], 90, false);
         assert!(matches!(
             held.reason,
             Some(ReconnectBlockReason::UnreconciledDebt { .. })

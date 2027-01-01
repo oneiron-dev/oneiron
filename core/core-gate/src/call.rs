@@ -8335,17 +8335,18 @@ mod security_wave2_tests {
         }
     }
 
+    fn compiled_pack(pack: Name, effect: Name) -> Declaration {
+        let mut decl = Declaration::new(pack, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.effects = vec![EffectDecl { name: effect, guarded: false }];
+        decl
+    }
+
     fn stamped_pack(pack: Name, stamp: Name, verbs: &[Name]) -> Declaration {
         let entry = |suffix: &str| Name::parse(&format!("{pack}.{suffix}")).expect("pack entry");
         let effect = entry("effect");
-        let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
-        decl.body = BodyForm::Compiled;
-        decl.kinds
-            .push(KindDecl::new(stamp.clone(), stamp, Shape::Table));
-        decl.effects.push(EffectDecl {
-            name: effect.clone(),
-            guarded: false,
-        });
+        let mut decl = compiled_pack(pack.clone(), effect.clone());
+        decl.kinds.push(KindDecl::new(stamp.clone(), stamp, Shape::Table));
         decl.verbs = verbs
             .iter()
             .map(|verb| {
@@ -8390,6 +8391,17 @@ mod security_wave2_tests {
             contacts: true,
         };
         decl
+    }
+
+    fn room_place_of(tag: &str) -> Place {
+        Place { relationship: core_rows::scope::Axis::One(test_id(tag)), ..vault_place() }
+    }
+
+    fn inner_bytes(call: &Call<'_>, verb: &Name, input: &[u8], word: Name) -> Result<Vec<u8>, Refusal> {
+        match call.core.call_verb(verb, input) {
+            core_pack_api::InnerCall::Done(bytes) => Ok(bytes),
+            other => Err(Refusal::new(word, format!("inner call {verb} did not finish with bytes: {other:?}"))),
+        }
     }
 
     fn note_key() -> RowKey {
@@ -8509,15 +8521,8 @@ mod security_wave2_tests {
         } else {
             return Err(Refusal::new(Name::new("outerpack.unknown"), "unknown verb"));
         };
-        let output = match call.core.call_verb(&inner_verb, &frame(&())) {
-            core_pack_api::InnerCall::Done(bytes) => bytes,
-            other => {
-                return Err(Refusal::new(
-                    Name::new("outerpack.inner_failed"),
-                    format!("inner call {inner_verb} did not finish with bytes: {other:?}"),
-                ));
-            }
-        };
+        let failed = Name::new("outerpack.inner_failed");
+        let output = inner_bytes(&call, &inner_verb, &frame(&()), failed)?;
         Ok(stamped_answer(&call, OUTER_STAMP, b"outer-ok", output))
     }
 
@@ -8596,18 +8601,8 @@ mod security_wave2_tests {
         if *call.verb != ROOMPACK_LIST_ROOMS {
             return Err(Refusal::new(Name::new("roompack.unknown"), "unknown verb"));
         }
-        let output = match call
-            .core
-            .call_verb(&scope_verbs::READ_ROOMS, &frame(&scope_verbs::Nothing))
-        {
-            core_pack_api::InnerCall::Done(bytes) => bytes,
-            other => {
-                return Err(Refusal::new(
-                    Name::new("roompack.inner_failed"),
-                    format!("nested scope.read_rooms did not finish with bytes: {other:?}"),
-                ));
-            }
-        };
+        let (verb, input) = (scope_verbs::READ_ROOMS, frame(&scope_verbs::Nothing));
+        let output = inner_bytes(&call, &verb, &input, Name::new("roompack.inner_failed"))?;
         Ok(stamped_answer(&call, ROOMPACK_STAMP, b"rooms-ok", output))
     }
 
@@ -8622,7 +8617,6 @@ mod security_wave2_tests {
     #[test]
     fn kept_answer_allows_nested_core_plain_table_repeat_and_enforces_revocation() {
         use crate::core_body::part_a::scope as scope_verbs;
-        use core_rows::scope::Axis;
 
         let mut vault = Vault::installed(open_args(
             vec![roompack_decl(), roomcaller_decl()],
@@ -8641,18 +8635,9 @@ mod security_wave2_tests {
         let dev = vault.device(PersonKind::Human, "Bob");
         let bob = dev.person;
         // Both rooms contribute to the answer. Bob needs a separate grant for the private one.
-        let shared_room_place = Place {
-            relationship: Axis::One(test_id("core-plain-shared-room-place")),
-            ..vault_place()
-        };
-        let room_place = Place {
-            relationship: Axis::One(test_id("core-plain-room-place")),
-            ..vault_place()
-        };
-        let other_place = Place {
-            relationship: Axis::One(test_id("core-plain-other-place")),
-            ..vault_place()
-        };
+        let shared_room_place = room_place_of("core-plain-shared-room-place");
+        let room_place = room_place_of("core-plain-room-place");
+        let other_place = room_place_of("core-plain-other-place");
         let (room_id, shared_room_key) = vault.room_at(shared_room_place, Some(bob));
         let (_private_room_id, room_key) = vault.room_at(room_place, None);
 
@@ -8778,7 +8763,6 @@ mod security_wave2_tests {
     #[test]
     fn kept_answer_rejects_core_plain_row_when_outer_verb_is_core_or_table_mismatched() {
         use crate::core_body::part_a::scope as scope_verbs;
-        use core_rows::scope::Axis;
 
         let mut vault = Vault::installed(open_args(
             vec![roompack_decl()],
@@ -8788,14 +8772,8 @@ mod security_wave2_tests {
 
         let dev = vault.device(PersonKind::Human, "Bob");
         let bob = dev.person;
-        let room_place = Place {
-            relationship: Axis::One(test_id("core-reject-room-place")),
-            ..vault_place()
-        };
-        let other_place = Place {
-            relationship: Axis::One(test_id("core-reject-other-place")),
-            ..vault_place()
-        };
+        let room_place = room_place_of("core-reject-room-place");
+        let other_place = room_place_of("core-reject-other-place");
         // Owner-only room so Bob's sight over `room_place` depends strictly on Bob's Grant.
         let (_room_id, room_key) = vault.room_at(room_place, None);
         let bob_read = vault.grant(Holder::person(bob), &[powers::READ]);
@@ -8921,12 +8899,7 @@ mod security_wave2_tests {
     }
 
     fn outpack_decl() -> Declaration {
-        let mut d = Declaration::new(OUTPACK, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl {
-            name: OUTPACK_SENT,
-            guarded: false,
-        }];
+        let mut d = compiled_pack(OUTPACK, OUTPACK_SENT);
         let send_verb = VerbDecl::write(
             OUTPACK_SEND,
             Name::new("outpack.in"),
@@ -8996,12 +8969,7 @@ mod security_wave2_tests {
     }
 
     fn import_pack_decl() -> Declaration {
-        let mut d = Declaration::new(IMPORT_PACK, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl {
-            name: IMPORT_EFFECT,
-            guarded: false,
-        }];
+        let mut d = compiled_pack(IMPORT_PACK, IMPORT_EFFECT);
         d.verbs = vec![VerbDecl::write(
             IMPORT_SESSION,
             Name::new("import.asked"),
