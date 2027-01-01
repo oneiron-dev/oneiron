@@ -5371,6 +5371,7 @@ dependencies = [
  "pack-agent-definitions",
  "pack-agent-loop",
  "pack-experiment-loop",
+ "pack-model-routing",
  "pack-notes",
  "pack-tasks",
  "postcard",
