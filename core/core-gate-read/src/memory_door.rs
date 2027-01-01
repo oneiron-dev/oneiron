@@ -15,7 +15,7 @@
 
 mod shipped;
 
-use crate::view::{BodyOf, NarrowedView};
+use crate::view::{BodyOf, HeldFor, NarrowedView};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, HitRead, HowFar, Seen, read_back, row_of_hit};
@@ -31,13 +31,6 @@ use core_rows::scope::Place;
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 use core_rows::time::ReadKind;
-
-#[derive(Clone, Copy)]
-enum ArchivedHeldFor {
-    Itself,
-    Caller,
-    OwnJob,
-}
 
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
 /// to judge an import admission ([`ImportFacts`]; none: every imported claim is held, as by default).
@@ -322,22 +315,10 @@ impl ActMemory<'_> {
         self.0.get(key).is_some()
     }
 
-    /// Mirrors `NarrowedView::held_for` for an archived row/document already verified to belong to
-    /// the calling pack's own kind.
-    fn archived_held_for(&self, at: usize, alone: bool) -> ArchivedHeldFor {
-        if at > 0 && self.0.is_pack(at) && !self.0.is_pack(0) {
-            ArchivedHeldFor::Caller
-        } else if self.0.is_pack(at) && alone {
-            ArchivedHeldFor::OwnJob
-        } else {
-            ArchivedHeldFor::Itself
-        }
-    }
-
     /// The ARCHIVED row at `key` of the calling pack's own kind that EVERY reader of the act
     /// would be given but for its archive, each with that reader's own value
     /// (`core_memory::read::read_row_ignoring_archive`, with `HeldFor::Caller` and
-    /// `HeldFor::OwnJob` mirroring `NarrowedView::held_for`), read from the whole view: the
+    /// `HeldFor::OwnJob` as for live rows), read from the whole view: the
     /// act's view gives no archived row (needs ENTRES-N5, LENS-N5).
     fn archived_of_own_kind(
         &self,
@@ -352,24 +333,18 @@ impl ActMemory<'_> {
             return None;
         }
         let values = self.0.values_for_row(key, &row);
-        let alone = !values.is_empty() && self.0.is_own_pack_alone();
         let given = !values.is_empty()
             && values.iter().enumerate().all(|(at, scope)| {
-                let row = match self.archived_held_for(at, alone) {
-                    ArchivedHeldFor::Caller => {
-                        core_memory::read::read_row_ignoring_archive_for_its_caller(
-                            whole,
-                            scope,
-                            &values[0],
-                            key,
-                        )
-                    }
-                    ArchivedHeldFor::OwnJob => {
+                let row = match self.0.own_kind_held_for(at) {
+                    HeldFor::Caller => core_memory::read::read_row_ignoring_archive_for_its_caller(
+                        whole, scope, &values[0], key,
+                    ),
+                    HeldFor::OwnJob => {
                         core_memory::read::read_row_ignoring_archive_acting_for_its_holder(
                             whole, scope, key,
                         )
                     }
-                    ArchivedHeldFor::Itself => {
+                    HeldFor::Itself => {
                         core_memory::read::read_row_ignoring_archive(whole, scope, key)
                     }
                 };
@@ -1012,13 +987,12 @@ impl MemoryCalls for ActMemory<'_> {
         self.archived_of_own_kind(&core_memory::entity_key(entity))?;
         let values = self.0.values_for_document(entity);
         let whole = &self.0.whole();
-        let alone = !values.is_empty() && self.0.is_own_pack_alone();
         // As `read_document`: every reader of the act reads the same text, or the act is answered none.
         let texts = values
             .iter()
             .enumerate()
-            .map(|(at, scope)| match self.archived_held_for(at, alone) {
-                ArchivedHeldFor::Caller => {
+            .map(|(at, scope)| match self.0.own_kind_held_for(at) {
+                HeldFor::Caller => {
                     core_memory::read::read_document_ignoring_archive_for_its_caller(
                         whole,
                         scope,
@@ -1026,12 +1000,12 @@ impl MemoryCalls for ActMemory<'_> {
                         entity,
                     )
                 }
-                ArchivedHeldFor::OwnJob => {
+                HeldFor::OwnJob => {
                     core_memory::read::read_document_ignoring_archive_acting_for_its_holder(
                         whole, scope, entity,
                     )
                 }
-                ArchivedHeldFor::Itself => {
+                HeldFor::Itself => {
                     core_memory::read::read_document_ignoring_archive(whole, scope, entity)
                 }
             })

@@ -1,29 +1,8 @@
-//! G4: the fold step (step 2, seam 3 and 4.4; step 3, 1.4): the frame's checks, the signer's
-//! standing, the dispatch of one signed act to the rule of the notion its kind belongs to, with
-//! the values that rule is handed, and acts held aside.
+//! Verify each signed act at its parents, then fold it onto the preceding
+//! step's rows and authority state. A refusing act can stay in the log.
 //!
-//! SEAM (keep the signature): [`fold_one`].
-//!
-//! For the builders of `open`, `call`, `tick` and `receive`:
-//! - [`fold_one`]: one act against one read state (`call`: an act a core verb asked for, signed;
-//!   `receive`: an act that arrived);
-//! - [`fold_run`]: the acts of one commit, each against the state the ones before it leave (the
-//!   rooting commit; a wave of acts that arrived together);
-//! - [`retry_held`]: the acts held aside whose wait has landed (Vault's marker
-//!   `vault.retry_held`), for `tick`;
-//! - [`refold`]: the whole log folded again, for a recount;
-//! - [`check_ways_remain`]: step 2's choice 19 (VA-3), for the commit of a change made on this
-//!   machine; never run on an act that arrived;
-//! - `Folded::from_log`, `Folded::from_rows`, `Folded::at_open` in `folded.rs`.
-//!
-//! The steps of one `Vec<FoldStep>` are chained: each was folded on the view and the state the
-//! ones before it leave. Their batches are joined IN ORDER into ONE commit (expectations on rows
-//! an earlier step wrote are already left out); the last step's `next` is the state after them.
-//!
-//! The order inside one step (vault's NOTES): Vault's `append` (the frame against the log's rows)
-//! and `fold_frame` (against Vault's part); the signer's standing with the whole log's
-//! `Ancestry`; the rule of the kind's notion with the values it is handed; the checks no notion
-//! can make alone; `record_verdict`; the views of what changed. All in one batch.
+//! Commit the resulting batches together, in order. Only the last step's
+//! state survives. [`check_ways_remain`] applies only to local changes.
 
 use crate::folded::{FoldContext, Folded, Took};
 use crate::types::ReadState;
@@ -37,7 +16,9 @@ use core_people::acts as people_acts;
 use core_people::{PersonId, Power};
 use core_rows::act::{ActParts, FoldRule};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, Row, RowKey, View};
+#[cfg(test)]
+use core_rows::store::Stamp;
 use core_scope::ParentChain;
 use core_secret::PublicKey;
 use core_vault::life::RootState;
@@ -74,10 +55,6 @@ pub struct FoldStep {
     pub next: crate::folded::Folded,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Words
-// ---------------------------------------------------------------------------------------------
-
 /// The signer's key did not stand at the act's parents: its start is not among them, or an end
 /// of it is held here (VA-11).
 pub const SIGNER_WITHOUT_STANDING: Name = Name::new("gate.signer_without_standing");
@@ -103,10 +80,6 @@ pub fn words() -> Vec<Name> {
 }
 
 const PURPOSE_FOLD_OVERLAY: Purpose = Purpose::new("gate.fold_overlay");
-
-// ---------------------------------------------------------------------------------------------
-// Which notion owns which kind
-// ---------------------------------------------------------------------------------------------
 
 /// The notion whose rule a kind of signed act is folded by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,97 +138,35 @@ pub(crate) fn kind_owners() -> &'static BTreeMap<Name, KindOwner> {
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// The view a run of steps folds on
-// ---------------------------------------------------------------------------------------------
-
-/// A view with the batches of earlier steps laid over it, so that the acts of one commit fold
-/// one after the other before the commit is applied. Its rows carry a stamp of no one; nothing
-/// outside this module reads them.
-struct Work<'a> {
-    base: &'a dyn View,
-    rows: BTreeMap<RowKey, Option<Row>>,
-}
+/// Folding uses the same staged rows as a commit but its own stamp domain.
+/// Only raw reads participate, never the caller's search or disclosure hooks.
+struct Work<'a>(crate::overlay::Overlay<'a>);
 
 impl<'a> Work<'a> {
-    fn new(base: &'a dyn View) -> Work<'a> {
-        Work {
-            base,
-            rows: BTreeMap::new(),
-        }
+    fn new(base: &'a dyn View) -> Self {
+        Self(crate::overlay::Overlay::new(base))
     }
 
-    /// Lays a step's batch over the view and gives it back without the expectations on rows an
-    /// earlier step wrote: those are about the store before this commit and would never hold.
     fn take_in(&mut self, batch: Batch) -> Batch {
-        let expects = batch
-            .expects
-            .into_iter()
-            .filter(|e| !self.rows.contains_key(&e.key))
-            .collect();
-        let nobody = Id::of(PURPOSE_FOLD_OVERLAY, &[]);
-        let stamp = Stamp {
-            who: nobody,
-            when: Moment(0),
-            basis: nobody,
-            machine: nobody,
-        };
-        for w in &batch.wants {
-            match w {
-                Want::Put(d) => {
-                    let row = Row::new(d.kind.clone(), d.place, stamp, d.body.clone())
-                        .with_readers(d.readers.clone());
-                    self.rows.insert(d.key.clone(), Some(row));
-                }
-                Want::Delete(k) => {
-                    self.rows.insert(k.clone(), None);
-                }
-                Want::Owe { .. } => {}
-            }
-        }
-        Batch {
-            expects,
-            wants: batch.wants,
-            uses: batch.uses,
-        }
+        self.0.take_in_for(batch, Moment(0), PURPOSE_FOLD_OVERLAY)
     }
 }
 
 impl View for Work<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
-        match self.rows.get(key) {
-            Some(r) => r.clone(),
-            None => self.base.get(key),
-        }
+        self.0.get(key)
     }
+
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut merged: BTreeMap<Vec<u8>, Row> =
-            self.base.scan(table, prefix).into_iter().collect();
-        for (k, r) in &self.rows {
-            if &k.table == table && k.key.starts_with(prefix) {
-                match r {
-                    Some(row) => {
-                        merged.insert(k.key.clone(), row.clone());
-                    }
-                    None => {
-                        merged.remove(&k.key);
-                    }
-                }
-            }
-        }
-        merged.into_iter().collect()
+        self.0.scan(table, prefix)
     }
+
     fn seq(&self) -> u64 {
-        self.base.seq()
+        self.0.seq()
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The entries
-// ---------------------------------------------------------------------------------------------
-
-/// One signed act, folded against one read state.
-#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
+#[cfg(test)]
 pub(crate) fn fold_one(read: &ReadState, act: &SignedAct) -> Result<FoldStep, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
@@ -263,16 +174,13 @@ pub(crate) fn fold_one(read: &ReadState, act: &SignedAct) -> Result<FoldStep, Re
 }
 
 /// The acts of one commit, in the order given, each folded on the state the ones before it leave.
-#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
 pub fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
-    let mut folded = (*read.folded).clone();
-    let mut out = Vec::with_capacity(acts.len());
+    let mut out: Vec<FoldStep> = Vec::with_capacity(acts.len());
     for act in acts {
-        let s = step(&mut work, &folded, &cx, act)?;
-        folded = s.next.clone();
-        out.push(s);
+        let folded = out.last().map_or(read.folded.as_ref(), |s| &s.next);
+        out.push(step(&mut work, folded, &cx, act)?);
     }
     Ok(out)
 }
@@ -280,24 +188,17 @@ pub fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, R
 /// The acts held aside whose wait has landed: one step per marker of `vault.retry_held` in
 /// `read.snapshot`, in the markers' order, chained. `tick` clears each of those markers in the
 /// commit that applies the steps. A marker whose act is no longer held gives `Known`.
-#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
 pub fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
-    let mut folded = (*read.folded).clone();
-    let mut out = Vec::new();
+    let mut out: Vec<FoldStep> = Vec::new();
     for m in read.snapshot.markers(&log::WORK_RETRY_HELD) {
+        let folded = out.last().map_or(read.folded.as_ref(), |s| &s.next);
         let held = Id::from_stored(&m.key).and_then(|id| log::held(&work, &ActId(id)));
-        let s = match held {
-            Some(h) => step(&mut work, &folded, &cx, &h.act)?,
-            None => FoldStep {
-                outcome: FoldOutcome::Known,
-                batch: Batch::new(),
-                next: folded.clone(),
-            },
-        };
-        folded = s.next.clone();
-        out.push(s);
+        out.push(match held {
+            Some(h) => step(&mut work, folded, &cx, &h.act)?,
+            None => unchanged(FoldOutcome::Known, Batch::new(), folded),
+        });
     }
     Ok(out)
 }
@@ -374,7 +275,6 @@ fn lockout_override(s: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> bool {
 /// rule in the fold", ARCH-0096 1.5): an act that arrived is folded whatever it leaves.
 // TRIAL[gate-g4-3]: "one way to open the vault remains" is Secret's half (the wraps of the data key) and is not built (TRIAL[people-14]); only People's half runs, with Grant's Owners.
 // CHOICE[C25]: the Gate checks in the commit of every change of keys, owners or recovery that a way to own remains.
-#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
 pub fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal> {
     // Vault's part too: a hand-over of the root or the end of "the account alone vouches" changes the ways to own.
     // Its root and how it is rooted, never the signers' sequence numbers, which move with every framed act.
@@ -398,10 +298,6 @@ pub fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal>
         after.allows_zero_owners(),
     )
 }
-
-// ---------------------------------------------------------------------------------------------
-// One step
-// ---------------------------------------------------------------------------------------------
 
 fn unchanged(outcome: FoldOutcome, batch: Batch, folded: &Folded) -> FoldStep {
     FoldStep {
@@ -937,10 +833,6 @@ fn land_proved(
     landed
 }
 
-// ---------------------------------------------------------------------------------------------
-// b to d: standing, dispatch, the checks across notions
-// ---------------------------------------------------------------------------------------------
-
 /// Folds one framed act into `next`. `Err` is the word it counts for nothing with; then only
 /// Vault's frame has moved (step 2nd design, E.6: the signer's sequence moves for every stored act).
 ///
@@ -1405,7 +1297,6 @@ pub(super) fn grants_end_with_a_put_out(f: &mut Folded, act: &SignedAct) {
     }
 }
 
-#[allow(dead_code)]
 pub(super) fn ancestors_of_act(ancestry: &core_vault::Ancestry, act: &SignedAct) -> BTreeSet<Id> {
     let mut out = BTreeSet::new();
     for parent in &act.body.parents {
@@ -1415,16 +1306,12 @@ pub(super) fn ancestors_of_act(ancestry: &core_vault::Ancestry, act: &SignedAct)
     out
 }
 
-/// Signed-act Owner-access predicate evaluated from verified signer and parent authority alone,
-/// preserving deterministic historical replay (no wall clock, no local rows).
-#[allow(dead_code)]
-pub(crate) fn signer_owner_access(
-    f: &Folded,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    verb: &Name,
-) -> core_decls::grant::OwnerAccess {
-    signer_owner_access_at(f, cx, act, verb, &Reach::Vault)
+/// Neither a machine signature nor a delegated actor proves direct authority.
+fn direct_signer(f: &Folded, act: &SignedAct) -> Option<core_people::SignerProves> {
+    if act.body.actor.is_some() || signer_machine(f, act).is_some() {
+        return None;
+    }
+    signer_proves(f, act)
 }
 
 /// Reconstructs the actual Project [`ParentChain`] for `reach` from `view` and the folded state
@@ -1453,30 +1340,14 @@ pub(crate) fn project_chain_at(view: &dyn View, s: &Folded, reach: Option<Reach>
     }
 }
 
-/// Signed-act Owner-access predicate evaluated at `reach` from verified signer and parent
-/// authority alone, preserving deterministic historical replay (no wall clock, no local rows).
-pub(crate) fn signer_owner_access_at(
+#[cfg(test)]
+fn signer_owner_access(
     f: &Folded,
     cx: &FoldContext<'_>,
     act: &SignedAct,
     verb: &Name,
-    reach: &Reach,
 ) -> core_decls::grant::OwnerAccess {
-    signer_owner_access_at_chain(f, cx, act, verb, reach, &ParentChain::default())
-}
-
-pub(super) fn signer_owner_access_at_chain(
-    f: &Folded,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    verb: &Name,
-    reach: &Reach,
-    chain: &ParentChain,
-) -> core_decls::grant::OwnerAccess {
-    if act.body.actor.is_some() || signer_machine(f, act).is_some() {
-        return core_decls::grant::OwnerAccess::Closed;
-    }
-    let Some(proves) = signer_proves(f, act) else {
+    let Some(proves) = direct_signer(f, act) else {
         return core_decls::grant::OwnerAccess::Closed;
     };
     let id = act.id();
@@ -1487,10 +1358,10 @@ pub(super) fn signer_owner_access_at_chain(
         caller: Some(proves.person),
         direct_eligible: proves.owner_grade(),
         verb,
-        at: reach,
+        at: &Reach::Vault,
         grants: &f.grant,
         people: &f.people,
-        chain,
+        chain: &ParentChain::default(),
         act_moment: act.body.at,
         act: &at,
         setting_open,
@@ -1535,10 +1406,47 @@ pub fn grant_basis_of_source(source: &core_grant::ActPowerSource) -> core_decls:
     }
 }
 
-/// Unified historical Grant act-power check for signed-act fold entries (`machine.name_set`,
-/// `people.person_let_back_in`, `scope.*`, `grant.pact_*`), reconstructing actual Project ancestry
-/// and judging through `Folded::act_power_at`.
-pub(crate) fn signer_act_power_opened_at(
+/// Only a direct signer can prove Owner grade. An approver named by a
+/// once-yes must still belong to the vault at the approved act.
+enum PowerOf<'a> {
+    Signer(&'a core_people::SignerProves),
+    Approver(PersonId),
+}
+
+fn historical_act_power(
+    f: &Folded,
+    act: &SignedAct,
+    descriptor: &core_grant::ActPowerDescriptor,
+    holder: PowerOf<'_>,
+    reach: &Reach,
+    chain: &ParentChain,
+) -> Option<core_grant::ActPowerAllowed> {
+    let (person, direct_owner_eligible) = match holder {
+        PowerOf::Signer(proves) => (proves.person, proves.owner_grade()),
+        PowerOf::Approver(person) if f.people.is_in(&person) => (person, false),
+        PowerOf::Approver(_) => return None,
+    };
+    let at = act_at(f, act.id(), act);
+    f.act_power_at(&core_grant::ActPowerQuery {
+        descriptor,
+        holder: Holder::person(person),
+        reach,
+        chain,
+        route: core_grant::ActPowerRoute::Historical {
+            direct_owner_eligible,
+            signer_excluded: false,
+        },
+        context: core_grant::ActPowerContext::Historical {
+            act_moment: act.body.at,
+            act: &at,
+        },
+        role_presets: None,
+    })
+    .into_result()
+    .ok()
+}
+
+fn signer_act_power_opened_at(
     f: &Folded,
     view: &dyn View,
     cx: &FoldContext<'_>,
@@ -1546,132 +1454,23 @@ pub(crate) fn signer_act_power_opened_at(
     verb: &Name,
     reach: &Reach,
 ) -> core_decls::grant::GrantBasis {
-    if act.body.actor.is_some() || signer_machine(f, act).is_some() {
-        return core_decls::grant::GrantBasis::None;
-    }
-    let Some(proves) = signer_proves(f, act) else {
-        return core_decls::grant::GrantBasis::None;
+    use core_decls::grant::GrantBasis;
+    let Some(signer) = direct_signer(f, act) else {
+        return GrantBasis::None;
+    };
+    let Some(desc) = f.act_power_descriptor(cx.tables, verb) else {
+        return GrantBasis::None;
     };
     let chain = project_chain_at(view, f, Some(*reach));
-    if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
-        let id = act.id();
-        let at = act_at(f, id, act);
-        let query = core_grant::ActPowerQuery {
-            descriptor: &desc,
-            holder: Holder::person(proves.person),
-            reach,
-            chain: &chain,
-            route: core_grant::ActPowerRoute::Historical {
-                direct_owner_eligible: proves.owner_grade(),
-                signer_excluded: false,
-            },
-            context: core_grant::ActPowerContext::Historical {
-                act_moment: act.body.at,
-                act: &at,
-            },
-            role_presets: None,
-        };
-        return match f.act_power_at(&query) {
-            core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only => allowed
-                .primary()
-                .map(grant_basis_of_source)
-                .unwrap_or(core_decls::grant::GrantBasis::None),
-            core_grant::ActPowerJudgement::Allowed(_)
-            | core_grant::ActPowerJudgement::Missing(_) => core_decls::grant::GrantBasis::None,
-        };
-    }
-    core_decls::grant::GrantBasis::None
+    historical_act_power(f, act, &desc, PowerOf::Signer(&signer), reach, &chain)
+        .filter(|allowed| !allowed.proposal_only)
+        .as_ref()
+        .and_then(|allowed| allowed.primary())
+        .map(grant_basis_of_source)
+        .unwrap_or(GrantBasis::None)
 }
 
-/// True when `act`'s signer holds a live `GrantKind::Proposal` grant for `verb`'s act power at
-/// `reach` among `act`'s ancestors (never grants autonomous execution; only enables an authorized
-/// non-proposal holder's ordinary `ApproveOnce` to count).
-pub(super) fn signer_act_power_proposal_at(
-    f: &Folded,
-    view: &dyn View,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    verb: &Name,
-    reach: &Reach,
-) -> bool {
-    if act.body.actor.is_some() || signer_machine(f, act).is_some() {
-        return false;
-    }
-    let Some(proves) = signer_proves(f, act) else {
-        return false;
-    };
-    let chain = project_chain_at(view, f, Some(*reach));
-    if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
-        let id = act.id();
-        let at = act_at(f, id, act);
-        let query = core_grant::ActPowerQuery {
-            descriptor: &desc,
-            holder: Holder::person(proves.person),
-            reach,
-            chain: &chain,
-            route: core_grant::ActPowerRoute::Historical {
-                direct_owner_eligible: proves.owner_grade(),
-                signer_excluded: false,
-            },
-            context: core_grant::ActPowerContext::Historical {
-                act_moment: act.body.at,
-                act: &at,
-            },
-            role_presets: None,
-        };
-        return matches!(
-            f.act_power_at(&query),
-            core_grant::ActPowerJudgement::Allowed(allowed) if allowed.proposal_only
-        );
-    }
-    false
-}
-
-/// Historical non-proposal act-power check for a named `person` (such as the signer of an
-/// ordinary `checkin.once_yes` approval) evaluated at `act`'s parents and stamp through
-/// `Folded::act_power_at`. Includes shipped role defaults where the active descriptor declares
-/// them (shut / Owner-only descriptors have empty `role_defaults`), and never counts a
-/// proposal-only Grant (`allowed.proposal_only`).
-pub(super) fn person_holds_act_power_non_proposal_at(
-    f: &Folded,
-    view: &dyn View,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    person: PersonId,
-    verb: &Name,
-    reach: &Reach,
-) -> bool {
-    if !f.people.is_in(&person) {
-        return false;
-    }
-    let chain = project_chain_at(view, f, Some(*reach));
-    if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
-        let id = act.id();
-        let at = act_at(f, id, act);
-        let query = core_grant::ActPowerQuery {
-            descriptor: &desc,
-            holder: Holder::person(person),
-            reach,
-            chain: &chain,
-            route: core_grant::ActPowerRoute::Historical {
-                direct_owner_eligible: false,
-                signer_excluded: false,
-            },
-            context: core_grant::ActPowerContext::Historical {
-                act_moment: act.body.at,
-                act: &at,
-            },
-            role_presets: None,
-        };
-        return matches!(
-            f.act_power_at(&query),
-            core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only
-        );
-    }
-    false
-}
-
-#[allow(dead_code)]
+#[cfg(test)]
 fn owner_open_setting_among(
     f: &Folded,
     keys: &core_setting::KeyTable,
@@ -3043,10 +2842,6 @@ fn fold_pack(
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------------------------
-// e. The views of what changed
-// ---------------------------------------------------------------------------------------------
 
 /// The place of the vault's own rows: the place of the log (TRIAL[vault-7], TRIAL[grant-2]).
 // TRIAL[gate-g4-10]: Scope has no place for the whole vault; Grant's and Machine's views are written at the log's place, which the lead should name once for every notion.

@@ -1,31 +1,12 @@
-//! G3: the narrowed view a body reads through, and the list of rows it served (DESIGN.md 4.3
-//! item 4; step 2, 5.2 R4 and R5, seams 6 and 7).
+//! A pack sees its own plain rows, declared shared rows and the Memory rows all
+//! readers may see. A core body normally reads the whole snapshot to judge a call.
 //!
-//! A body is handed `&dyn core_rows::store::View`. The Gate hands it a [`NarrowedView`]: over the
-//! Store's `shown()` moment (a row of a kind this machine does not know is never given, ST-7),
-//! it gives a pack's body only
-//! - a row of one of Memory's tables where every reader may be shown it, by Memory's own read
-//!   rule (`core_memory::read_row`, `core_memory::read_document`) with the reader's scope value;
-//!   the caller is a reader, and when the act shows something to others, so is each of them;
-//! - an index row of Memory's where every reader passes `core_memory::index::entry_admitted`
-//!   (J7-C: Memory's rule for a body's view; a count only to a reader who sees its partition whole);
-//! - a row of the pack's own plain tables: every row of a kind that declares no reader rule, and of a kind
-//!   that declares one (need G95) the rows every reader may read by it (`core_memory::plain_row_shown_to`);
-//! - nothing of another pack's tables or of the core's own tables.
-//!
-//! A core verb's body gets the whole shown view. Every `get`, `scan` and `scan_range` narrows
-//! BEFORE it returns or cuts (R4: "the core narrows before any cut, count or score"), and every
-//! row it gives out is recorded (R4: "the core records what the view served").
-//!
-//! For the builders of `call`, `tick` and `effect` (next wave):
-//! - [`NarrowedView::new`] with a [`BodyOf`], the caller's [`Reader`] (from
-//!   `judge::scope_of`) and the audience's readers (`judge::Audience::readers`);
-//! - [`NarrowedView::served`] after the body ran: the fixed [`ServedRow`]s, for the receipt, the
-//!   run's record and the readers of a derived row;
-//! - [`NarrowedView::shown`] after the body ran: the same rows and every source of their words,
-//!   as Scope's `Shown`, for `judge::Audience::bind` (the audience rule) and the route check.
+//! A view narrows before it scores or cuts a result. It records each served
+//! revision so a later inner commit cannot lower the disclosure floor.
+//! Probes also judge pending puts and tombstones, without serving them.
 
-use crate::types::{ReadState, ServedRow};
+use crate::overlay::Pending;
+use crate::types::{HeardRow, ReadState, ServedRow};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
@@ -36,8 +17,8 @@ use core_rows::memory::{EntityBody, EntityId, RecordBody, WordCorpusStats};
 use core_rows::scope::level;
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{
-    Batch, Draft, Expectation, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey, StagedEntry,
-    StagedView, View, Want,
+    Batch, Draft, Expectation, KindDecl, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey,
+    StagedEntry, StagedView, View, Want,
 };
 use core_rows::time::StepClock;
 use core_scope::audience::Shown;
@@ -52,6 +33,7 @@ pub mod case_sources;
 pub mod inputs;
 mod narrowed_reader;
 pub mod run_sight;
+mod tier_b;
 mod word_sources;
 
 pub(crate) use narrowed_reader::NarrowedGrantSight;
@@ -64,6 +46,12 @@ pub use core_rows::memory::MEMORY;
 /// which are judged through their entity (the four tables of a conversation among them, need G50).
 fn content(table: &Name) -> bool {
     *table != core_memory::shapes::TABLE_DOCUMENT && core_memory::shapes::is_content_table(table)
+}
+
+fn side_table(table: &Name) -> bool {
+    *table == core_memory::shapes::TABLE_LINEAGE
+        || *table == core_memory::shapes::TABLE_MARK
+        || *table == core_memory::shapes::TABLE_ARCHIVED
 }
 
 /// How many rows a read of a whole table takes from the store at a time, so that no more than these and the rows it
@@ -84,9 +72,9 @@ pub enum BodyOf {
 }
 
 /// Against whom one reader of a pack's body is asked the terms of a row that name people
-/// ([`NarrowedView::held_for`]).
+/// ([`NarrowedView::held_for_in`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HeldFor {
+pub(super) enum HeldFor {
     /// The reader itself.
     Itself,
     /// The act's caller, its first reader: a pack's own Grant on the way of a person's act keeps the caller's name.
@@ -261,32 +249,29 @@ impl ViewerDisclosure {
         };
         let mut present =
             Vec::with_capacity(self.proved_audience.len() + self.narrowing_audience.len());
-        for r in &self.proved_audience {
-            let is_owner = matches!(r, Reader::Everything { .. });
-            let target_checks = if owner_tier_b && !is_owner {
+        // Only the destination roster can prove owner presence. A name supplied
+        // by the caller can narrow disclosure but can never raise it.
+        let proved = self
+            .proved_audience
+            .iter()
+            .map(|r| (r, matches!(r, Reader::Everything { .. })));
+        for (reader, is_owner) in proved.chain(self.narrowing_audience.iter().map(|r| (r, false))) {
+            let target = if owner_tier_b && !is_owner {
                 &tier_a_checks
             } else {
                 checks
             };
             present.push(PresentReader {
-                scope: r.scope_for_shown_checks(view, worlds, target_checks, true),
+                scope: reader.scope_for_shown_checks(view, worlds, target, true),
                 class: ReaderClass::Present,
                 is_owner,
             });
         }
-        for r in &self.narrowing_audience {
-            let target_checks = if owner_tier_b {
-                &tier_a_checks
-            } else {
-                checks
-            };
-            present.push(PresentReader {
-                scope: r.scope_for_shown_checks(view, worlds, target_checks, true),
-                class: ReaderClass::Present,
-                is_owner: false,
-            });
-        }
         Clamp::for_present_readers(&caller_scope, &present, self.profile)
+    }
+
+    fn judges_tier_b(&self, at: usize, reader: &Reader) -> bool {
+        at < self.holders.len() || self.is_proved_owner_id(reader.id())
     }
 
     /// All audience readers (`proved_audience` chained with `narrowing_audience`).
@@ -340,13 +325,48 @@ pub fn viewer_row_level(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
     }
 }
 
-/// The view a body reads through. It records every row it gives out; interior mutability, since
-/// `View` reads through `&self`. It is made for one body run and dropped after it.
+/// A probe can see staged rows. It must never consume or populate the
+/// ordinary read caches. Disclosure proofs always use the original snapshot.
+#[derive(Clone, Copy)]
+enum RowRead<'a> {
+    Live {
+        base: &'a Snapshot,
+        heard: Option<&'a HeardRow>,
+    },
+    Probe {
+        base: &'a Snapshot,
+        rows: &'a dyn View,
+    },
+}
+
+impl<'a> RowRead<'a> {
+    fn base(self) -> &'a Snapshot {
+        match self {
+            Self::Live { base, .. } | Self::Probe { base, .. } => base,
+        }
+    }
+
+    fn rows(self) -> &'a dyn View {
+        match self {
+            Self::Live { base, .. } => base,
+            Self::Probe { rows, .. } => rows,
+        }
+    }
+
+    fn heard(self) -> Option<&'a HeardRow> {
+        match self {
+            Self::Live { heard, .. } => heard,
+            Self::Probe { .. } => None,
+        }
+    }
+}
+
 type ServedAtMap = BTreeMap<(RowKey, Id), Vec<usize>>;
 type DocumentJudgements = BTreeMap<EntityId, Vec<(Reader, HeldFor, bool)>>;
 type DocumentScan = (Vec<(Vec<u8>, Row)>, usize);
 type DocumentScans = BTreeMap<Vec<u8>, DocumentScan>;
 
+/// The read view of one body, including the revisions it has served.
 pub struct NarrowedView {
     /// The store as this act reads it: as it stood at the act's start, and after each inner act of this act committed
     /// ([`NarrowedView::see_own_inner_commit`]).
@@ -387,9 +407,7 @@ pub struct NarrowedView {
     summing: RefCell<Option<Vec<ServedRow>>>,
     /// Facet sums depend on the whole snapshot, not just the tables read for individual rows.
     packed_sum: std::cell::Cell<bool>,
-    /// Row hook-start-flat-with-notes: for each row an index entry of this act named, what its judgement asks of the
-    /// row as it stands, whoever reads ([`IndexRowNow`]): read once per row and act, not once per entry and reader. It
-    /// goes when the act sees its own inner commit (`base` changes).
+    /// All entries naming the same row share one current-lineage check per snapshot.
     index_rows_now: RefCell<BTreeMap<RowKey, IndexRowNow>>,
     /// What [`NarrowedView::shown_and_proof`] last answered, until a row is served anew or the act sees its own inner
     /// commit: the call door asks it more than once of one act (`shown`, `sources`), each a read of every row served.
@@ -397,23 +415,16 @@ pub struct NarrowedView {
     /// For each entity whose document this act asked of Memory's door, whether the view gives it whole
     /// (`memory_door::ActMemory::document_given`): a find reads a note's version and its newest edit, each asking it.
     documents_given: RefCell<BTreeMap<EntityId, bool>>,
-    /// For each entity whose document rows this act's view judged, what [`NarrowedView::document_admits`] answered for
-    /// each reader asked and against whom (job oneiron-engine-perf-build-opus-20261229): that answer is made from the
-    /// entity's whole document over the base and names no row of it, so every row of one document has the same one,
-    /// and a list that judges each row of sixty documents three times reads each document once per reader instead of
-    /// once per row and pass. Never asked while a sum is being taken, so the sum notes every table its judgement reads;
-    /// it goes when the act sees its own inner commit (`base` changes), as `documents_given` does.
+    /// All edits share one document decision per reader and holder. While
+    /// counting, reread the tables so the saved sum tracks its dependencies.
     document_judgements: RefCell<DocumentJudgements>,
     /// Visibility for this body's ordinary reads of this snapshot. A sum must still
     /// read every table the judgement depends on, even for a previously seen key.
     row_judgements: RefCell<HashMap<RowKey, bool>>,
     /// Only between note_reads and the proof of a fresh count, on one immutable snapshot.
     counted_plain: RefCell<Option<Box<word_sources::PlainReadings>>>,
-    /// For each prefix of `memory.document` this act's view scanned, the rows of it the view gave (job
-    /// oneiron-engine-perf-build-opus-20261229): a list reads each note's document three times (whether it is given
-    /// whole, its newest edit, its version), and each read judged every row again. A later scan of the same prefix
-    /// gives the same rows of the same base and records each as served again, as a scan does. Not kept while a sum is
-    /// being taken (its tables are noted by the base's reads); it goes when the act sees its own inner commit.
+    /// The first scans on this snapshot. Serving a cached scan still records
+    /// each row. Counts bypass the cache to record which tables they read.
     document_scans: RefCell<DocumentScans>,
     /// Optional restrictive negative filter (and its per-view sealed-case exclusion state)
     /// carried into this view under an active run cut. Boxed so plain runs keep `NarrowedView`
@@ -436,7 +447,7 @@ pub struct NarrowedView {
     /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows handed to a hearing entry's stretch (and
     /// one hop to its direct nested pack calls), each paired with its writer strictly from
     /// `row.stamp.who` and exact revision `row.stamp.basis`.
-    heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
+    heard_rows: BTreeMap<RowKey, HeardRow>,
     /// Unified viewer-read disclosure inputs evaluated through `core_scope::disclosure::Clamp`.
     /// Boxed so plain runs keep `NarrowedView` small across deep nested calls. OFF (`None`) outside
     /// viewer reads.
@@ -715,16 +726,6 @@ fn last_at(batch: &Batch, key: &RowKey) -> Option<Want> {
         .cloned()
 }
 
-impl NarrowedView {
-    /// Row hole-list-index: `f` over the store this view narrows, for Memory's order of rows by time alone: its
-    /// entries are read there and each row an entry names is read back through this view, so a body is given no
-    /// row and no entry this view does not give.
-    #[allow(dead_code)]
-    pub(crate) fn over_base<T>(&self, f: impl FnOnce(&dyn View) -> T) -> T {
-        f(&InTime { store: &self.base.borrow(), act: self })
-    }
-}
-
 fn is_filtered_index_table(table: &Name) -> bool {
     INDEX_TABLES.contains(table)
         && *table != core_memory::index::TABLE_COUNT
@@ -780,7 +781,14 @@ impl<'a> AllHoldersWordView<'a> {
         }
         if self.without_scope
             && !self.view.core_rows_seen_by_every_reader
-            && !self.view.core_memory_admits_in(self.base, key, row)
+            && !self.view.core_memory_admits_in(
+                RowRead::Probe {
+                    base: self.base,
+                    rows: self.base,
+                },
+                key,
+                row,
+            )
         {
             return false;
         }
@@ -877,19 +885,7 @@ impl View for StagedOverBase<'_> {
         }
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut merged: BTreeMap<Vec<u8>, Row> =
-            self.base.scan(table, prefix).into_iter().collect();
-        for (key, entry) in self.staged.staged_scan(table, prefix) {
-            match entry {
-                StagedEntry::Put(row) => {
-                    merged.insert(key, row);
-                }
-                StagedEntry::Delete => {
-                    merged.remove(&key);
-                }
-            }
-        }
-        merged.into_iter().collect()
+        Pending::scan(Some(self.staged), table, prefix).merge(self.base.scan(table, prefix))
     }
     fn seq(&self) -> u64 {
         self.base.seq()
@@ -901,7 +897,7 @@ impl View for StagedOverBase<'_> {
     }
 }
 
-/// The store an act's view narrows, read under the act's deadline ([`NarrowedView::over_base`]).
+/// Read the base under the act's deadline without serving the index entries themselves.
 struct InTime<'a> {
     store: &'a Snapshot,
     act: &'a NarrowedView,
@@ -1011,24 +1007,14 @@ impl NarrowedView {
 
     /// Need ROOM-N3 (Design 12:33 + 14:01): attaches the kept rows of a hearing entry's stretch so
     /// this pack-alone view acts as each row's own writer for that row alone and no other.
-    pub fn with_heard_rows(
-        mut self,
-        heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
-    ) -> NarrowedView {
+    pub fn with_heard_rows(mut self, heard_rows: BTreeMap<RowKey, HeardRow>) -> NarrowedView {
         self.row_judgements.get_mut().clear();
         self.heard_rows = heard_rows;
         self
     }
 
-    /// Attaches unified [`ViewerDisclosure`] evaluated through `core_scope::disclosure::Clamp`
-    /// for live viewer reads under ALL disclosure profiles. OFF (`None`) outside viewer reads.
-    ///
-    /// `field_admits_with_heard` (`row.readers`) ALWAYS evaluates EVERY reader
-    /// (`0..self.readers.len()`). Non-Owner audience readers may be skipped ONLY when a row is
-    /// strictly proved Tier B (`row_is_proved_tier_b`) AND `disclosure.clamp_over(&worlds)`
-    /// admits `ViewerRead` `Tier::B` with `presence_notice == true`, while STILL evaluating EVERY
-    /// holder
-    /// (`0..disclosure.holders.len()`) and every proved Owner reader (`is_proved_owner_id`).
+    /// A Tier B presence notice can relax the audience check only for proved
+    /// Tier B rows. Every holder, proved Owner and explicit row term still applies.
     pub fn with_viewer_disclosure(mut self, disclosure: ViewerDisclosure) -> NarrowedView {
         self.row_judgements.get_mut().clear();
         self.viewer_disclosure = Some(Box::new(disclosure));
@@ -1037,11 +1023,11 @@ impl NarrowedView {
 
     /// Need ROOM-N3 (Design 12:33 + 14:01): true when this view would give `key` when `heard` is
     /// handed to a hearing entry's stretch. Does not record `key` as served.
-    pub fn gives_heard(&self, key: &RowKey, heard: Option<&crate::types::HeardRow>) -> bool {
+    pub fn gives_heard(&self, key: &RowKey, heard: Option<&HeardRow>) -> bool {
         let Some(row) = self.base.borrow().get(key) else {
             return false;
         };
-        self.gives_with_heard(key, &row, heard)
+        self.gives_as(&self.body, key, &row, heard)
     }
 
     /// The step profile's handle of the call this view was made for, when its snapshot carries one.
@@ -1119,7 +1105,7 @@ impl NarrowedView {
         self
     }
 
-    pub(crate) fn is_own_pack_alone(&self) -> bool {
+    fn is_own_pack_alone(&self) -> bool {
         match self.own_pack_alone {
             Some(explicit) => {
                 explicit
@@ -1263,23 +1249,16 @@ impl NarrowedView {
 
     /// True when no run-sight filter is active or the active filter admits `(key, row)`.
     pub fn run_sight_admits_row(&self, key: &RowKey, row: &Row) -> bool {
-        self.run_sight_admits_row_as(&self.body, key, row)
-    }
-
-    fn run_sight_admits_row_as(&self, body: &BodyOf, key: &RowKey, row: &Row) -> bool {
-        self.inputs.admits(key, row)
-            && self.run_sight.as_deref().is_none_or(|state| {
-                let base = self.base.borrow();
-                let excl = self.effective_case_exclusion(&base);
-                state
-                    .sight
-                    .admits_row(&*base, &self.tables, body, key, row, excl.as_deref())
-            })
+        let read = RowRead::Live {
+            base: &self.base.borrow(),
+            heard: None,
+        };
+        self.run_sight_admits_row_in(read, &self.body, key, row)
     }
 
     /// True when no run-sight filter is active or the active filter admits the archived row.
     pub(crate) fn run_sight_admits_archived(&self, key: &RowKey, row: &Row) -> bool {
-        self.inputs.admits(key, row)
+        self.inputs.admits(key, row, None)
             && self.run_sight.as_deref().is_none_or(|state| {
                 let base = self.base.borrow();
                 let excl = self.effective_case_exclusion(&base);
@@ -1327,7 +1306,6 @@ impl NarrowedView {
         self.made.borrow().clone()
     }
 
-    /// Keeps what one move of Memory's answered with. Only the act's door to Memory calls it.
     /// Keeps a batch a body handed a move that read its sources from it ([`MadeByMemory::handed`]).
     pub(crate) fn keep_handed(&self, batch: &Batch) {
         self.made.borrow_mut().handed.push(batch.clone());
@@ -1604,7 +1582,7 @@ impl NarrowedView {
 
     /// The row as the body is handed it, once [`Self::gives`] said yes. The text line's pass 5 (the second reading's
     /// MED): the mark of a document row an erase PURGED is given to a pack's body where the document is
-    /// (`memory_admits`), also to a reader from whom the erased row was withheld; it is handed with what it says of
+    /// (`memory_admits_in`), also to a reader from whom the erased row was withheld; it is handed with what it says of
     /// the erase cut: an erase's `case` is the marked row's own key and its `detail` (the keys it reached, the
     /// machines that confirmed it) is none, a delete's `parts` are empty. The text layer reads only that the key is
     /// kept out (`Mark::keeps_out`). It can NOT tell which row the erase was asked for nor what else it reached.
@@ -1656,14 +1634,14 @@ impl NarrowedView {
 
     /// True when the body may be given this row.
     fn gives(&self, key: &RowKey, row: &Row) -> bool {
-        self.gives_with_heard(key, row, None)
+        self.gives_as(&self.body, key, row, None)
     }
 
     fn heard_row_writer_with<'a>(
         &'a self,
         key: &RowKey,
         row: &Row,
-        extra: Option<&'a crate::types::HeardRow>,
+        extra: Option<&'a HeardRow>,
     ) -> Option<&'a Reader> {
         if !core_rows::conversation::KEPT_TABLES.contains(&key.table)
             || !(0..self.readers.len()).all(|at| self.is_pack(at))
@@ -1684,812 +1662,50 @@ impl NarrowedView {
         }
     }
 
-    fn gives_with_heard(
-        &self,
-        key: &RowKey,
-        row: &Row,
-        extra: Option<&crate::types::HeardRow>,
-    ) -> bool {
-        self.gives_as(&self.body, key, row, extra)
-    }
-
     fn has_multiple_judging_holders(&self) -> bool {
         self.judges_writes.iter().filter(|&&j| j).count() > 1
     }
 
-    fn gives_as(
-        &self,
-        body: &BodyOf,
-        key: &RowKey,
-        row: &Row,
-        extra: Option<&crate::types::HeardRow>,
-    ) -> bool {
-        let cache = extra.is_none()
-            && std::ptr::eq(body, &self.body)
-            && self.summing.borrow().is_none();
+    fn gives_as(&self, body: &BodyOf, key: &RowKey, row: &Row, extra: Option<&HeardRow>) -> bool {
+        let cache =
+            extra.is_none() && std::ptr::eq(body, &self.body) && self.summing.borrow().is_none();
         if cache && let Some(&given) = self.row_judgements.borrow().get(key) {
             return given;
         }
-        let given = self.judge_row(body, key, row, extra);
+        let heard = extra.filter(|_| matches!(body, BodyOf::Pack(_)));
+        let read = RowRead::Live {
+            base: &self.base.borrow(),
+            heard,
+        };
+        let given = self.judge_row(read, body, key, row);
         if cache {
             self.row_judgements.borrow_mut().insert(key.clone(), given);
         }
         given
     }
 
-    fn judge_row(
-        &self,
-        body: &BodyOf,
-        key: &RowKey,
-        row: &Row,
-        extra: Option<&crate::types::HeardRow>,
-    ) -> bool {
-        // Unlike the order this contains a document version, not just a row key.
-        // Only the Memory door may disclose it, after proving document admission.
-        if key.table == core_memory::index::TABLE_DOC_HEAD {
-            return false;
-        }
-        if !self.run_sight_admits_row_as(body, key, row) {
-            return false;
-        }
-        match body {
-            BodyOf::Core => {
-                (!self.core_rows_seen_by_every_reader
-                    || (self.core_field_admits(key, row)
-                        && self.sees_reading(
-                            &row.place,
-                            row.stamp.when,
-                            level_of(&self.base.borrow(), key, row),
-                        )
-                        && self.core_memory_admits(key, row)))
-                    && self.core_narrowed_admits(key, row)
-            }
-            // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
-            // Own-job access to held rows belongs only to the act's own pack, never to a borrowed pack's reader rules.
-            BodyOf::Pack(pack)
-                if !self.field_admits_with_heard(self.own_pack_or(pack), key, row, extra) =>
-            {
-                false
-            }
-            BodyOf::Pack(pack) => {
-                let own = self.own_pack_or(pack);
-                if key.table.is_under(&MEMORY) {
-                    // A pack's own Grant on the way of a person's act is asked the holders lists against that caller
-                    // (see `packs` and `held_for`): it keeps the caller's name, it skips no term.
-                    let tier_b_vd = self.viewer_tier_b_disclosure(key, row);
-                    !self.readers.is_empty()
-                        && self.readers.iter().enumerate().all(|(at, r)| {
-                            if let Some(vd) = tier_b_vd
-                                && at >= vd.holders.len()
-                                && !vd.is_proved_owner_id(r.id())
-                            {
-                                return true;
-                            }
-                            self.memory_admits_with_heard(
-                                r,
-                                self.held_for(at, own, key, row),
-                                key,
-                                row,
-                                extra,
-                            )
-                        })
-                } else if self.tables.kinds.owner_of(&row.kind) == Some(pack) {
-                    // A row of the pack's own plain table. A kind that declares who reads its rows (need G95) is
-                    // given only where EVERY reader may read the row by that rule, as Memory judges it; a kind
-                    // that declares no rule is given to its pack's body unnarrowed, as before the rule.
-                    key.table.is_under(pack)
-                        && self.tables.kinds.get(&row.kind).is_some_and(|kind| {
-                            if !kind.readers.is_undeclared() {
-                                return self.plain_row_admits_own(own, kind, key, row);
-                            }
-                            let base = self.base.borrow();
-                            if matches!(
-                                core_memory::word_band::mark_state(&*base, key),
-                                core_memory::word_band::MarkState::Redacted
-                                    | core_memory::word_band::MarkState::Unproved
-                            ) {
-                                return false;
-                            }
-                            let lineage = core_memory::lineage_held(&*base, key);
-                            if matches!(lineage, core_memory::Held::Unreadable) {
-                                return false;
-                            }
-                            let has_seal = matches!(
-                                &lineage,
-                                core_memory::Held::Lineage(lin) if lin.sealed.is_some()
-                            );
-                            let has_holders = core_memory::holders_of(&*base, key).is_some();
-                            let has_kept = core_memory::kept_readers::names_kept(key, &lineage);
-                            drop(base);
-                            if has_seal || has_holders || has_kept {
-                                let synthetic = core_rows::store::KindDecl::new(
-                                    kind.name.clone(),
-                                    kind.table.clone(),
-                                    kind.shape,
-                                )
-                                .read_by(if has_holders {
-                                    ReaderRule::Holders
-                                } else {
-                                    ReaderRule::AnyoneInThePlace
-                                });
-                                return self.plain_row_admits(&synthetic, key, row);
-                            }
-                            true
-                        })
-                } else {
-                    // A row of ANOTHER pack's plain table (the packs' needs C-2, CHID-N4): given only of a kind this
-                    // pack lists in `hears`, whose own pack declared "anyone in the place" or "the readers of its
-                    // sources" as its readers, in a table of that pack's, and where EVERY reader of this act may read
-                    // the row by that rule: for the entry that hears, the pack's own Grant must reach the row's place
-                    // (and, by the second rule, every source of it). A kind with any other rule, or with none, is
-                    // another pack's alone.
-                    let heard = self
-                        .tables
-                        .hears
-                        .get(pack)
-                        .is_some_and(|kinds| kinds.contains(&row.kind));
-                    let in_its_packs_table = self
-                        .tables
-                        .kinds
-                        .owner_of(&row.kind)
-                        .is_some_and(|owner| key.table.is_under(owner));
-                    let shared = |rule: &ReaderRule| {
-                        matches!(
-                            rule,
-                            ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources
-                        )
-                    };
-                    heard
-                        && in_its_packs_table
-                        && self.tables.kinds.get(&row.kind).is_some_and(|kind| {
-                            shared(&kind.readers) && self.plain_row_admits(kind, key, row)
-                        })
-                }
-            }
-        }
-    }
-
-    /// Core Memory reads also use the act's positive-only context. Before
-    /// serving content or index entries, enforce each reader's exceptions
-    /// here. Leave marks, lineage and holders intact for Memory's own checks.
-    fn core_narrowed_admits(&self, key: &RowKey, row: &Row) -> bool {
-        if !self.readers.iter().any(Reader::has_narrowed_grants) {
-            return true;
-        }
-        let base = self.base.borrow();
-        let t = &key.table;
-        if *t == core_memory::shapes::TABLE_DOCUMENT {
-            let Some(entity) = core_memory::keys::entity_of_document_row(key, row)
-                .or_else(|| core_memory::keys::entity_of_document_key(key))
-            else {
-                return false;
-            };
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => !n.narrowing_blocks_document_in(&*base, entity),
-                _ => true,
-            });
-        }
-        if core_memory::shapes::is_content_table(t) {
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_content_row_in(&*base, key, row)
-                    } else {
-                        !n.narrowing_blocks_content_row_in(&*base, key, row)
-                    }
-                }
-                _ => true,
-            });
-        }
-        if t.is_under(&INDEX_PREFIX) {
-            if *t == core_memory::index::TABLE_COUNT
-                || *t == core_memory::index::TABLE_VECTOR_NODE
-            {
-                return true;
-            }
-            let Some(of) = core_memory::index::entry_of(key, row) else {
-                return false;
-            };
-            if *t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW {
-                let Some(about_row) = base.get(&of.row) else {
-                    return false;
-                };
-                drop(base);
-                return self.core_narrowed_admits(&of.row, &about_row);
-            }
-            if !INDEX_TABLES.contains(t) {
-                return false;
-            }
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_index_entry_in(&*base, &of)
-                    } else {
-                        !n.narrowing_blocks_index_entry_in(&*base, &of)
-                    }
-                }
-                _ => true,
-            });
-        }
-        if *t == core_replica::TABLE_THIN_INDEX {
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_place_at_in(
-                            Some(&*base),
-                            &row.place,
-                            row.stamp.when,
-                            level::PUBLIC,
-                        )
-                    } else {
-                        !n.narrowing_blocks_place_at_in(
-                            &*base,
-                            &row.place,
-                            row.stamp.when,
-                            level::PUBLIC,
-                        )
-                    }
-                }
-                _ => true,
-            });
-        }
-        if *t == core_scope::TABLE_RELEASE {
-            let level = viewer_row_level(&*base, key, row);
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_place_at_in(Some(&*base), &row.place, row.stamp.when, level)
-                    } else {
-                        !n.narrowing_blocks_place_at_in(&*base, &row.place, row.stamp.when, level)
-                    }
-                }
-                _ => true,
-            });
-        }
-        if !t.is_under(&MEMORY)
-            && let Some(kind) = self.tables.kinds.get(&row.kind)
-            && (!kind.readers.is_undeclared()
-                || self.tables.kinds.owner_of(&row.kind) != Some(&core_pack::CORE))
-        {
-            let rule = if kind.readers.is_undeclared()
-                && core_memory::holders_of(&*base, key).is_some()
-            {
-                ReaderRule::Holders
-            } else {
-                kind.readers
-            };
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_plain_row_in(&*base, rule, key, row)
-                    } else {
-                        !n.narrowing_blocks_plain_row_in(&*base, rule, key, row)
-                    }
-                }
-                _ => true,
-            });
-        }
-        true
-    }
-
-    /// The row's own readers field (decision D1), for EVERY reader of the act, each with its own value
-    /// (`core_memory::readers_field_admits`): true for a row that names none. A pack's own Grant on the way of an act
-    /// a person started ([`HeldFor::Caller`]) is judged by every term, those that name people against that caller
-    /// (the act's first reader, whose value is `values[0]`), so a held row is given only where its holder or the
-    /// Owner started the act.
-    /// The row's own `readers` served-floor predicate (H-6) checked across every reader of a
-    /// `BodyOf::Core` act with `core_rows_seen_by_every_reader` enabled.
-    fn core_field_admits(&self, key: &RowKey, row: &Row) -> bool {
-        row.readers.is_none() || {
-            let values = self.values_for_row(key, row);
-            !values.is_empty()
-                && values.iter().all(|value| {
-                    core_memory::readers_field_admits(&*self.base.borrow(), value, row)
-                })
-        }
-    }
-
-    /// Full Memory admission guard for `BodyOf::Core` acts with `core_rows_seen_by_every_reader`
-    /// (`memory.read_row`, `memory.search`; H-6): ensures `TABLE_DOCUMENT` edits (including
-    /// lineage-sealed / vault-only ops), content rows, and per-row index entries honor every
-    /// reader in `self.readers`, while leaving non-Memory tables (e.g. `scope.room`), side tables,
-    /// and shared index tables to `core_field_admits` + `sees_reading`.
-    fn core_memory_admits(&self, key: &RowKey, row: &Row) -> bool {
-        let t = &key.table;
-        let check_memory = content(t)
-            || *t == core_memory::shapes::TABLE_DOCUMENT
-            || (t.is_under(&INDEX_PREFIX)
-                && INDEX_TABLES.contains(t)
-                && *t != core_memory::index::TABLE_COUNT
-                && *t != core_memory::index::TABLE_VECTOR_NODE);
-        if !check_memory {
-            return true;
-        }
-        !self.readers.is_empty()
-            && self.readers.iter().enumerate().all(|(at, reader)| {
-                let held = if self.is_pack(at) && at > 0 && !self.is_pack(0) {
-                    HeldFor::Caller
-                } else {
-                    HeldFor::Itself
-                };
-                self.memory_admits_with_heard(reader, held, key, row, None)
-            })
-    }
-
+    #[cfg(test)]
     fn field_admits_with_heard(
         &self,
         pack: &Name,
         key: &RowKey,
         row: &Row,
-        extra: Option<&crate::types::HeardRow>,
+        heard: Option<&HeardRow>,
     ) -> bool {
-        row.readers.is_none() || {
-            let values = self.values_for_row(key, row);
-            if values.is_empty() {
-                return false;
-            }
-            if let Some(writer) = self.heard_row_writer_with(key, row, extra) {
-                let writer_scope = writer.value_for_row_in(&*self.base.borrow(), key, row);
-                return values.iter().all(|value| {
-                    core_memory::readers_field_admits_as(
-                        &*self.base.borrow(),
-                        value,
-                        &writer_scope,
-                        row,
-                    )
-                });
-            }
-            values
-                .iter()
-                .enumerate()
-                .all(|(at, value)| match self.held_for(at, pack, key, row) {
-                    HeldFor::Itself => {
-                        core_memory::readers_field_admits(&*self.base.borrow(), value, row)
-                    }
-                    HeldFor::Caller => core_memory::readers_field_admits_as(
-                        &*self.base.borrow(),
-                        value,
-                        &values[0],
-                        row,
-                    ),
-                    HeldFor::OwnJob => {
-                        core_memory::readers_field_admits_acting_for_its_holder(value, row)
-                    }
-                })
-        }
-    }
-
-    /// Against whom the reader at `at` is asked the terms that name people (a holders list, a readers field's named
-    /// and roster terms). A PACK's own Grant on the way of an act whose first reader, its caller, is no pack (a port
-    /// call, a filler act, a verb a body called for a person): against that caller, who keeps its name through every
-    /// pack on the way ([`HeldFor::Caller`]); a pack's own act with nobody on its way, over a row of `pack`'s own kind
-    /// (its own job): [`HeldFor::OwnJob`]; every other reader: itself. It can NOT make a reader that is no pack's
-    /// Grant pass less, nor give a held row to an act whose caller is neither its holder nor the Owner.
-    fn held_for(&self, at: usize, pack: &Name, key: &RowKey, row: &Row) -> HeldFor {
-        if !self.is_pack(at) {
-            return HeldFor::Itself;
-        }
-        if at > 0 && !self.is_pack(0) {
-            return HeldFor::Caller;
-        }
-        let alone = self.is_own_pack_alone();
-        // Per-row index entries (including `TABLE_ROW`, `TABLE_ORDER`, `TABLE_ORDER_ROW`, etc.)
-        // are judged by the target row they name; shared `TABLE_COUNT`/`TABLE_VECTOR_NODE` return `None`.
-        let named = if key.table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(&key.table) {
-            core_memory::index::entry_of(key, row).map(|of| of.row)
-        } else {
-            None
-        };
-        let kind = if let Some(named) = named {
-            self.base.borrow().get(&named).map(|about| about.kind)
-        } else if key.table.is_under(&MEMORY) {
-            self.base
-                .borrow()
-                .get(&core_memory::holders::row_named_by(key))
-                .map(|about| about.kind)
-        } else {
-            Some(row.kind.clone())
-        };
-        match alone && kind.is_some_and(|kind| self.tables.kinds.owner_of(&kind) == Some(pack)) {
-            true => HeldFor::OwnJob,
-            false => HeldFor::Itself,
-        }
-    }
-
-    /// Resolves `(target_key, target_place, target_when, target_level)` for a side/index row or
-    /// falls back to `(None, row.place, row.stamp.when, viewer_row_level(snap, key, row))`.
-    fn viewer_tier_b_target(
-        snap: &Snapshot,
-        key: &RowKey,
-        row: &Row,
-    ) -> (Option<RowKey>, Place, Moment, u8) {
-        let t = &key.table;
-        if (*t == core_memory::shapes::TABLE_LINEAGE
-            || *t == core_memory::shapes::TABLE_MARK
-            || *t == core_memory::shapes::TABLE_ARCHIVED)
-            && let Some(about) = core_memory::keys::row_of_side_key(key)
-            && let Some(about_row) = snap.get(&about)
-        {
-            let level = viewer_row_level(snap, &about, &about_row);
-            return (Some(about), about_row.place, about_row.stamp.when, level);
-        }
-        if t.is_under(&INDEX_PREFIX)
-            && INDEX_TABLES.contains(t)
-            && let Some(of) = core_memory::index::entry_of(key, row)
-            && let Some(target_row) = snap.get(&of.row)
-        {
-            let level = viewer_row_level(snap, &of.row, &target_row);
-            return (Some(of.row), target_row.place, target_row.stamp.when, level);
-        }
-        (
-            None,
-            row.place,
-            row.stamp.when,
-            viewer_row_level(snap, key, row),
+        self.field_admits_in(
+            RowRead::Live {
+                base: &self.base.borrow(),
+                heard,
+            },
+            pack,
+            key,
+            row,
         )
     }
 
-    /// Returns `Some(vd)` iff unified [`ViewerDisclosure`] is attached, `(key, row)` is strictly
-    /// proved Tier B (`row_is_proved_tier_b`), and `vd.clamp_over(&worlds).admits_row(ViewerRead,
-    /// Tier::B, ...)` admits with `presence_notice == true` (requiring `OwnerPresentTierB` and a
-    /// Gate-proved Owner in `proved_audience`).
-    fn viewer_tier_b_disclosure(&self, key: &RowKey, row: &Row) -> Option<&ViewerDisclosure> {
-        let vd = self.viewer_disclosure.as_deref()?;
-        if vd.profile != core_scope::disclosure::DisclosureProfile::OwnerPresentTierB
-            || !vd.has_proved_owner()
-        {
-            return None;
-        }
-        if !self.row_is_proved_tier_b(key, row) {
-            return None;
-        }
-        let snap = self.base.borrow();
-        let (target_key, target_place, target_when, target_level) =
-            Self::viewer_tier_b_target(&snap, key, row);
-        let mut worlds = BTreeSet::new();
-        worlds.insert(row.place.world);
-        worlds.insert(target_place.world);
-        add_source_worlds(&*snap, key, &mut worlds);
-        if let Some(ref tk) = target_key {
-            add_source_worlds(&*snap, tk, &mut worlds);
-        }
-        let verdict = vd
-            .clamp_for_target(
-                Some(&*snap),
-                &worlds,
-                &[(target_place, target_when, target_level)],
-            )
-            .admits_row(
-                core_scope::disclosure::DisclosureSurface::ViewerRead,
-                core_scope::disclosure::Tier::B,
-                &target_place,
-                target_when,
-                target_level,
-            );
-        (verdict.admitted && verdict.presence_notice).then_some(vd)
-    }
-
-    /// Strict fail-closed check: returns `true` iff `(key, row)` and every transitive lineage or
-    /// source row it depends on is proved non-redacted, valid-band, and strictly `< level::RESTRICTED`.
-    fn row_is_proved_tier_b(&self, key: &RowKey, row: &Row) -> bool {
-        let snap = self.base.borrow();
-        let mut active = BTreeSet::new();
-        let mut proved = BTreeSet::new();
-        self.row_is_proved_tier_b_in(&snap, key, row, 0, &mut active, &mut proved)
-    }
-
-    fn row_is_proved_tier_b_in(
-        &self,
-        snap: &Snapshot,
-        key: &RowKey,
-        row: &Row,
-        depth: u8,
-        active: &mut BTreeSet<RowKey>,
-        proved: &mut BTreeSet<RowKey>,
-    ) -> bool {
-        if proved.contains(key) {
-            return true;
-        }
-        if depth > 16 || !active.insert(key.clone()) {
-            return false;
-        }
-        let ok = self.row_is_proved_tier_b_inner(snap, key, row, depth, active, proved);
-        active.remove(key);
-        if ok {
-            proved.insert(key.clone());
-        }
-        ok
-    }
-
-    fn row_is_proved_tier_b_inner(
-        &self,
-        snap: &Snapshot,
-        key: &RowKey,
-        row: &Row,
-        depth: u8,
-        active: &mut BTreeSet<RowKey>,
-        proved: &mut BTreeSet<RowKey>,
-    ) -> bool {
-        if row.readers.is_some() {
-            return false;
-        }
-        match core_memory::word_band::mark_state(snap, key) {
-            core_memory::word_band::MarkState::Redacted
-            | core_memory::word_band::MarkState::Unproved => return false,
-            core_memory::word_band::MarkState::None
-            | core_memory::word_band::MarkState::ManualDelete => {}
-        }
-        let t = &key.table;
-        if *t == core_memory::shapes::TABLE_DOCUMENT {
-            return false;
-        }
-        if content(t) {
-            if core_memory::is_held(snap, key) {
-                return false;
-            }
-            let Some(own_band) = core_memory::word_band::strict_content_level(snap, key, row)
-            else {
-                return false;
-            };
-            if !core_memory::word_band::is_valid_band(own_band) || own_band >= level::RESTRICTED {
-                return false;
-            }
-            if *t == core_rows::memory::TABLE_ENTITY {
-                let Some(entity_id) = Id::from_stored(&key.key).map(EntityId) else {
-                    return false;
-                };
-                for (k, edit_row) in snap.scan(
-                    &core_memory::shapes::TABLE_DOCUMENT,
-                    &entity_id.0.to_stored(),
-                ) {
-                    let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
-                    if edit_row.readers.is_some()
-                        || core_memory::word_band::checked_document_entity(&edit_key, &edit_row)
-                            != Some(entity_id)
-                    {
-                        return false;
-                    }
-                    match core_memory::word_band::mark_state(snap, &edit_key) {
-                        core_memory::word_band::MarkState::Redacted
-                        | core_memory::word_band::MarkState::Unproved => return false,
-                        core_memory::word_band::MarkState::None
-                        | core_memory::word_band::MarkState::ManualDelete => {}
-                    }
-                    if !self.lineage_sources_proved_tier_b(
-                        snap,
-                        &edit_key,
-                        depth + 1,
-                        active,
-                        proved,
-                    ) {
-                        return false;
-                    }
-                }
-            }
-            return self.lineage_sources_proved_tier_b(snap, key, depth + 1, active, proved);
-        }
-        if *t == core_memory::shapes::TABLE_LINEAGE
-            || *t == core_memory::shapes::TABLE_MARK
-            || *t == core_memory::shapes::TABLE_ARCHIVED
-        {
-            let Some(about) = core_memory::keys::row_of_side_key(key) else {
-                return false;
-            };
-            let Some(about_row) = snap.get(&about) else {
-                return false;
-            };
-            return self.row_is_proved_tier_b_in(
-                snap,
-                &about,
-                &about_row,
-                depth + 1,
-                active,
-                proved,
-            );
-        }
-        if t.is_under(&INDEX_PREFIX) {
-            if !INDEX_TABLES.contains(t) {
-                return false;
-            }
-            let Some(of) = core_memory::index::entry_of(key, row) else {
-                return false;
-            };
-            if *t != core_memory::index::TABLE_ORDER
-                && *t != core_memory::index::TABLE_ORDER_ROW
-                && !of.sources.iter().all(|source| match source {
-                    SourceMark::Seen { level, .. } => {
-                        core_memory::word_band::is_valid_band(*level) && *level < level::RESTRICTED
-                    }
-                    SourceMark::Unknown => false,
-                })
-            {
-                return false;
-            }
-            let Some(target_row) = snap.get(&of.row) else {
-                return false;
-            };
-            return self.row_is_proved_tier_b_in(
-                snap,
-                &of.row,
-                &target_row,
-                depth + 1,
-                active,
-                proved,
-            );
-        }
-        if t.is_under(&MEMORY) {
-            return false;
-        }
-        let Some(kind) = self.tables.kinds.get(&row.kind) else {
-            return false;
-        };
-        if matches!(
-            kind.readers,
-            ReaderRule::Holders | ReaderRule::SubjectAndOwner
-        ) || core_memory::is_held(snap, key)
-        {
-            return false;
-        }
-        let own_band = if *t == core_scope::TABLE_RELEASE {
-            match row.read::<core_scope::placement::ReleaseRecord>() {
-                Some(rec) => rec.target_band,
-                None => return false,
-            }
-        } else {
-            match core_memory::word_band::plain_band_of(snap, key, row) {
-                core_memory::word_band::PlainBand::Stamped(b) => b,
-                core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
-                core_memory::word_band::PlainBand::Unproved => return false,
-            }
-        };
-        if !core_memory::word_band::is_valid_band(own_band) || own_band >= level::RESTRICTED {
-            return false;
-        }
-        if matches!(kind.readers, ReaderRule::ReadersOfSources)
-            && !matches!(
-                core_memory::lineage_held(snap, key),
-                core_memory::Held::Lineage(ref lin) if !lin.sources.is_empty()
-            )
-        {
-            return false;
-        }
-        self.lineage_sources_proved_tier_b(snap, key, depth + 1, active, proved)
-    }
-
-    fn lineage_sources_proved_tier_b(
-        &self,
-        snap: &Snapshot,
-        owner_key: &RowKey,
-        depth: u8,
-        active: &mut BTreeSet<RowKey>,
-        proved: &mut BTreeSet<RowKey>,
-    ) -> bool {
-        if depth > 16 {
-            return false;
-        }
-        match core_memory::lineage_held(snap, owner_key) {
-            core_memory::Held::Unreadable => false,
-            core_memory::Held::Ground => true,
-            core_memory::Held::Lineage(lin) => {
-                if lin.sealed.is_some() {
-                    return false;
-                }
-                if !lin.written_from.iter().all(|k| lin.sources.contains_key(k)) {
-                    return false;
-                }
-                if !lin.kept_levels.keys().all(|k| lin.sources.contains_key(k)) {
-                    return false;
-                }
-                for (src_key, mark) in &lin.sources {
-                    if src_key == owner_key {
-                        return false;
-                    }
-                    let SourceMark::Seen { level: stored, .. } = mark else {
-                        return false;
-                    };
-                    if !core_memory::word_band::is_valid_band(*stored)
-                        || *stored >= level::RESTRICTED
-                    {
-                        return false;
-                    }
-                    if let Some(&kept) = lin.kept_levels.get(src_key)
-                        && (!core_memory::word_band::is_valid_band(kept)
-                            || kept >= level::RESTRICTED)
-                    {
-                        return false;
-                    }
-                    match core_memory::word_band::mark_state(snap, src_key) {
-                        core_memory::word_band::MarkState::Redacted
-                        | core_memory::word_band::MarkState::Unproved => return false,
-                        core_memory::word_band::MarkState::None
-                        | core_memory::word_band::MarkState::ManualDelete => {}
-                    }
-                    let Some(src_row) = snap.get(src_key) else {
-                        return false;
-                    };
-                    if !self.row_is_proved_tier_b_in(
-                        snap,
-                        src_key,
-                        &src_row,
-                        depth + 1,
-                        active,
-                        proved,
-                    ) {
-                        return false;
-                    }
-                }
-                true
-            }
-        }
-    }
-
-    /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
-    /// called with each reader's own value, never one met into one.
-    fn plain_row_admits_own(
-        &self,
-        pack: &Name,
-        kind: &core_rows::store::KindDecl,
-        key: &RowKey,
-        row: &Row,
-    ) -> bool {
-        if self.is_own_pack_alone()
-            && self.viewer_tier_b_disclosure(key, row).is_none()
-            && matches!(self.held_for(0, pack, key, row), HeldFor::OwnJob)
-        {
-            let values = self.values_for_plain_row(kind.readers, key, row);
-            return !values.is_empty()
-                && values.iter().all(|value| {
-                    core_memory::plain_row_shown_to_acting_for_its_holder(
-                        &*self.base.borrow(),
-                        kind,
-                        key,
-                        row,
-                        value,
-                    )
-                });
-        }
-        self.plain_row_admits(kind, key, row)
-    }
-
-    fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
-        let values = self.values_for_plain_row(kind.readers, key, row);
-        if let Some(vd) = self.viewer_tier_b_disclosure(key, row) {
-            let mut refs = Vec::with_capacity(values.len());
-            let mut packs = Vec::with_capacity(values.len());
-            for (at, (reader, value)) in self.readers.iter().zip(&values).enumerate() {
-                if at < vd.holders.len() || vd.is_proved_owner_id(reader.id()) {
-                    refs.push(value);
-                    packs.push(self.is_pack(at));
-                }
-            }
-            return core_memory::plain_row_shown_to_with_packs(
-                &*self.base.borrow(),
-                kind,
-                key,
-                row,
-                &refs,
-                &packs,
-            );
-        }
-        let refs: Vec<&ScopeValue> = values.iter().collect();
-        let Some(reading) = core_memory::lineage::admitted_plain_row(
-            &*self.base.borrow(),
-            kind,
-            key,
-            row,
-            &refs,
-            &self.packs,
-        ) else {
-            return false;
-        };
-        if let Some(readings) = self.counted_plain.borrow_mut().as_mut()
-            && !core_memory::shapes::is_content_table(&key.table)
-            && core_memory::keys::row_of_side_key(key).is_none()
-            && !key.table.is_under(&INDEX_PREFIX)
-        {
-            readings.insert(key.clone(), reading);
-        }
-        true
+    #[cfg(test)]
+    fn held_for(&self, at: usize, pack: &Name, key: &RowKey, row: &Row) -> HeldFor {
+        self.held_for_in(&*self.base.borrow(), at, pack, key, row)
     }
 
     /// The erase's word at a key an erase closed, for a row of `pack`'s: told only where EVERY reader of the act could
@@ -2509,19 +1725,7 @@ impl NarrowedView {
     /// True when EVERY reader of the act is shown a reading written at `place`, at `at`, in the band `band`: what
     /// `core_memory::put_table_row_in_batch_judged` asks before it hands an older reading of a rewritten source.
     pub(crate) fn sees_reading(&self, place: &Place, at: Moment, band: u8) -> bool {
-        let base = self.base.borrow();
-        if self
-            .run_sight
-            .as_deref()
-            .is_some_and(|s| !s.sight.admits_reading(&*base, place, at, band))
-        {
-            return false;
-        }
-        !self.readers.is_empty()
-            && self
-                .readers
-                .iter()
-                .all(|reader| reader.admits_at_in(Some(&*base), place, at, band))
+        self.sees_reading_in(&*self.base.borrow(), place, at, band)
     }
 
     /// Each reader's own scope value for `(key, row)`'s own placement and band (without lineage
@@ -2536,18 +1740,13 @@ impl NarrowedView {
 
     /// Each reader's own scope value for the row at `key`, the caller first: what Memory's rules for one row take.
     pub(crate) fn values_for_row(&self, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
-        let base = self.base.borrow();
-        self.readers
-            .iter()
-            .map(|reader| reader.value_for_row_in(&*base, key, row))
-            .collect()
+        self.values_for_row_in(&*self.base.borrow(), key, row)
     }
 
-    fn values_for_plain_row(&self, rule: ReaderRule, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
-        let base = self.base.borrow();
+    fn values_for_row_in(&self, view: &dyn View, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
         self.readers
             .iter()
-            .map(|reader| reader.value_for_plain_row_in(&*base, rule, key, row))
+            .map(|reader| reader.value_for_row_in(view, key, row))
             .collect()
     }
 
@@ -2561,13 +1760,22 @@ impl NarrowedView {
             .collect()
     }
 
-    /// A row of a document (an old-door edit, a text operation, or the key of one an erase purged) is given where
-    /// the reader is given the entity's document whole (`core_memory::read_document_by_one_reader`).
-    fn document_admits(&self, reader: &Reader, held: HeldFor, key: &RowKey) -> bool {
+    fn document_admits(
+        &self,
+        read: RowRead<'_>,
+        reader: &Reader,
+        held: HeldFor,
+        key: &RowKey,
+    ) -> bool {
         let Some(entity) = core_memory::keys::entity_of_document_key(key) else {
             return false;
         };
-        self.document_admits_over_scan(&*self.base.borrow(), reader, held, entity)
+        match read {
+            RowRead::Live { base, .. } => {
+                self.document_admits_over_scan(base, reader, held, entity)
+            }
+            RowRead::Probe { rows, .. } => self.document_admits_in_view(rows, reader, held, entity),
+        }
     }
 
     fn document_admits_over_scan(
@@ -2686,11 +1894,7 @@ impl NarrowedView {
                 }
             }
             let every_reader_admits = self.readers.iter().enumerate().all(|(at, reader)| {
-                let held = if self.is_pack(at) && at > 0 && !self.is_pack(0) {
-                    HeldFor::Caller
-                } else {
-                    HeldFor::Itself
-                };
+                let held = self.core_held_for(at);
                 self.document_admits_in_view(view, reader, held, entity)
             });
             if !every_reader_admits {
@@ -2705,27 +1909,29 @@ impl NarrowedView {
 
     fn run_sight_admits_row_in(
         &self,
-        view: &dyn View,
-        raw_base: &Snapshot,
+        read: RowRead<'_>,
         body: &BodyOf,
         key: &RowKey,
         row: &Row,
     ) -> bool {
-        if !self.inputs.is_empty() && key.table.is_under(&MEMORY) {
-            let named = core_memory::index::entry_of(key, row).map(|of| of.row);
-            let about = core_memory::holders::row_named_by(named.as_ref().unwrap_or(key));
-            let newly_staged = raw_base.get(&about).is_none();
-            if !newly_staged && !self.inputs.names(&about) {
-                return false;
-            }
-        }
-        let Some(state) = self.run_sight.as_deref() else {
-            return true;
+        let staged_over = match read {
+            RowRead::Live { .. } => None,
+            RowRead::Probe { base, .. } => Some(base),
         };
-        let excl = self.effective_case_exclusion(raw_base);
-        state
-            .sight
-            .admits_row(view, &self.tables, body, key, row, excl.as_deref())
+        if !self.inputs.admits(key, row, staged_over) {
+            return false;
+        }
+        self.run_sight.as_deref().is_none_or(|state| {
+            let excluded = self.effective_case_exclusion(read.base());
+            state.sight.admits_row(
+                read.rows(),
+                &self.tables,
+                body,
+                key,
+                row,
+                excluded.as_deref(),
+            )
+        })
     }
 
     fn sees_reading_in(
@@ -2750,20 +1956,17 @@ impl NarrowedView {
     }
 
     fn core_field_admits_in(&self, view: &dyn View, key: &RowKey, row: &Row) -> bool {
-        row.readers.is_none() || {
-            let values: Vec<ScopeValue> = self
-                .readers
-                .iter()
-                .map(|reader| reader.value_for_row_in(view, key, row))
-                .collect();
-            !values.is_empty()
-                && values
-                    .iter()
-                    .all(|value| core_memory::readers_field_admits(view, value, row))
-        }
+        row.readers.is_none()
+            || (!self.readers.is_empty()
+                && self.readers.iter().all(|reader| {
+                    let scope = reader.value_for_row_in(view, key, row);
+                    core_memory::readers_field_admits(view, &scope, row)
+                }))
     }
 
-    fn core_memory_admits_in(&self, view: &dyn View, key: &RowKey, row: &Row) -> bool {
+    /// Some core bodies judge writes against unfiltered tables. Even then,
+    /// per-Grant exceptions still apply in core_narrowed_admits_in.
+    fn core_memory_admits_in(&self, read: RowRead<'_>, key: &RowKey, row: &Row) -> bool {
         let t = &key.table;
         let check_memory = content(t)
             || *t == core_memory::shapes::TABLE_DOCUMENT
@@ -2773,17 +1976,21 @@ impl NarrowedView {
         }
         !self.readers.is_empty()
             && self.readers.iter().enumerate().all(|(at, reader)| {
-                let held = if self.is_pack(at) && at > 0 && !self.is_pack(0) {
-                    HeldFor::Caller
-                } else {
-                    HeldFor::Itself
-                };
-                self.memory_admits_in(view, reader, held, key, row)
+                let held = self.core_held_for(at);
+                self.memory_admits_in(read, reader, held, key, row)
             })
     }
 
     fn core_narrowed_admits_in(&self, view: &dyn View, key: &RowKey, row: &Row) -> bool {
-        if !self.readers.iter().any(Reader::has_narrowed_grants) {
+        let mut narrowed = self
+            .readers
+            .iter()
+            .filter_map(|reader| match reader {
+                Reader::Narrowed(n) => Some(n),
+                _ => None,
+            })
+            .peekable();
+        if narrowed.peek().is_none() {
             return true;
         }
         let t = &key.table;
@@ -2793,21 +2000,15 @@ impl NarrowedView {
             else {
                 return false;
             };
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => !n.narrowing_blocks_document_in(view, entity),
-                _ => true,
-            });
+            return narrowed.all(|n| !n.narrowing_blocks_document_in(view, entity));
         }
         if core_memory::shapes::is_content_table(t) {
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_content_row_in(view, key, row)
-                    } else {
-                        !n.narrowing_blocks_content_row_in(view, key, row)
-                    }
+            return narrowed.all(|n| {
+                if self.core_rows_seen_by_every_reader {
+                    n.admits_content_row_in(view, key, row)
+                } else {
+                    !n.narrowing_blocks_content_row_in(view, key, row)
                 }
-                _ => true,
             });
         }
         if t.is_under(&INDEX_PREFIX) {
@@ -2828,45 +2029,26 @@ impl NarrowedView {
             if !INDEX_TABLES.contains(t) {
                 return false;
             }
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_index_entry_in(view, &of)
-                    } else {
-                        !n.narrowing_blocks_index_entry_in(view, &of)
-                    }
+            return narrowed.all(|n| {
+                if self.core_rows_seen_by_every_reader {
+                    n.admits_index_entry_in(view, &of)
+                } else {
+                    !n.narrowing_blocks_index_entry_in(view, &of)
                 }
-                _ => true,
             });
         }
-        if *t == core_replica::TABLE_THIN_INDEX {
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_place_at_in(Some(view), &row.place, row.stamp.when, level::PUBLIC)
-                    } else {
-                        !n.narrowing_blocks_place_at_in(
-                            view,
-                            &row.place,
-                            row.stamp.when,
-                            level::PUBLIC,
-                        )
-                    }
+        if *t == core_replica::TABLE_THIN_INDEX || *t == core_scope::TABLE_RELEASE {
+            let level = if *t == core_replica::TABLE_THIN_INDEX {
+                level::PUBLIC
+            } else {
+                viewer_row_level(view, key, row)
+            };
+            return narrowed.all(|n| {
+                if self.core_rows_seen_by_every_reader {
+                    n.admits_place_at_in(Some(view), &row.place, row.stamp.when, level)
+                } else {
+                    !n.narrowing_blocks_place_at_in(view, &row.place, row.stamp.when, level)
                 }
-                _ => true,
-            });
-        }
-        if *t == core_scope::TABLE_RELEASE {
-            let level = viewer_row_level(view, key, row);
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_place_at_in(Some(view), &row.place, row.stamp.when, level)
-                    } else {
-                        !n.narrowing_blocks_place_at_in(view, &row.place, row.stamp.when, level)
-                    }
-                }
-                _ => true,
             });
         }
         if !t.is_under(&MEMORY)
@@ -2874,25 +2056,39 @@ impl NarrowedView {
             && (!kind.readers.is_undeclared()
                 || self.tables.kinds.owner_of(&row.kind) != Some(&core_pack::CORE))
         {
-            let rule = if kind.readers.is_undeclared()
-                && core_memory::holders_of(view, key).is_some()
-            {
-                ReaderRule::Holders
-            } else {
-                kind.readers
-            };
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => {
-                    if self.core_rows_seen_by_every_reader {
-                        n.admits_plain_row_in(view, rule, key, row)
-                    } else {
-                        !n.narrowing_blocks_plain_row_in(view, rule, key, row)
-                    }
+            let rule =
+                if kind.readers.is_undeclared() && core_memory::holders_of(view, key).is_some() {
+                    ReaderRule::Holders
+                } else {
+                    kind.readers
+                };
+            return narrowed.all(|n| {
+                if self.core_rows_seen_by_every_reader {
+                    n.admits_plain_row_in(view, rule, key, row)
+                } else {
+                    !n.narrowing_blocks_plain_row_in(view, rule, key, row)
                 }
-                _ => true,
             });
         }
         true
+    }
+
+    fn core_held_for(&self, at: usize) -> HeldFor {
+        if at > 0 && self.is_pack(at) && !self.is_pack(0) {
+            HeldFor::Caller
+        } else {
+            HeldFor::Itself
+        }
+    }
+
+    /// A pack on a person's call retains the caller's identity. Only a job
+    /// reading its own kind, with no other reader, may act for the holder.
+    pub(super) fn own_kind_held_for(&self, at: usize) -> HeldFor {
+        if self.is_pack(at) && self.is_own_pack_alone() {
+            HeldFor::OwnJob
+        } else {
+            self.core_held_for(at)
+        }
     }
 
     fn held_for_in(
@@ -2903,13 +2099,11 @@ impl NarrowedView {
         key: &RowKey,
         row: &Row,
     ) -> HeldFor {
-        if !self.is_pack(at) {
-            return HeldFor::Itself;
+        let against = self.own_kind_held_for(at);
+        if against != HeldFor::OwnJob {
+            return against;
         }
-        if at > 0 && !self.is_pack(0) {
-            return HeldFor::Caller;
-        }
-        let alone = self.is_own_pack_alone();
+        // A posting belongs to the pack of its target, not the index table.
         let named = if key.table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(&key.table) {
             core_memory::index::entry_of(key, row).map(|of| of.row)
         } else {
@@ -2923,24 +2117,21 @@ impl NarrowedView {
         } else {
             Some(row.kind.clone())
         };
-        if alone && kind.is_some_and(|kind| self.tables.kinds.owner_of(&kind) == Some(pack)) {
+        if kind.is_some_and(|kind| self.tables.kinds.owner_of(&kind) == Some(pack)) {
             HeldFor::OwnJob
         } else {
             HeldFor::Itself
         }
     }
 
-    fn field_admits_in(&self, view: &dyn View, pack: &Name, key: &RowKey, row: &Row) -> bool {
+    fn field_admits_in(&self, read: RowRead<'_>, pack: &Name, key: &RowKey, row: &Row) -> bool {
+        let view = read.rows();
         row.readers.is_none() || {
-            let values: Vec<ScopeValue> = self
-                .readers
-                .iter()
-                .map(|reader| reader.value_for_row_in(view, key, row))
-                .collect();
+            let values = self.values_for_row_in(view, key, row);
             if values.is_empty() {
                 return false;
             }
-            if let Some(writer) = self.heard_row_writer_with(key, row, None) {
+            if let Some(writer) = self.heard_row_writer_with(key, row, read.heard()) {
                 let writer_scope = writer.value_for_row_in(view, key, row);
                 return values.iter().all(|value| {
                     core_memory::readers_field_admits_as(view, value, &writer_scope, row)
@@ -2961,60 +2152,21 @@ impl NarrowedView {
         }
     }
 
-    fn viewer_tier_b_disclosure_in(
-        &self,
-        raw_base: &Snapshot,
-        key: &RowKey,
-        row: &Row,
-    ) -> Option<&ViewerDisclosure> {
-        let vd = self.viewer_disclosure.as_deref()?;
-        if vd.profile != core_scope::disclosure::DisclosureProfile::OwnerPresentTierB
-            || !vd.has_proved_owner()
-        {
-            return None;
-        }
-        let mut active = BTreeSet::new();
-        let mut proved = BTreeSet::new();
-        if !self.row_is_proved_tier_b_in(raw_base, key, row, 0, &mut active, &mut proved) {
-            return None;
-        }
-        let (target_key, target_place, target_when, target_level) =
-            Self::viewer_tier_b_target(raw_base, key, row);
-        let mut worlds = BTreeSet::new();
-        worlds.insert(row.place.world);
-        worlds.insert(target_place.world);
-        add_source_worlds(raw_base, key, &mut worlds);
-        if let Some(ref tk) = target_key {
-            add_source_worlds(raw_base, tk, &mut worlds);
-        }
-        let verdict = vd
-            .clamp_for_target(
-                Some(raw_base),
-                &worlds,
-                &[(target_place, target_when, target_level)],
-            )
-            .admits_row(
-                core_scope::disclosure::DisclosureSurface::ViewerRead,
-                core_scope::disclosure::Tier::B,
-                &target_place,
-                target_when,
-                target_level,
-            );
-        (verdict.admitted && verdict.presence_notice).then_some(vd)
-    }
-
+    // TRIAL[gate-j7c-1]: a count is withheld from a writer who sees its partition only through a window (Memory's rule), so that writer's upkeep expects it absent and every later put in the partition is refused `gate.stale`, which also tells him a hidden count exists; who keeps a shared count for such a writer is open.
+    // TRIAL[gate-g3-29]: Memory's moves, run by a pack's body over this view, cannot see the erase mark of a row the caller may not see (ME-4: an erased id never comes back); the commit must check a body's Memory batch against the whole view.
     fn memory_admits_in(
         &self,
-        view: &dyn View,
+        read: RowRead<'_>,
         reader: &Reader,
         held: HeldFor,
         key: &RowKey,
         row: &Row,
     ) -> bool {
+        let view = read.rows();
         let t = &key.table;
         if content(t) {
             let scope = reader.value_for_row_in(view, key, row);
-            if let Some(writer) = self.heard_row_writer_with(key, row, None) {
+            if let Some(writer) = self.heard_row_writer_with(key, row, read.heard()) {
                 let writer_scope = writer.value_for_row_in(view, key, row);
                 return core_memory::read_row_for_its_caller(view, &scope, &writer_scope, key)
                     .is_some();
@@ -3034,13 +2186,9 @@ impl NarrowedView {
             };
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
-            return core_memory::keys::entity_of_document_key(key)
-                .is_some_and(|entity| self.document_admits_in_view(view, reader, held, entity));
+            return self.document_admits(read, reader, held, key);
         }
-        if *t == core_memory::shapes::TABLE_LINEAGE
-            || *t == core_memory::shapes::TABLE_MARK
-            || *t == core_memory::shapes::TABLE_ARCHIVED
-        {
+        if side_table(t) {
             let Some(about) = core_memory::keys::row_of_side_key(key) else {
                 return false;
             };
@@ -3048,13 +2196,13 @@ impl NarrowedView {
                 return false;
             }
             return match view.get(&about) {
-                Some(about_row) => self.memory_admits_in(view, reader, held, &about, &about_row),
+                Some(about_row) => self.memory_admits_in(read, reader, held, &about, &about_row),
                 None => {
                     *t == core_memory::shapes::TABLE_MARK
                         && about.table == core_memory::shapes::TABLE_DOCUMENT
-                        && core_memory::keys::entity_of_document_key(&about).is_some_and(|entity| {
-                            self.document_admits_in_view(view, reader, held, entity)
-                        })
+                        // A purged edit leaves a mark. The reader gets the mark
+                        // only with the whole document, sanitized by handed().
+                        && self.document_admits(read, reader, held, &about)
                 }
             };
         }
@@ -3064,19 +2212,15 @@ impl NarrowedView {
             };
             if *t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW {
                 return view.get(&of.row).is_some_and(|about_row| {
-                    self.memory_admits_in(view, reader, held, &of.row, &about_row)
+                    self.memory_admits_in(read, reader, held, &of.row, &about_row)
                 });
             }
-            let lineage = core_memory::lineage_held(view, &of.row);
-            if matches!(lineage, core_memory::Held::Unreadable)
-                || core_memory::is_held(view, &of.row)
-                || view.get(&of.row).is_some_and(|r| r.readers.is_some())
-            {
+            let now = self.index_row_now(read, &of.row);
+            if !now.reads_now {
                 return false;
             }
-            let names_kept = core_memory::kept_readers::names_kept(&of.row, &lineage);
             let value = reader.value_for_index_entry_in(view, &of);
-            let roster_ok = !names_kept
+            let roster_ok = !now.names_kept
                 || match held {
                     HeldFor::Caller => self
                         .readers
@@ -3092,52 +2236,138 @@ impl NarrowedView {
         false
     }
 
-    fn plain_row_admits_in(
+    fn gives_in(&self, rows: &dyn View, base: &Snapshot, key: &RowKey, row: &Row) -> bool {
+        self.judge_row(RowRead::Probe { base, rows }, &self.body, key, row)
+    }
+
+    fn judge_row(&self, read: RowRead<'_>, body: &BodyOf, key: &RowKey, row: &Row) -> bool {
+        // Only the Memory door may disclose a document version after admitting the document.
+        if key.table == core_memory::index::TABLE_DOC_HEAD
+            || !self.run_sight_admits_row_in(read, body, key, row)
+        {
+            return false;
+        }
+        let view = read.rows();
+        let BodyOf::Pack(pack) = body else {
+            return (!self.core_rows_seen_by_every_reader
+                || (self.core_field_admits_in(view, key, row)
+                    && self.sees_reading_in(
+                        view,
+                        &row.place,
+                        row.stamp.when,
+                        level_of(view, key, row),
+                    )
+                    && self.core_memory_admits_in(read, key, row)))
+                && self.core_narrowed_admits_in(view, key, row);
+        };
+
+        // A helper may borrow a pack's reader rules but never its own-job exception.
+        let own = self.own_pack_or(pack);
+        if !self.field_admits_in(read, own, key, row) {
+            return false;
+        }
+        if key.table.is_under(&MEMORY) {
+            let tier_b = self.viewer_tier_b_disclosure_in(read.base(), key, row);
+            return !self.readers.is_empty()
+                && self.readers.iter().enumerate().all(|(at, reader)| {
+                    if tier_b.is_some_and(|vd| !vd.judges_tier_b(at, reader)) {
+                        return true;
+                    }
+                    let held = self.held_for_in(view, at, own, key, row);
+                    self.memory_admits_in(read, reader, held, key, row)
+                });
+        }
+
+        let Some(owner) = self.tables.kinds.owner_of(&row.kind) else {
+            return false;
+        };
+        if !key.table.is_under(owner) {
+            return false;
+        }
+        let Some(kind) = self.tables.kinds.get(&row.kind) else {
+            return false;
+        };
+        if owner != pack {
+            return matches!(
+                kind.readers,
+                ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources
+            ) && self
+                .tables
+                .hears
+                .get(pack)
+                .is_some_and(|heard| heard.contains(&row.kind))
+                && self.plain_row_admits_in(read, None, kind, key, row);
+        }
+        if !kind.readers.is_undeclared() {
+            return self.plain_row_admits_in(read, Some(own), kind, key, row);
+        }
+        self.undeclared_row_admits(read, kind, key, row)
+    }
+
+    /// A pack's private table has no declared reader rule. A seal, holder list
+    /// or kept source still imposes a floor, even for the pack's own job.
+    fn undeclared_row_admits(
         &self,
-        view: &dyn View,
-        raw_base: &Snapshot,
-        kind: &core_rows::store::KindDecl,
+        read: RowRead<'_>,
+        kind: &KindDecl,
         key: &RowKey,
         row: &Row,
     ) -> bool {
-        let values: Vec<ScopeValue> = self
+        let view = read.rows();
+        if matches!(
+            core_memory::word_band::mark_state(view, key),
+            core_memory::word_band::MarkState::Redacted
+                | core_memory::word_band::MarkState::Unproved
+        ) {
+            return false;
+        }
+        let lineage = core_memory::lineage_held(view, key);
+        if matches!(lineage, core_memory::Held::Unreadable) {
+            return false;
+        }
+        let rule = if core_memory::holders_of(view, key).is_some() {
+            ReaderRule::Holders
+        } else if matches!(&lineage, core_memory::Held::Lineage(lin) if lin.sealed.is_some())
+            || core_memory::kept_readers::names_kept(key, &lineage)
+        {
+            ReaderRule::AnyoneInThePlace
+        } else {
+            return true;
+        };
+        let declared =
+            KindDecl::new(kind.name.clone(), kind.table.clone(), kind.shape).read_by(rule);
+        self.plain_row_admits_in(read, None, &declared, key, row)
+    }
+
+    fn plain_row_admits_in(
+        &self,
+        read: RowRead<'_>,
+        own: Option<&Name>,
+        kind: &KindDecl,
+        key: &RowKey,
+        row: &Row,
+    ) -> bool {
+        let view = read.rows();
+        let values: Vec<_> = self
             .readers
             .iter()
             .map(|reader| reader.value_for_plain_row_in(view, kind.readers, key, row))
             .collect();
-        if let Some(vd) = self.viewer_tier_b_disclosure_in(raw_base, key, row) {
-            let mut refs = Vec::with_capacity(values.len());
-            let mut packs = Vec::with_capacity(values.len());
-            for (at, (reader, value)) in self.readers.iter().zip(&values).enumerate() {
-                if at < vd.holders.len() || vd.is_proved_owner_id(reader.id()) {
-                    refs.push(value);
-                    packs.push(self.is_pack(at));
-                }
-            }
-            return core_memory::plain_row_shown_to_with_packs(view, kind, key, row, &refs, &packs);
-        }
-        let refs: Vec<&ScopeValue> = values.iter().collect();
-        core_memory::lineage::admitted_plain_row(view, kind, key, row, &refs, &self.packs).is_some()
-    }
-
-    fn plain_row_admits_own_in(
-        &self,
-        view: &dyn View,
-        raw_base: &Snapshot,
-        pack: &Name,
-        kind: &core_rows::store::KindDecl,
-        key: &RowKey,
-        row: &Row,
-    ) -> bool {
-        if self.is_own_pack_alone()
-            && self.viewer_tier_b_disclosure_in(raw_base, key, row).is_none()
-            && matches!(self.held_for_in(view, 0, pack, key, row), HeldFor::OwnJob)
-        {
-            let values: Vec<ScopeValue> = self
+        if let Some(vd) = self.viewer_tier_b_disclosure_in(read.base(), key, row) {
+            let (refs, packs): (Vec<_>, Vec<_>) = self
                 .readers
                 .iter()
-                .map(|reader| reader.value_for_plain_row_in(view, kind.readers, key, row))
-                .collect();
+                .zip(&values)
+                .enumerate()
+                .filter(|(at, (reader, _))| vd.judges_tier_b(*at, reader))
+                .map(|(at, (_, value))| (value, self.is_pack(at)))
+                .unzip();
+            return core_memory::plain_row_shown_to_with_packs(view, kind, key, row, &refs, &packs);
+        }
+        if let Some(pack) = own
+            && self.is_own_pack_alone()
+            && self.held_for_in(view, 0, pack, key, row) == HeldFor::OwnJob
+        {
             return !values.is_empty()
                 && values.iter().all(|value| {
                     core_memory::plain_row_shown_to_acting_for_its_holder(
@@ -3145,118 +2375,21 @@ impl NarrowedView {
                     )
                 });
         }
-        self.plain_row_admits_in(view, raw_base, kind, key, row)
-    }
-
-    fn gives_in(&self, view: &dyn View, raw_base: &Snapshot, key: &RowKey, row: &Row) -> bool {
-        if key.table == core_memory::index::TABLE_DOC_HEAD {
+        let refs: Vec<_> = values.iter().collect();
+        let Some(reading) =
+            core_memory::lineage::admitted_plain_row(view, kind, key, row, &refs, &self.packs)
+        else {
             return false;
+        };
+        if matches!(read, RowRead::Live { .. })
+            && let Some(readings) = self.counted_plain.borrow_mut().as_mut()
+            && !core_memory::shapes::is_content_table(&key.table)
+            && core_memory::keys::row_of_side_key(key).is_none()
+            && !key.table.is_under(&INDEX_PREFIX)
+        {
+            readings.insert(key.clone(), reading);
         }
-        if !self.run_sight_admits_row_in(view, raw_base, &self.body, key, row) {
-            return false;
-        }
-        match &self.body {
-            BodyOf::Core => {
-                (!self.core_rows_seen_by_every_reader
-                    || (self.core_field_admits_in(view, key, row)
-                        && self.sees_reading_in(
-                            view,
-                            &row.place,
-                            row.stamp.when,
-                            level_of_in(view, key, row),
-                        )
-                        && self.core_memory_admits_in(view, key, row)))
-                    && self.core_narrowed_admits_in(view, key, row)
-            }
-            BodyOf::Pack(pack) if !self.field_admits_in(view, self.own_pack_or(pack), key, row) => {
-                false
-            }
-            BodyOf::Pack(pack) => {
-                let own = self.own_pack_or(pack);
-                if key.table.is_under(&MEMORY) {
-                    let tier_b_vd = self.viewer_tier_b_disclosure_in(raw_base, key, row);
-                    !self.readers.is_empty()
-                        && self.readers.iter().enumerate().all(|(at, r)| {
-                            if let Some(vd) = tier_b_vd
-                                && at >= vd.holders.len()
-                                && !vd.is_proved_owner_id(r.id())
-                            {
-                                return true;
-                            }
-                            self.memory_admits_in(
-                                view,
-                                r,
-                                self.held_for_in(view, at, own, key, row),
-                                key,
-                                row,
-                            )
-                        })
-                } else if self.tables.kinds.owner_of(&row.kind) == Some(pack) {
-                    key.table.is_under(pack)
-                        && self.tables.kinds.get(&row.kind).is_some_and(|kind| {
-                            if !kind.readers.is_undeclared() {
-                                return self
-                                    .plain_row_admits_own_in(view, raw_base, own, kind, key, row);
-                            }
-                            if matches!(
-                                core_memory::word_band::mark_state(view, key),
-                                core_memory::word_band::MarkState::Redacted
-                                    | core_memory::word_band::MarkState::Unproved
-                            ) {
-                                return false;
-                            }
-                            let lineage = core_memory::lineage_held(view, key);
-                            if matches!(lineage, core_memory::Held::Unreadable) {
-                                return false;
-                            }
-                            let has_seal = matches!(
-                                &lineage,
-                                core_memory::Held::Lineage(lin) if lin.sealed.is_some()
-                            );
-                            let has_holders = core_memory::holders_of(view, key).is_some();
-                            let has_kept = core_memory::kept_readers::names_kept(key, &lineage);
-                            if has_seal || has_holders || has_kept {
-                                let synthetic = core_rows::store::KindDecl::new(
-                                    kind.name.clone(),
-                                    kind.table.clone(),
-                                    kind.shape,
-                                )
-                                .read_by(if has_holders {
-                                    ReaderRule::Holders
-                                } else {
-                                    ReaderRule::AnyoneInThePlace
-                                });
-                                return self
-                                    .plain_row_admits_in(view, raw_base, &synthetic, key, row);
-                            }
-                            true
-                        })
-                } else {
-                    let heard = self
-                        .tables
-                        .hears
-                        .get(pack)
-                        .is_some_and(|kinds| kinds.contains(&row.kind));
-                    let in_its_packs_table = self
-                        .tables
-                        .kinds
-                        .owner_of(&row.kind)
-                        .is_some_and(|owner| key.table.is_under(owner));
-                    let shared = |rule: &ReaderRule| {
-                        matches!(
-                            rule,
-                            ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources
-                        )
-                    };
-                    heard
-                        && in_its_packs_table
-                        && self.tables.kinds.get(&row.kind).is_some_and(|kind| {
-                            shared(&kind.readers)
-                                && self.plain_row_admits_in(view, raw_base, kind, key, row)
-                        })
-                }
-            }
-        }
+        true
     }
 
     fn callers_value_in(
@@ -3274,7 +2407,15 @@ impl NarrowedView {
             .map(|(reader, _)| reader.value_for_row_in(view, key, row))
             .collect();
         let (caller, others) = judges.split_first()?;
-        if !self.run_sight_admits_row_in(view, raw_base, &self.body, key, row) {
+        if !self.run_sight_admits_row_in(
+            RowRead::Probe {
+                base: raw_base,
+                rows: view,
+            },
+            &self.body,
+            key,
+            row,
+        ) {
             return Some(ScopeValue::nothing(caller.reader, caller.at));
         }
         if !others.is_empty() {
@@ -3341,38 +2482,9 @@ impl NarrowedView {
         } else {
             core_scope::reader::met_into_one(caller, others)
         };
-        let Some(state) = self.run_sight.as_deref() else {
-            return Some(combined);
-        };
-        let frozen: Vec<ScopeValue> = state
-            .sight
-            .frozen_readers
-            .iter()
-            .map(|fr| fr.as_reader().value_for_row_in(view, key, row))
-            .collect();
-        let met = if frozen.is_empty() {
-            combined
-        } else {
-            core_scope::reader::met_into_one(&combined, &frozen)
-        };
-        let Some(allowed) = &state.sight.places else {
-            return Some(met);
-        };
-        let mut narrowed_sights = Vec::new();
-        for sight in met.sights {
-            for place in allowed {
-                if let Some(inter) = sight.place.stricter(place) {
-                    narrowed_sights.push(Sight {
-                        place: inter,
-                        window: sight.window,
-                        floor: sight.floor,
-                    });
-                }
-            }
-        }
-        Some(ScopeValue {
-            sights: narrowed_sights,
-            ..met
+        Some(match self.run_sight.as_deref() {
+            Some(state) => state.sight.narrow_scope_for_row(view, key, row, combined),
+            None => combined,
         })
     }
 
@@ -3569,78 +2681,21 @@ impl NarrowedView {
         if !core_rows::store::is_search_index_table(table) {
             return true;
         }
-        let staged_map: BTreeMap<Vec<u8>, StagedEntry> = match staged {
-            Some(s) => s.staged_scan(table, prefix).into_iter().collect(),
-            None => BTreeMap::new(),
-        };
-        let mut staged_puts = staged_map
-            .iter()
-            .filter_map(|(k, e)| match e {
-                StagedEntry::Put(r) => Some((k.clone(), r.clone())),
-                StagedEntry::Delete => None,
-            })
-            .peekable();
+        let mut pending = Pending::scan(staged, table, prefix);
         let cache = RefCell::new(HashMap::new());
         let mut on_row = |_, row: Row| each(row);
-
         if self.ends.borrow().is_none() {
-            let base_rows = self.base.borrow().scan(table, prefix);
-            let merged = if staged_map.is_empty() {
-                base_rows
-            } else {
-                let mut out = Vec::with_capacity(base_rows.len() + staged_map.len());
-                for (bk, brow) in base_rows {
-                    while let Some((sk, _)) = staged_puts.peek() {
-                        if sk.as_slice() < bk.as_slice() {
-                            out.push(staged_puts.next().unwrap());
-                        } else {
-                            break;
-                        }
-                    }
-                    if staged_map.contains_key(&bk) {
-                        if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
-                            out.push(staged_puts.next().unwrap());
-                        }
-                    } else {
-                        out.push((bk, brow));
-                    }
-                }
-                out.extend(staged_puts);
-                out
-            };
+            let merged = pending.merge(self.base.borrow().scan(table, prefix));
             self.emit_probe_batch(staged, table, merged, &cache, &mut on_row);
             return true;
         }
-
-        let whole = self.scan_pages_in_time(table, prefix, |base_rows| {
-            let batch = if staged_map.is_empty() {
-                base_rows
-            } else {
-                let mut out = Vec::with_capacity(base_rows.len());
-                for (bk, brow) in base_rows {
-                    while let Some((sk, _)) = staged_puts.peek() {
-                        if sk.as_slice() < bk.as_slice() {
-                            out.push(staged_puts.next().unwrap());
-                        } else {
-                            break;
-                        }
-                    }
-                    if staged_map.contains_key(&bk) {
-                        if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
-                            out.push(staged_puts.next().unwrap());
-                        }
-                    } else {
-                        out.push((bk, brow));
-                    }
-                }
-                out
-            };
-            self.emit_probe_batch(staged, table, batch, &cache, &mut on_row);
+        let whole = self.scan_pages_in_time(table, prefix, |rows| {
+            self.emit_probe_batch(staged, table, pending.page(rows), &cache, &mut on_row);
         });
         if !whole {
             return false;
         }
-        let remaining: Vec<(Vec<u8>, Row)> = staged_puts.collect();
+        let remaining: Vec<_> = pending.remaining().collect();
         for chunk in remaining.chunks(ROWS_A_LOOK) {
             if self.past_deadline() {
                 return false;
@@ -3659,41 +2714,8 @@ impl NarrowedView {
         if !core_rows::store::is_search_index_table(table) {
             return Vec::new();
         }
-        let staged_map: BTreeMap<Vec<u8>, StagedEntry> = match staged {
-            Some(s) => s.staged_scan(table, prefix).into_iter().collect(),
-            None => BTreeMap::new(),
-        };
-        let base_rows = self.base.borrow().scan(table, prefix);
-        let merged = if staged_map.is_empty() {
-            base_rows
-        } else {
-            let mut staged_puts = staged_map
-                .iter()
-                .filter_map(|(k, e)| match e {
-                    StagedEntry::Put(r) => Some((k.clone(), r.clone())),
-                    StagedEntry::Delete => None,
-                })
-                .peekable();
-            let mut out = Vec::with_capacity(base_rows.len() + staged_map.len());
-            for (bk, brow) in base_rows {
-                while let Some((sk, _)) = staged_puts.peek() {
-                    if sk.as_slice() < bk.as_slice() {
-                        out.push(staged_puts.next().unwrap());
-                    } else {
-                        break;
-                    }
-                }
-                if staged_map.contains_key(&bk) {
-                    if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
-                        out.push(staged_puts.next().unwrap());
-                    }
-                } else {
-                    out.push((bk, brow));
-                }
-            }
-            out.extend(staged_puts);
-            out
-        };
+        let merged =
+            Pending::scan(staged, table, prefix).merge(self.base.borrow().scan(table, prefix));
         let cache = RefCell::new(HashMap::new());
         let mut out = Vec::new();
         let mut on_row = |k: Vec<u8>, row: Row| out.push((k, row));
@@ -3712,28 +2734,7 @@ impl NarrowedView {
         if !core_rows::store::is_search_index_table(table) || limit == 0 {
             return Vec::new();
         }
-        let staged_map: BTreeMap<Vec<u8>, StagedEntry> = match staged {
-            Some(s) => {
-                let shared = match to {
-                    Some(hi) => from.iter().zip(hi).take_while(|(a, b)| a == b).count(),
-                    None => 0,
-                };
-                s.staged_scan(table, &from[..shared])
-                    .into_iter()
-                    .filter(|(k, _)| {
-                        k.as_slice() >= from && to.is_none_or(|hi| k.as_slice() < hi)
-                    })
-                    .collect()
-            }
-            None => BTreeMap::new(),
-        };
-        let mut staged_puts = staged_map
-            .iter()
-            .filter_map(|(k, e)| match e {
-                StagedEntry::Put(r) => Some((k.clone(), r.clone())),
-                StagedEntry::Delete => None,
-            })
-            .peekable();
+        let mut pending = Pending::range(staged, table, from, to);
         let cache = RefCell::new(HashMap::new());
         let mut out = Vec::new();
         let mut cursor = from.to_vec();
@@ -3750,28 +2751,7 @@ impl NarrowedView {
             cursor.clone_from(last);
             cursor.push(0);
             let ended = rows.len() < take;
-            let batch = if staged_map.is_empty() {
-                rows
-            } else {
-                let mut merged = Vec::with_capacity(rows.len());
-                for (bk, brow) in rows {
-                    while let Some((sk, _)) = staged_puts.peek() {
-                        if sk.as_slice() < bk.as_slice() {
-                            merged.push(staged_puts.next().unwrap());
-                        } else {
-                            break;
-                        }
-                    }
-                    if staged_map.contains_key(&bk) {
-                        if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
-                            merged.push(staged_puts.next().unwrap());
-                        }
-                    } else {
-                        merged.push((bk, brow));
-                    }
-                }
-                merged
-            };
+            let batch = pending.page(rows);
             let mut on_row = |k: Vec<u8>, row: Row| {
                 if out.len() < limit {
                     out.push((k, row));
@@ -3784,7 +2764,7 @@ impl NarrowedView {
             window = window.saturating_mul(2);
         }
         if out.len() < limit {
-            let remaining: Vec<(Vec<u8>, Row)> = staged_puts.collect();
+            let remaining = pending.remaining().collect();
             let mut on_row = |k: Vec<u8>, row: Row| {
                 if out.len() < limit {
                     out.push((k, row));
@@ -3792,126 +2772,7 @@ impl NarrowedView {
             };
             self.emit_probe_batch(staged, table, remaining, &cache, &mut on_row);
         }
-        out.truncate(limit);
         out
-    }
-
-    /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
-    /// mark, its archive mark) are given where the row they are about is given, because Memory's
-    /// own moves read them through the view the body hands on (`lineage_for` reads a source's
-    /// lineage and marks). An index row is given by Memory's own rule for a body's view,
-    /// `core_memory::index::entry_admitted`: an entry of one row where the reader may see that row
-    /// by the marks the entry carries, a shared count only where the reader sees its whole
-    /// partition (memory-21). So `narrowed::plain_search` is exact for the body, and Memory's index
-    /// upkeep, which reads the count through this view and expects it as read, sees the count it
-    /// will write over (notes-19, notes-21).
-    // TRIAL[gate-j7c-1]: a count is withheld from a writer who sees its partition only through a window (Memory's rule), so that writer's upkeep expects it absent and every later put in the partition is refused `gate.stale`, which also tells him a hidden count exists; who keeps a shared count for such a writer is open.
-    // TRIAL[gate-g3-29]: Memory's moves, run by a pack's body over this view, cannot see the erase mark of a row the caller may not see (ME-4: an erased id never comes back); the commit must check a body's Memory batch against the whole view.
-    fn memory_admits_with_heard(
-        &self,
-        reader: &Reader,
-        held: HeldFor,
-        key: &RowKey,
-        row: &Row,
-        extra: Option<&crate::types::HeardRow>,
-    ) -> bool {
-        let t = &key.table;
-        if content(t) {
-            let base = self.base.borrow();
-            let scope = reader.value_for_row_in(&*base, key, row);
-            if let Some(writer) = self.heard_row_writer_with(key, row, extra) {
-                let writer_scope = writer.value_for_row_in(&*base, key, row);
-                return core_memory::read_row_for_its_caller(&*base, &scope, &writer_scope, key)
-                    .is_some();
-            }
-            // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it. A
-            // pack's Grant on a person's way is asked the holders term against that caller, never skipped.
-            return match held {
-                HeldFor::Itself => {
-                    core_memory::read_row_by_one_reader(&*base, &scope, key).is_some()
-                }
-                HeldFor::Caller => self
-                    .readers
-                    .first()
-                    .map(|caller| caller.value_for_row_in(&*base, key, row))
-                    .is_some_and(|caller| {
-                        core_memory::read_row_for_its_caller(&*base, &scope, &caller, key).is_some()
-                    }),
-                HeldFor::OwnJob => {
-                    core_memory::read_row_acting_for_its_holder(&*base, &scope, key).is_some()
-                }
-            };
-        }
-        if *t == core_memory::shapes::TABLE_DOCUMENT {
-            return self.document_admits(reader, held, key);
-        }
-        if *t == core_memory::shapes::TABLE_LINEAGE
-            || *t == core_memory::shapes::TABLE_MARK
-            || *t == core_memory::shapes::TABLE_ARCHIVED
-        {
-            let Some(about) = core_memory::keys::row_of_side_key(key) else {
-                return false;
-            };
-            if !core_memory::shapes::is_content_table(&about.table) {
-                return false;
-            }
-            let stands = self.base.borrow().get(&about);
-            return match stands {
-                Some(about_row) => {
-                    self.memory_admits_with_heard(reader, held, &about, &about_row, extra)
-                }
-                // The text line's pass 5 (HIGH): the mark of a document row an erase PURGED is given where the
-                // document is, so the text layer reads the erase of an old-door edit and keeps the operations hung
-                // on it (`core_memory::text_ops`). A mark tells that a key was erased, never a word of its row.
-                None => {
-                    *t == core_memory::shapes::TABLE_MARK
-                        && about.table == core_memory::shapes::TABLE_DOCUMENT
-                        && self.document_admits(reader, held, &about)
-                }
-            };
-        }
-        if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
-            // The entry's body is read once for every rule below. A row that does not read as an entry of one row (a
-            // shared count, a node of the vector graph, a body that does not decode) is given to no one.
-            let Some(of) = core_memory::index::entry_of(key, row) else {
-                return false;
-            };
-            // Row hole-list-index: Memory's order by time files every entity row, a held row and a sealed one too. Its
-            // entries are given where the row is given, as a side row is (so the move that edits or takes the row out
-            // reads the entries it replaces: the writer of a sealed row opens it, and so its entries), and to no one
-            // else. Memory's own read of the order reads each row an entry names back through this view.
-            if *t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW {
-                let stands = self.base.borrow().get(&of.row);
-                return stands.is_some_and(|about_row| {
-                    self.memory_admits_with_heard(reader, held, &of.row, &about_row, extra)
-                });
-            }
-            // The entry carries the marks of its write. The row's lineage is read as it stands NOW, on the base
-            // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
-            // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
-            // A held row (`ReaderRule::Holders`; a list stands, or its kind declares it) has no entry in a shared index:
-            // none is given, whoever wrote one (an entry made before its kind turned `Holders` included).
-            // What the row as it stands says is the same for every reader: read once per row and act.
-            let now = self.index_row_now(&of.row);
-            if !now.reads_now {
-                return false;
-            }
-            let base = self.base.borrow();
-            let value = reader.value_for_index_entry_in(&*base, &of);
-            let roster_ok = !now.names_kept
-                || match held {
-                    HeldFor::Caller => self
-                        .readers
-                        .first()
-                        .map(|caller| caller.value_for_index_entry_in(&*base, &of))
-                        .is_some_and(|caller| {
-                            core_memory::kept_readers::roster_admits_row(&*base, &caller, &of.row)
-                        }),
-                    _ => core_memory::kept_readers::roster_admits_row(&*base, &value, &of.row),
-                };
-            return of.admitted(&value) && roster_ok;
-        }
-        false
     }
 
     /// `given` for the document of `entity`, asked once per act (again after an inner commit, and while a sum this
@@ -4142,14 +3003,17 @@ impl NarrowedView {
 
     /// [`IndexRowNow`] of the row at `row` on the base snapshot, kept for the act. While a sum this view will keep is
     /// computed it is read again, so the tables the sum was read from are noted whole ([`View::kept`]).
-    fn index_row_now(&self, row: &RowKey) -> IndexRowNow {
-        let summing = self.summing.borrow().is_some();
-        if !summing && let Some(now) = self.index_rows_now.borrow().get(row) {
+    fn index_row_now(&self, read: RowRead<'_>, row: &RowKey) -> IndexRowNow {
+        let live = matches!(read, RowRead::Live { .. });
+        if live
+            && self.summing.borrow().is_none()
+            && let Some(now) = self.index_rows_now.borrow().get(row)
+        {
             return *now;
         }
         let now = {
-            let base = self.base.borrow();
-            let lineage = core_memory::lineage_held(&*base, row);
+            let base = read.rows();
+            let lineage = core_memory::lineage_held(base, row);
             let mut now = IndexRowNow {
                 reads_now: !matches!(lineage, core_memory::Held::Unreadable)
                     && !core_memory::is_held(&*base, row),
@@ -4160,7 +3024,9 @@ impl NarrowedView {
             }
             now
         };
-        self.index_rows_now.borrow_mut().insert(row.clone(), now);
+        if live {
+            self.index_rows_now.borrow_mut().insert(row.clone(), now);
+        }
         now
     }
 
@@ -4604,7 +3470,7 @@ impl NarrowedView {
         if let Some((k, row)) = rows.first() {
             let key = RowKey::new(table.clone(), k.clone());
             for (at, reader) in self.readers.iter().enumerate() {
-                let held = self.held_for(at, pack, &key, row);
+                let held = self.held_for_in(&*base, at, pack, &key, row);
                 self.document_admits_over_scan(&once, reader, held, entity);
             }
         }
@@ -5474,32 +4340,7 @@ pub fn version_text(
 /// handed in at the unstamped band ("absence never reads public"); a body of Memory that does not
 /// decode at the strictest.
 // TRIAL[gate-g3-3]: Memory's `level_of` is private to Memory; the view reads the band from Memory's public body types itself.
-fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
-    let t = &key.table;
-    let read = if *t == core_rows::memory::TABLE_ENTITY {
-        row.read::<EntityBody>().map(|b| b.level)
-    } else if *t == core_rows::memory::TABLE_RECORD {
-        row.read::<RecordBody>().map(|b| b.level)
-    } else if *t == core_rows::memory::TABLE_CLAIM {
-        row.read::<ClaimBody>().map(|b| b.level)
-    } else if *t == core_memory::shapes::TABLE_EDGE {
-        row.read::<EdgeBody>().map(|b| b.level)
-    } else if *t == core_memory::shapes::TABLE_DOCUMENT {
-        // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
-        core_memory::level_of(base, key, row)
-    } else if t.is_under(&INDEX_PREFIX) && *t != core_memory::index::TABLE_VECTOR_NODE {
-        // An index entry carries the band of the row (or partition) it indexes; an unreadable entry fails closed.
-        core_memory::level_of(base, key, row)
-    } else if let Some(band) = core_rows::conversation::stamped_level(t, &row.body) {
-        // Need G50: a conversation's row at the band its keeper stamped.
-        return band;
-    } else {
-        return word_sources::plain_row_level(base, key, row);
-    };
-    read.unwrap_or(u8::MAX)
-}
-
-fn level_of_in(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
+fn level_of(base: &dyn View, key: &RowKey, row: &Row) -> u8 {
     let t = &key.table;
     let read = if *t == core_rows::memory::TABLE_ENTITY {
         row.read::<EntityBody>().map(|b| b.level)
@@ -5512,15 +4353,12 @@ fn level_of_in(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_DOCUMENT
         || (t.is_under(&INDEX_PREFIX) && *t != core_memory::index::TABLE_VECTOR_NODE)
     {
-        core_memory::level_of(view, key, row)
+        core_memory::level_of(base, key, row)
     } else if let Some(band) = core_rows::conversation::stamped_level(t, &row.body) {
+        // Need G50: a conversation's row at the band its keeper stamped.
         return band;
     } else {
-        return match core_memory::word_band::plain_band_of(view, key, row) {
-            core_memory::word_band::PlainBand::Stamped(band) => band,
-            core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
-            core_memory::word_band::PlainBand::Unproved => level::SEALED,
-        };
+        return word_sources::plain_row_level(base, key, row);
     };
     read.unwrap_or(u8::MAX)
 }

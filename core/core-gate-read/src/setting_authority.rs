@@ -1,14 +1,6 @@
-//! Single authoritative read-only evaluator for Setting authority and Limit suppression.
-//!
-//! Consumed directly by:
-//! - historical signed fold (`core_gate_read::fold`), via [`SettingAuthority::for_act`],
-//! - live Setting preflight (`core_gate_bodies::core_body::setting`), via [`SettingAuthority::live`],
-//! - signed seat-slot hand (`core_gate::call::hands::seat`), via [`SettingAuthority::live`].
-//!
-//! Negative-suppression reach ([`slot_suppression_reach`]) and positive-grant reach
-//! ([`positive_write_reach`]) are kept explicitly separate so `SetBy::Risky` writes never
-//! downgrade positive Grant or once-yes reach to a Project or Circle while still honoring
-//! Project- and Circle-scoped Limits.
+//! Live preflight and signed replay apply the same Setting Limits.
+//! Risky writes and pins require vault authority, even when a narrower
+//! Project or Circle Limit can block the write.
 
 use crate::folded::Folded;
 use core_base::fingerprint::Id;
@@ -21,7 +13,7 @@ use core_rows::store::View;
 use core_scope::ParentChain;
 use core_setting::OwnerGrant;
 use core_vault::SignedAct;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 fn vault_place() -> Place {
     core_vault::log::log_place()
@@ -38,14 +30,8 @@ pub enum SetGrantVerdict {
     Refused(Refusal),
 }
 
-/// Negative-suppression reach for a Setting slot write.
-///
-/// - `Project(p)` narrows to that project's place.
-/// - `Circle(_)` narrows to `context_place` when supplied (else `Reach::Vault`).
-/// - Every other place stays at `Reach::Vault`.
-///
-/// Never conflate this with positive Grant reach for `SetBy::Risky` keys; use
-/// [`positive_write_reach`] for positive Grants and direct-power `checkin.once_yes`.
+/// Where a Limit can block a write. Use [`positive_write_reach_for`] to
+/// determine which Grants can authorize it.
 pub fn slot_suppression_reach(place: &SettingPlace, context_place: Option<Place>) -> Reach {
     match place {
         SettingPlace::Project(project) => Reach::At(Place {
@@ -137,19 +123,28 @@ pub fn holder_is_owner_for_act(
     !act_suppressed(folded, holder, act_kind, now, at)
 }
 
-/// Read-only Setting-authority and Limit-suppression evaluator shared by signed fold and live
-/// preflight.
+#[derive(Clone, Copy)]
+enum AuthorityAt<'a> {
+    Live(&'a core_setting::KeyTable),
+    Historical(&'a ActAt<'a>),
+}
+
 #[derive(Clone, Copy)]
 pub struct SettingAuthority<'a> {
     folded: &'a Folded,
-    keys: Option<&'a core_setting::KeyTable>,
     view: &'a dyn View,
     now: Moment,
-    at: Option<&'a ActAt<'a>>,
+    at: AuthorityAt<'a>,
 }
 
 impl<'a> SettingAuthority<'a> {
-    /// Live preflight evaluator (`at: None`), for core verb bodies and signing hands.
+    fn act(&self) -> Option<&'a ActAt<'a>> {
+        match self.at {
+            AuthorityAt::Live(_) => None,
+            AuthorityAt::Historical(at) => Some(at),
+        }
+    }
+
     pub fn live(
         folded: &'a Folded,
         keys: &'a core_setting::KeyTable,
@@ -158,14 +153,12 @@ impl<'a> SettingAuthority<'a> {
     ) -> Self {
         Self {
             folded,
-            keys: Some(keys),
             view,
             now,
-            at: None,
+            at: AuthorityAt::Live(keys),
         }
     }
 
-    /// Historical signed-act evaluator (`now: act.body.at`, `at: Some(at)`), for `fold_setting`.
     pub fn for_act(
         folded: &'a Folded,
         view: &'a dyn View,
@@ -174,10 +167,9 @@ impl<'a> SettingAuthority<'a> {
     ) -> Self {
         Self {
             folded,
-            keys: None,
             view,
             now: act.body.at,
-            at: Some(at),
+            at: AuthorityAt::Historical(at),
         }
     }
 
@@ -189,7 +181,7 @@ impl<'a> SettingAuthority<'a> {
         chain: &ParentChain,
     ) -> core_grant::Verdict {
         match self.at {
-            Some(at) => core_grant::judge_act(
+            AuthorityAt::Historical(at) => core_grant::judge_act(
                 &holder,
                 power,
                 reach,
@@ -200,9 +192,9 @@ impl<'a> SettingAuthority<'a> {
                 self.now,
                 at,
             ),
-            None => crate::judge::judge_with_table_max_hops_folded(
+            AuthorityAt::Live(keys) => crate::judge::judge_with_table_max_hops_folded(
                 self.folded,
-                self.keys.expect("live SettingAuthority carries KeyTable"),
+                keys,
                 &holder,
                 power,
                 reach,
@@ -215,7 +207,7 @@ impl<'a> SettingAuthority<'a> {
 
     /// True when `holder` is suppressed for `act_kind` at `Reach::Vault`.
     pub fn act_suppressed(&self, holder: Holder, act_kind: &Name) -> bool {
-        act_suppressed(self.folded, holder, act_kind, self.now, self.at)
+        act_suppressed(self.folded, holder, act_kind, self.now, self.act())
     }
 
     /// True when a slot write of `(key, place)` under `act_kind` is suppressed by an active Limit
@@ -231,69 +223,15 @@ impl<'a> SettingAuthority<'a> {
         context_place: Option<Place>,
         check_narrower_context: bool,
     ) -> bool {
-        let key_power = core_grant::judge::setting_key_power(key);
-        let check_at = |reach: &Reach, chain: &ParentChain| {
-            core_grant::judge::suppressed_at(
-                &self.folded.grant,
-                holder,
-                act_kind,
-                reach,
-                chain,
-                self.now,
-                self.at,
-            ) || (*act_kind != core_setting::ACT_SET
-                && core_grant::judge::suppressed_at(
-                    &self.folded.grant,
-                    holder,
-                    &core_setting::ACT_SET,
-                    reach,
-                    chain,
-                    self.now,
-                    self.at,
-                ))
-                || key_power.as_ref().is_some_and(|power| {
-                    core_grant::judge::suppressed_at(
-                        &self.folded.grant,
-                        holder,
-                        power,
-                        reach,
-                        chain,
-                        self.now,
-                        self.at,
-                    )
-                })
-        };
-
-        let slot_reach = slot_suppression_reach(place, context_place);
-        let slot_chain = crate::fold::project_chain_at(self.view, self.folded, Some(slot_reach));
-        if check_at(&slot_reach, &slot_chain) {
-            return true;
-        }
-
-        if check_narrower_context && let Some(cx_place) = context_place {
-            let cx_reach = Reach::At(cx_place);
-            if cx_reach != slot_reach {
-                let check_cx = match slot_reach {
-                    Reach::Vault => true,
-                    Reach::At(slot_place) => {
-                        cx_place.is_inside(&slot_place)
-                            || matches!(
-                                place,
-                                SettingPlace::Project(project)
-                                    if cx_place.project == Axis::One(*project)
-                            )
-                    }
-                };
-                if check_cx {
-                    let cx_chain =
-                        crate::fold::project_chain_at(self.view, self.folded, Some(cx_reach));
-                    if check_at(&cx_reach, &cx_chain) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        self.write_suppressed(
+            holder,
+            act_kind,
+            key,
+            place,
+            context_place,
+            check_narrower_context,
+            false,
+        )
     }
 
     /// True when a Pin write/clear of `(key, place)` under `act_kind` is suppressed by an active
@@ -309,51 +247,17 @@ impl<'a> SettingAuthority<'a> {
         context_place: Option<Place>,
         check_narrower_context: bool,
     ) -> bool {
-        if self.slot_write_suppressed(
+        self.write_suppressed(
             holder,
             act_kind,
             key,
             place,
             context_place,
             check_narrower_context,
-        ) {
-            return true;
-        }
-        let vault_chain = ParentChain::default();
-        let key_power = core_grant::judge::setting_key_power(key);
-        core_grant::judge::suppressed_at(
-            &self.folded.grant,
-            holder,
-            act_kind,
-            &Reach::Vault,
-            &vault_chain,
-            self.now,
-            self.at,
-        ) || (*act_kind != core_setting::ACT_SET
-            && core_grant::judge::suppressed_at(
-                &self.folded.grant,
-                holder,
-                &core_setting::ACT_SET,
-                &Reach::Vault,
-                &vault_chain,
-                self.now,
-                self.at,
-            ))
-            || key_power.as_ref().is_some_and(|power| {
-                core_grant::judge::suppressed_at(
-                    &self.folded.grant,
-                    holder,
-                    power,
-                    &Reach::Vault,
-                    &vault_chain,
-                    self.now,
-                    self.at,
-                )
-            })
+            true,
+        )
     }
 
-    /// Mode-aware suppression check: checks `pin_write_suppressed` when `is_pin`, else
-    /// `slot_write_suppressed`.
     #[allow(clippy::too_many_arguments)]
     pub fn write_suppressed(
         &self,
@@ -365,30 +269,47 @@ impl<'a> SettingAuthority<'a> {
         check_narrower_context: bool,
         is_pin: bool,
     ) -> bool {
-        if is_pin {
-            self.pin_write_suppressed(
-                holder,
-                act_kind,
-                key,
-                place,
-                context_place,
-                check_narrower_context,
-            )
-        } else {
-            self.slot_write_suppressed(
-                holder,
-                act_kind,
-                key,
-                place,
-                context_place,
-                check_narrower_context,
-            )
+        let key_power = core_grant::judge::setting_key_power(key);
+        let blocked = |reach: Reach| {
+            let chain = crate::fold::project_chain_at(self.view, self.folded, Some(reach));
+            let suppressed = |power: &Name| {
+                core_grant::judge::suppressed_at(
+                    &self.folded.grant,
+                    holder,
+                    power,
+                    &reach,
+                    &chain,
+                    self.now,
+                    self.act(),
+                )
+            };
+            suppressed(act_kind)
+                || (*act_kind != core_setting::ACT_SET && suppressed(&core_setting::ACT_SET))
+                || key_power.as_ref().is_some_and(suppressed)
+        };
+        let slot = slot_suppression_reach(place, context_place);
+        if blocked(slot) {
+            return true;
         }
+        if let Some(cx) = context_place.filter(|_| check_narrower_context)
+            && Reach::At(cx) != slot
+        {
+            let narrower = match slot {
+                Reach::Vault => true,
+                Reach::At(at) => {
+                    cx.is_inside(&at)
+                        || matches!(place, SettingPlace::Project(id) if cx.project == Axis::One(*id))
+                }
+            };
+            if narrower && blocked(Reach::At(cx)) {
+                return true;
+            }
+        }
+        is_pin && slot != Reach::Vault && blocked(Reach::Vault)
     }
 
-    /// True when `holder` is an unsuppressed Owner for `act_kind`.
     pub fn holder_is_owner_for_act(&self, holder: Holder, act_kind: &Name) -> bool {
-        holder_is_owner_for_act(self.folded, holder, act_kind, self.now, self.at)
+        holder_is_owner_for_act(self.folded, holder, act_kind, self.now, self.act())
     }
 
     /// True when `holder` is an unsuppressed Owner for `act_kind` and is not suppressed for
@@ -479,11 +400,10 @@ impl<'a> SettingAuthority<'a> {
     where
         I: IntoIterator<Item = (&'k Name, &'k SettingPlace, bool)>,
     {
-        let mut all_keys = BTreeSet::new();
-        let mut suppressed_keys = BTreeSet::new();
+        // A Limit on any write of a key suppresses the whole key in this batch.
+        let mut keys = BTreeMap::new();
         for (key, place, is_pin) in writes {
-            all_keys.insert(key);
-            if self.write_suppressed(
+            *keys.entry(key).or_insert(false) |= self.write_suppressed(
                 holder,
                 act_kind,
                 key,
@@ -491,14 +411,9 @@ impl<'a> SettingAuthority<'a> {
                 context_place,
                 check_narrower_context,
                 is_pin,
-            ) {
-                suppressed_keys.insert(key);
-            }
+            );
         }
-        let keys: BTreeSet<&Name> = all_keys
-            .into_iter()
-            .filter(|k| !suppressed_keys.contains(*k))
-            .collect();
+        keys.retain(|_, suppressed| !*suppressed);
         if keys.is_empty() {
             return Vec::new();
         }
@@ -516,10 +431,10 @@ impl<'a> SettingAuthority<'a> {
             &chain,
             self.now,
         ) {
-            let named: Vec<Name> = named.into_iter().filter(|k| keys.contains(k)).collect();
+            let named: Vec<Name> = named.into_iter().filter(|k| keys.contains_key(k)).collect();
             if !named.is_empty()
                 && self
-                    .at
+                    .act()
                     .is_none_or(|at| core_grant::stands_for(grant_part, &grant_id, at))
             {
                 owner_grants.push(OwnerGrant {
@@ -531,7 +446,7 @@ impl<'a> SettingAuthority<'a> {
 
         // TRIAL[join-setting-key-power]: a Grant whose power is the bare key is still read beside
         // `setting.key.<key>` until all callers give `setting_key_power(&key)`.
-        for key in keys {
+        for key in keys.into_keys() {
             let verdict = self.judge_power(holder, key, grant_reach, &chain);
             let Ok(allowed) = verdict.into_result() else {
                 continue;
@@ -681,48 +596,32 @@ impl<'a> SettingAuthority<'a> {
                 SetGrantVerdict::Allowed(_)
             )
         };
-        if *act_kind == core_setting::ACT_SET {
-            let mut saw_any = false;
-            for (key, place, is_pin) in writes {
-                saw_any = true;
-                if self.write_suppressed(
-                    holder,
-                    act_kind,
-                    key,
-                    place,
-                    context_place,
-                    check_narrower_context,
-                    is_pin,
-                ) {
-                    return false;
-                }
+        let single = *act_kind == core_setting::ACT_SET;
+        if !single && *act_kind != core_setting::ACT_BATCH {
+            return allowed_at(&Reach::Vault);
+        }
+        let mut checked_slot = false;
+        for (key, place, is_pin) in writes {
+            if self.write_suppressed(
+                holder,
+                act_kind,
+                key,
+                place,
+                context_place,
+                check_narrower_context,
+                is_pin,
+            ) {
+                return false;
+            }
+            if single {
                 let reach = positive_write_reach_for(mark_of(key), place, context_place, is_pin);
                 if !allowed_at(&reach) {
                     return false;
                 }
+                checked_slot = true;
             }
-            if saw_any {
-                return true;
-            }
-            return allowed_at(&Reach::Vault);
         }
-        if *act_kind == core_setting::ACT_BATCH {
-            for (key, place, is_pin) in writes {
-                if self.write_suppressed(
-                    holder,
-                    act_kind,
-                    key,
-                    place,
-                    context_place,
-                    check_narrower_context,
-                    is_pin,
-                ) {
-                    return false;
-                }
-            }
-            return allowed_at(&Reach::Vault);
-        }
-        allowed_at(&Reach::Vault)
+        checked_slot || allowed_at(&Reach::Vault)
     }
 
     /// True when `holder` holds an unsuppressed live non-proposal `setting.set` Grant at
