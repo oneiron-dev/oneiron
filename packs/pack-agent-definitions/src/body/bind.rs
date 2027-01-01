@@ -136,7 +136,10 @@ impl AgentDefinitionsBody {
                 let made = resident(cx, args.agent, from, &chain, legacy::digest(&fields));
                 let row = drafted(key.clone(), kinds::MADE, cx.place, &made)?;
                 let batch = Batch::new()
-                    .expect(state_key(&args.definition), stands.as_read)
+                    .expect(
+                        state_key(&args.definition),
+                        Expected::Version(stands.revision),
+                    )
                     .expect(key, Expected::Absent)
                     .put(row);
                 Ok(answering(&vec![made.seen()], batch).ending_in(receipt_words::BOUND))
