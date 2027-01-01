@@ -267,8 +267,7 @@ fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
     let mut lab = door_lab();
     lab.open_to_all(&WRITE, true);
     lab.open_to_all(&ADD_TO_ROOM, true);
-    let hana = lab.let_in("Hana", &[powers::READ, powers::WORK, WRITE, ANSWER]);
-    lab.give_role(hana.holder(), MEMBER);
+    let hana = lab.let_in_member("Hana", &[powers::READ, powers::WORK, WRITE, ANSWER]);
     let outsider = lab.let_in("Dan", &[powers::READ, ANSWER]);
     let [kael, milo] = ["Kael", "Milo"].map(|name| lab.let_in(name, &[powers::READ]));
     let (room, place) = make_room(&mut lab, Some(&hana), "holder-room");
@@ -339,8 +338,7 @@ fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
             ANSWERER_WOULD_ASK
         );
     }
-    let helper = lab.let_in("Nora", &[WRITE, ANSWER]);
-    lab.give_role(helper.holder(), MEMBER);
+    let helper = lab.let_in_member("Nora", &[WRITE, ANSWER]);
     let worker = lab.let_in_agent("Scout", &[WRITE]);
     lab.give_role(worker.holder(), MEMBER);
     lab.asks_first(worker.person, true);
@@ -385,28 +383,15 @@ fn signed_once_yes_rejects_unauthorized_signers_widening_reuse_and_demoted_appro
         .digest(),
         program: false,
     };
+    let not_owner = CountsForNothing(NOT_OWNER_GRADE);
     for (tag, signer, requester, expected) in [
-        (
-            "forged",
-            &outsider,
-            agent.person,
-            CountsForNothing(NOT_OWNER_GRADE),
-        ),
-        (
-            "self",
-            &agent,
-            agent.person,
-            CountsForNothing(NOT_OWNER_GRADE),
-        ),
+        ("forged", &outsider, agent.person, not_owner.clone()),
+        ("self", &agent, agent.person, not_owner),
         ("bea-self", &bea, bea.person, CountsForNothing(OWN_ASK)),
         ("valid", &bea, agent.person, Counted),
     ] {
-        let act = lab.sign(
-            signer,
-            ACT_ONCE_YES,
-            encode(&approval(tag, requester, &kael)),
-            None,
-        );
+        let once = encode(&approval(tag, requester, &kael));
+        let act = lab.sign(signer, ACT_ONCE_YES, once, None);
         both(&mut lab, &mut peer, act, expected);
     }
     let actor = Actor {
@@ -856,9 +841,7 @@ fn ordinary_approve_once_with_quorum_two_commits_once_yes_only_on_settlement() {
     let mut lab = door_lab();
     lab.open_to_all(&ADD_TO_ROOM, true);
     let [hana, nora] = ["Hana", "Nora"].map(|label| {
-        let person = lab.let_in(label, &[powers::READ, powers::WORK, ANSWER]);
-        lab.give_role(person.holder(), MEMBER);
-        person
+        lab.let_in_member(label, &[powers::READ, powers::WORK, ANSWER])
     });
     let kael = lab.let_in("Kael", &[powers::READ]);
     let agent = lab.let_in_agent("Eve", &[]);
@@ -1124,11 +1107,7 @@ impl Project {
         let held = self.request(lab);
         let row = lab.ask_of(held);
         assert!(row.skipped.contains(&RungKind::Lead));
-        assert!(
-            row.rungs
-                .iter()
-                .all(|r| !r.people.contains(&self.lead.person))
-        );
+        assert!(!on_a_rung(&row, self.lead.person));
         held
     }
 
@@ -1232,11 +1211,7 @@ fn a_lead_by_a_preset_alone_is_on_no_rung_and_the_ask_climbs_at_once() {
 
     let held = missing_power(&mut lab, &guest, place);
     let ask = lab.ask_of(held);
-    assert!(
-        ask.rungs
-            .iter()
-            .all(|r| !r.people.contains(&project.lead.person))
-    );
+    assert!(!on_a_rung(&ask, project.lead.person));
     assert_eq!(ask.rungs[0].kind, RungKind::Owners);
     assert!(lab.openings_asked(&project.lead).is_empty());
     cannot_answer(&mut lab, &project.lead, held);
@@ -1247,11 +1222,9 @@ fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
     use core_decls::grant::roles::ADMIN;
     use core_gate::core_body::part_b::people::{BIND_COMPANION, BindCompanionArgs};
     let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger(0, Write)]);
-    let grantor = lab.let_in("PresetGrantor", &[]);
-    lab.give_role(grantor.holder(), MEMBER);
+    let grantor = lab.let_in_member("PresetGrantor", &[]);
     let lead = member_agent(&mut lab, "PresetLead", &[]);
-    let board = lab.let_in("PresetBoard", &[]);
-    lab.give_role(board.holder(), MEMBER);
+    let board = lab.let_in_member("PresetBoard", &[]);
     let proposal = lab.let_in_agent("ProposalHolder", &[]);
     lab.give_proposal(proposal.holder(), &[LEDGER_WRITE]);
     let grant = lab.let_in("GrantHolder", &[LEDGER_WRITE, ANSWER, powers::READ]);
@@ -1315,7 +1288,7 @@ fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
             trial(&mut lab, who, idx, Counted);
         }
         for who in [&grantor, &lead, &board, &proposal] {
-            assert!(row.rungs.iter().all(|r| !r.people.contains(&who.person)));
+            assert!(!on_a_rung(&row, who.person));
             cannot_answer(&mut lab, who, held);
             trial(&mut lab, who, 0, CountsForNothing(ANSWERER_WOULD_ASK));
         }
@@ -1323,6 +1296,17 @@ fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
 }
 
 type Presets = BTreeMap<Name, BTreeSet<Name>>;
+
+fn presets_on(gate: &Gate) -> Option<&Presets> {
+    gate.folded.install_presets_of(&LEDGER)
+}
+
+/// A vault with this ledger in force whose upgrades each wait for an accept.
+fn strict_ledger(initial: Pack) -> Lab {
+    let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    lab
+}
 
 fn member_presets(power: Name) -> Presets {
     [(MEMBER, [power].into())].into()
@@ -1336,7 +1320,7 @@ fn a_once_yes_by_a_preset_an_admitted_install_carries_is_counted_alike_on_both_m
     lab.install(&pack.0);
     lab = lab.without_routine_asks();
     let expected = member_presets(LEDGER_WRITE);
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&expected));
+    assert_eq!(presets_on(&lab.gate), Some(&expected));
     let project = Project::new(&mut lab, &[], &[]);
     let held = project.request(&mut lab);
     let entry = project.approve(&mut lab, held);
@@ -1345,7 +1329,7 @@ fn a_once_yes_by_a_preset_an_admitted_install_carries_is_counted_alike_on_both_m
     let joining = packless_peer(&mut lab);
     for peer in [&joined, &joining] {
         counted(peer, &entry);
-        assert_eq!(peer.folded.install_presets_of(&LEDGER), Some(&expected));
+        assert_eq!(presets_on(peer), Some(&expected));
     }
     lab.owner(verbs::REMOVE, &LEDGER);
     lab.tick_ok();
@@ -1359,8 +1343,7 @@ fn a_batch_install_that_carries_a_wider_preset_counts_for_nothing_anywhere() {
     use core_gate_read::opening::PackBatchOnceWitness;
     use core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES;
     use core_pack::words::NOT_PROVED;
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger(0, Read)]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut lab = strict_ledger(ledger(0, Read));
     let mina = lab.let_in("Mina", &[LEDGER_READ]);
     let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
     let next = ledger(1, Read);
@@ -1396,14 +1379,14 @@ fn a_batch_install_that_carries_a_wider_preset_counts_for_nothing_anywhere() {
     let widened = [wider_power, wider_role].map(|presets| {
         let act = install(&mut lab, &presets, CountsForNothing(NOT_PROVED));
         assert!(!pinned(&lab.gate, &pin));
-        assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&original));
+        assert_eq!(presets_on(&lab.gate), Some(&original));
         act
     });
     let held = project.request(&mut lab);
     let once = ledger_once(&lab, held, project.builder.person);
     let denied = refuse_yes(&mut lab, &project.lead, &once);
     let narrowed = install(&mut lab, &Presets::new(), Counted);
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+    assert_eq!(presets_on(&lab.gate), None);
     let peer = packless_peer(&mut lab);
     let reopened = lab.reopen();
     for gate in [&peer, &reopened.gate] {
@@ -1412,13 +1395,8 @@ fn a_batch_install_that_carries_a_wider_preset_counts_for_nothing_anywhere() {
         }
         rejected(gate, once.ask, denied);
         verdict(gate, narrowed, Counted);
-        assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
+        assert_eq!(presets_on(gate), None);
     }
-}
-
-fn pinned(gate: &Gate, pin: &Pin) -> bool {
-    let pins = gate.folded.pins.get(&pin.name);
-    pins.is_some_and(|hashes| hashes.contains(&pin.hash.0))
 }
 
 fn malformed_presets(pin: Pin, bad: &[u8]) -> Vec<u8> {
@@ -1444,7 +1422,7 @@ fn an_install_act_written_before_this_row_carries_no_preset_and_counts_for_nothi
     );
     verdict(&lab.gate, install.id(), Counted);
     assert!(pinned(&lab.gate, &pin));
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+    assert_eq!(presets_on(&lab.gate), None);
     let project = Project::new(&mut lab, &[], &[]);
     let (ask, act) = project.reject_new(&mut lab);
     let corrupt = lab.this_machine_signs(ACT_INSTALL, malformed_presets(pin, &[0xff, 0xff, 0x05]));
@@ -1452,15 +1430,14 @@ fn an_install_act_written_before_this_row_carries_no_preset_and_counts_for_nothi
     for gate in [&lab.gate, &peer] {
         rejected(gate, ask, act);
         verdict(gate, corrupt, Counted);
-        assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
+        assert_eq!(presets_on(gate), None);
     }
 }
 
 #[test]
 fn a_recount_from_the_log_alone_equals_the_running_fold() {
     use core_gate_read::folded::{FoldContext, Folded};
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger(0, Write)]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut lab = strict_ledger(ledger(0, Write));
     let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
     let held = project.request(&mut lab);
     let first = ledger_once(&lab, held, project.builder.person);
@@ -1546,7 +1523,7 @@ fn assert_install(lab: &Lab, pack: &Pack, expected: Option<&Presets>) {
 fn verify_unguarded(mut lab: Lab, next: Pack, project: Option<Project>) {
     let expected = member_presets(LEDGER_WRITE);
     let effect = next.0.effects[0].name.clone();
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&expected));
+    assert_eq!(presets_on(&lab.gate), Some(&expected));
     lab = lab.reopen_with(vec![next]);
     assert!(!lab.gate.tables.effects.get(&effect).unwrap().guarded);
     let project = project.unwrap_or_else(|| Project::new(&mut lab, &[], &[LEDGER_WRITE]));
@@ -1555,7 +1532,7 @@ fn verify_unguarded(mut lab: Lab, next: Pack, project: Option<Project>) {
     let peer = packless_peer(&mut lab);
     for gate in [&lab.gate, &peer] {
         counted(gate, &entry);
-        assert_eq!(gate.folded.install_presets_of(&LEDGER), Some(&expected));
+        assert_eq!(presets_on(gate), Some(&expected));
     }
 }
 
@@ -1563,10 +1540,9 @@ fn verify_unguarded(mut lab: Lab, next: Pack, project: Option<Project>) {
 fn an_upgrade_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
     let initial = ledger(0, GuardedWrite);
     let effect = initial.0.effects[0].name.clone();
-    let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut lab = strict_ledger(initial);
     assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+    assert_eq!(presets_on(&lab.gate), None);
     let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
     let held = project.skipped(&mut lab);
     done(lab.answer(OWNER, held, Reply::Deny));
@@ -1587,11 +1563,10 @@ fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_o
     for preset in [Absent, GuardedWrite] {
         let initial = ledger(0, Write);
         let effect = initial.0.effects[0].name.clone();
-        let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
-        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+        let mut lab = strict_ledger(initial);
         assert!(!lab.gate.tables.effects.get(&effect).unwrap().guarded);
         let presets = member_presets(LEDGER_WRITE);
-        assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&presets));
+        assert_eq!(presets_on(&lab.gate), Some(&presets));
         let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
         let held = project.request(&mut lab);
         let past = project.approve(&mut lab, held);
@@ -1602,7 +1577,7 @@ fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_o
         submit(&mut lab, verbs::ACCEPT_UPGRADE, &next);
         lab.tick_ok();
         assert_install(&lab, &next, None);
-        assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+        assert_eq!(presets_on(&lab.gate), None);
         if preset == GuardedWrite {
             lab = lab.reopen_with(vec![next]);
             assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
@@ -1614,7 +1589,7 @@ fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_o
         for gate in [&peer, &reopened.gate] {
             counted(gate, &past);
             rejected(gate, ask, act);
-            assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
+            assert_eq!(presets_on(gate), None);
         }
     }
 }
@@ -1638,12 +1613,12 @@ fn a_replace_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
     };
     assert_eq!(state(&lab), Candidate);
     assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+    assert_eq!(presets_on(&lab.gate), None);
     let next = ledger(1, Write);
     submit(&mut lab, verbs::REPLACE, &next);
     let presets = member_presets(LEDGER_WRITE);
     assert_install(&lab, &next, Some(&presets));
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&presets));
+    assert_eq!(presets_on(&lab.gate), Some(&presets));
     done(lab.call(OWNER, verbs::LIFT_HOLD, &LEDGER));
     lab.tick_ok();
     assert_eq!(state(&lab), Active);

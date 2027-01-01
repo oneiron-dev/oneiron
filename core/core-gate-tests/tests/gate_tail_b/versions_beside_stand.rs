@@ -2,6 +2,7 @@
 
 use crate::laboratory::Desk::{Here, There};
 use crate::laboratory::*;
+use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::{Holder, Reach, powers};
 use core_gate::core_body::part_a::memory::{
@@ -148,9 +149,29 @@ impl Desks {
         here
     }
 
+    fn write(&mut self, desk: Desk, who: Option<&Device>, id: &str, text: &str, place: Place) {
+        done(self.call_at(desk, who, VERB_WRITE, &(id, text), place));
+    }
+
+    /// Exchanges until quiet, then finds `who` as the writer of the row on both machines.
+    #[track_caller]
+    fn written_by(&mut self, key: &RowKey, who: Id) {
+        let t = self.lab.next();
+        assert!(exchange_until_quiet(&mut self.there, &mut self.lab.gate, t, 12).quiet);
+        for gate in [&self.lab.gate, &self.there] {
+            let row = gate.store.snapshot().get(key).unwrap();
+            assert_eq!(row.stamp.who, who);
+        }
+    }
+
+    fn none_beside(&mut self, people: [Option<&Device>; 2], key: &RowKey, place: Place) {
+        let same = self.same_versions(people, Some(key), place);
+        assert!(same.rows.is_empty());
+    }
+
     fn apart(&mut self, id: &str, there: Option<&Device>, a: &str, b: &str, place: Place) {
-        done(self.call_at(Here, OWNER, VERB_WRITE, &(id, a), place));
-        done(self.call_at(There, there, VERB_WRITE, &(id, b), place));
+        self.write(Here, OWNER, id, a, place);
+        self.write(There, there, id, b, place);
     }
 
     #[track_caller]
@@ -180,8 +201,7 @@ impl Desks {
             let json = serde_json::to_string(&receipt).unwrap();
             assert!(!json.contains("versions_beside"));
         }
-        let same = self.same_versions([OWNER, there], Some(&note_key(id)), place);
-        assert!(same.rows.is_empty());
+        self.none_beside([OWNER, there], &note_key(id), place);
     }
 
     fn settle(
@@ -257,21 +277,10 @@ fn versions_beside_stand() {
     let choice = keep(&key, earlier.id, vec![later.id]);
     let settle = desks.settle(There, Some(&bob), choice, place);
     assert_eq!(settle.remaining_beside, 0);
-    let t = desks.lab.next();
-    assert!(exchange_until_quiet(&mut desks.there, &mut desks.lab.gate, t, 12).quiet);
+    desks.written_by(&key, desks.lab.owner.0);
     desks.settled_note(Some(&bob), "note", place, Some("owner-earlier"));
-    for gate in [&desks.lab.gate, &desks.there] {
-        assert_eq!(
-            gate.store.snapshot().get(&key).unwrap().stamp.who,
-            desks.lab.owner.0
-        );
-    }
 
-    done(
-        desks
-            .lab
-            .call_at(OWNER, VERB_WRITE, &("note", "after-meeting"), place),
-    );
+    desks.write(Here, OWNER, "note", "after-meeting", place);
     desks.meet();
     desks.settled_note(OWNER, "note", place, Some("after-meeting"));
 
@@ -285,8 +294,7 @@ fn versions_beside_stand() {
         assert!(receipt.versions_beside.is_empty());
     }
     let plain = RowKey::new(KIND_PLAIN, b"plain".to_vec());
-    let same = desks.same_versions([OWNER; 2], Some(&plain), place);
-    assert!(same.rows.is_empty());
+    desks.none_beside([OWNER; 2], &plain, place);
 }
 
 #[derive(Clone, Copy)]
@@ -334,11 +342,7 @@ fn replay_order_reopen_and_absent_catalogue_preserve_only_the_last_local_write()
     assert!(e.tables.kinds.get(&KIND_BOTH).is_none());
 
     let key = note_key("r2");
-    done(
-        desks
-            .lab
-            .call_at(OWNER, VERB_WRITE, &("r2", "a-step-1"), place),
-    );
+    desks.write(Here, OWNER, "r2", "a-step-1", place);
     desks.apart("r2", Some(&bob), "a-step-2", "b-only", place);
     let t = desks.lab.next();
     deliver(&mut desks.lab.gate, &mut c, t, Once);
@@ -390,16 +394,12 @@ fn a_delete_hides_the_concurrent_edit_until_settled_either_way() {
     let place = world("deleted");
     let bob = bob(&mut desks);
     let key = note_key("deleted");
-    done(
-        desks
-            .lab
-            .call_at(OWNER, VERB_WRITE, &("deleted", "before-delete"), place),
-    );
+    desks.write(Here, OWNER, "deleted", "before-delete", place);
     desks.meet();
 
     for (edit, restore) in [("b-unseen-edit", true), ("b-let-go", false)] {
         done(desks.lab.call_at(OWNER, VERB_DELETE, &"deleted", place));
-        done(desks.call_at(There, Some(&bob), VERB_WRITE, &("deleted", edit), place));
+        desks.write(There, Some(&bob), "deleted", edit, place);
         desks.meet();
         for (desk, who) in [(Here, OWNER), (There, Some(&bob))] {
             desks.read_note(desk, who, "deleted", place, None);
@@ -415,14 +415,7 @@ fn a_delete_hides_the_concurrent_edit_until_settled_either_way() {
         );
         if restore {
             desks.settle(There, Some(&bob), keep(&key, version.id, vec![]), place);
-            let t = desks.lab.next();
-            assert!(exchange_until_quiet(&mut desks.there, &mut desks.lab.gate, t, 12).quiet);
-            for gate in [&desks.lab.gate, &desks.there] {
-                assert_eq!(
-                    gate.store.snapshot().get(&key).unwrap().stamp.who,
-                    bob.person.0
-                );
-            }
+            desks.written_by(&key, bob.person.0);
         } else {
             let drop = SettleVersionsArgs {
                 row: key.clone(),
@@ -496,7 +489,7 @@ fn reader_visibility_unauthorized_settle_and_never_waits() {
 
     let key = note_key("split");
     for (desk, place, text) in [(Here, secret, "secret-words"), (There, open, "open-words")] {
-        done(desks.call_at(desk, OWNER, VERB_WRITE, &("split", text), place));
+        desks.write(desk, OWNER, "split", text, place);
     }
     desks.meet();
     let receipt = desks.read_note(Here, OWNER, "split", open, Some("open-words"));
@@ -549,8 +542,7 @@ fn erase_wipes_versions_beside_and_redaction_seals_derived_version() {
     let erase = desks.lab.call_at(OWNER, ERASE, &key, place);
     desks.lab.applied_offline(erase);
     desks.meet();
-    let same = desks.same_versions([OWNER; 2], Some(&key), place);
-    assert!(same.rows.is_empty());
+    desks.none_beside([OWNER; 2], &key, place);
     for gate in [&desks.lab.gate, &desks.there] {
         let rows = gate.store.snapshot();
         assert!(rows.get(&seen_key(&key)).is_none());
@@ -578,8 +570,7 @@ fn erase_wipes_versions_beside_and_redaction_seals_derived_version() {
         let lineage = core_memory::lineage_of(&gate.store.snapshot(), &beside).unwrap();
         assert_eq!(lineage.sealed, Some(core_memory::SealCause::SourceRedacted));
     }
-    let same = desks.same_versions([Some(&member); 2], Some(&key), place);
-    assert!(same.rows.is_empty());
+    desks.none_beside([Some(&member); 2], &key, place);
 }
 
 #[test]
@@ -588,13 +579,13 @@ fn measure_real_vault_byte_cost_1_vs_2_machines() {
     let place = world("cost");
     desks.meet();
     let key = seen_key(&note_key("cost"));
-    done(desks.call_at(Here, OWNER, VERB_WRITE, &("cost", "v1"), place));
+    desks.write(Here, OWNER, "cost", "v1", place);
     let rows = desks.lab.rows();
     assert!(rows.get(&key).is_none());
     assert!(rows.scan(&TABLE_VERSIONS_SEEN, &[]).is_empty());
 
     desks.meet();
-    done(desks.call_at(There, OWNER, VERB_WRITE, &("cost", "v2"), place));
+    desks.write(There, OWNER, "cost", "v2", place);
     desks.meet();
     let row = desks.lab.rows().get(&key).unwrap();
     let body = row.body.len();

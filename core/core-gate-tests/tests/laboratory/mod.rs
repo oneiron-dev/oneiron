@@ -130,6 +130,17 @@ pub fn held(answer: CallAnswer) -> (HeldId, Receipt) {
     }
 }
 
+/// Whether this machine's fold counts an install of `pin`.
+pub fn pinned(gate: &Gate, pin: &core_pack_api::Pin) -> bool {
+    let pins = gate.folded.pins.get(&pin.name);
+    pins.is_some_and(|hashes| hashes.contains(&pin.hash.0))
+}
+
+/// Whether any rung of the ask names this person.
+pub fn on_a_rung(ask: &AskRow, person: PersonId) -> bool {
+    ask.rungs.iter().any(|r| r.people.contains(&person))
+}
+
 /// The legacy Setting key name and canonical declared act power name (`x.power.y`) of `verb`.
 pub fn opening_of(verb: &Name) -> (Name, Name) {
     let key = owner_open_key(verb.as_str()).unwrap();
@@ -658,6 +669,13 @@ impl Lab {
     /// A person let in by a link, with a device, and a Grant of the Owner's with these powers when there are any.
     pub fn let_in(&mut self, label: &str, powers: &[Name]) -> Device {
         self.let_in_as(label, PersonKind::Human, powers)
+    }
+
+    /// A person let in the same way who also holds the member role.
+    pub fn let_in_member(&mut self, label: &str, powers: &[Name]) -> Device {
+        let device = self.let_in(label, powers);
+        self.give_role(device.holder(), core_decls::grant::roles::MEMBER);
+        device
     }
 
     /// An agent let in with these powers and NOT named on any machine, in a vault whose agents act only where a

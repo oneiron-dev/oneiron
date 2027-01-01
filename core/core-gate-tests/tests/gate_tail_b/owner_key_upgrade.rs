@@ -511,6 +511,11 @@ fn proved(lab: &Lab) -> CatalogueRow {
     core_pack::read_body(&saved(lab).unwrap().body).unwrap()
 }
 
+fn switch(lab: &mut Lab, owner: &Device, verb: Name) {
+    let answer = lab.call(owner, verb, &LANTERN);
+    lab.settled_by(owner, answer);
+}
+
 fn deliver_one_way(from: &mut Lab, to: &mut Lab) {
     let from_t = from.next();
     let units = from.gate.units_for(to.machine(), from_t);
@@ -586,8 +591,7 @@ fn local_owner_mutation_on_auto_landed_peer_advances_stamp_past_peer_winner() {
     assert_eq!(lantern_entry(&mut peer, Some(&mina)).state, PackState::Off);
     assert!(raw_row(&peer).stamp.when > winner);
     assert!(peer.clock < winner.0);
-    let answer = peer.call(&owner, SWITCH_ON, &LANTERN);
-    peer.settled_by(&owner, answer);
+    switch(&mut peer, &owner, SWITCH_ON);
     let after = saved(&peer).unwrap().stamp.when;
     assert!(after > winner);
     first.exchange(&mut peer.gate);
@@ -600,8 +604,7 @@ fn local_owner_mutation_on_auto_landed_peer_advances_stamp_past_peer_winner() {
     let req = request(&mut peer, UPGRADE, next.0.encode());
     let answer = peer.tell(&owner, &req);
     peer.settled_by(&owner, answer);
-    let answer = peer.call(&owner, SWITCH_OFF, &LANTERN);
-    peer.settled_by(&owner, answer);
+    switch(&mut peer, &owner, SWITCH_OFF);
     assert!(saved(&peer).unwrap().stamp.when > after);
     first.exchange(&mut peer.gate);
     for side in [&first, &peer] {
@@ -828,6 +831,15 @@ fn batch_accept_req(lab: &mut Lab, upgrades: Vec<Pin>) -> CallReq {
     )
 }
 
+fn landed_from_first(pin: Pin) -> LandedUpgrade {
+    LandedUpgrade {
+        pack: pin.name.clone(),
+        from: version(1),
+        to: version(2),
+        pin,
+    }
+}
+
 type BatchAnswer = AcceptNonWideningUpgradesAnswer;
 
 #[track_caller]
@@ -893,15 +905,8 @@ fn batch_accept_lands_three_non_widening_upgrades_in_one_act_preserving_grants_a
         .collect();
     let result = owner_batch(&mut lab, three, 3, 0);
     for (i, landed) in result.landed.iter().enumerate() {
-        assert_eq!(
-            *landed,
-            LandedUpgrade {
-                pack: names[i].clone(),
-                from: version(1),
-                to: version(2),
-                pin: next[i].0.pin()
-            }
-        );
+        assert_eq!(*landed, landed_from_first(next[i].0.pin()));
+        assert_eq!(landed.pack, names[i]);
         assert_owed(&lab, &names[i], old[i]);
     }
     let expected = [Some(2), Some(2), Some(2), None];
@@ -961,15 +966,8 @@ fn batch_accept_toctou_pin_mismatch_and_not_waiting_stay_unlanded() {
     };
     let pins = vec![a.clone(), b.clone(), c.clone(), c.clone(), ghost.clone()];
     let result = owner_batch(&mut lab, pins, 1, 4);
-    assert_eq!(
-        result.landed[0],
-        LandedUpgrade {
-            pack: HARBOR,
-            from: version(1),
-            to: version(2),
-            pin: c.clone()
-        }
-    );
+    assert_eq!(c.name, HARBOR);
+    assert_eq!(result.landed[0], landed_from_first(c.clone()));
     for i in [0, 1] {
         let pack = &next[i].0;
         assert_eq!(
@@ -1315,15 +1313,23 @@ fn proposed(lab: &mut Lab, label: &str, verbs: &[Name]) -> Device {
 }
 
 fn assert_pinned(gate: &Gate, pin: &Pin, expected: bool) {
-    let hashes = gate.folded.pins.get(&pin.name);
-    let known = hashes.is_some_and(|hashes| hashes.contains(&pin.hash.0));
-    assert_eq!(known, expected, "{pin:?}");
+    assert_eq!(pinned(gate, pin), expected, "{pin:?}");
 }
 
 fn paired(lab: &mut Lab, packs: &[Pack]) -> Gate {
     let mut peer = lab.pair_in_full_with_packs(packs);
     lab.exchange(&mut peer);
     peer
+}
+
+/// The first builds in force and these next ones linked, each waiting for an accept; with a paired machine.
+fn waiting_series(next: &[Pack]) -> (Lab, Device, Gate) {
+    let mut lab = Lab::with_packs(series(next.len(), 1));
+    let mina = lab.let_in("Mina", &VERBS[..next.len()]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let mut lab = lab.reopen_with(next.to_vec());
+    let peer = paired(&mut lab, next);
+    (lab, mina, peer)
 }
 
 struct Approval {
@@ -1361,6 +1367,12 @@ impl Approval {
         let result = batch_result(lab.tell(who, &self.req), counts);
         self.assert_spent(&lab.gate);
         result
+    }
+}
+
+fn all_spent(approvals: &[&Approval], gates: &[&Gate]) {
+    for approval in approvals {
+        gates.iter().for_each(|gate| approval.assert_spent(gate));
     }
 }
 
@@ -1449,12 +1461,8 @@ fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
     assert_eq!(lit(&mut lab, &mina), Some(2));
     single.assert_spent(&lab.gate);
 
-    let mut lab = Lab::with_packs(series(3, 1));
-    let mina = lab.let_in("Mina", &VERBS[..3]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
     let next = series(3, 2);
-    let mut lab = lab.reopen_with(next.clone());
-    let mut peer = paired(&mut lab, &next);
+    let (mut lab, mina, mut peer) = waiting_series(&next);
     let pins = next.iter().map(|p| p.0.pin()).collect::<Vec<_>>();
     let approval = approve(&mut lab, &mina, pins[..2].to_vec());
     approval.finish(&mut lab, &mina, (2, 0, 2));
@@ -1482,13 +1490,9 @@ fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
 #[test]
 fn a_mixed_batch_only_authorizes_eligible_named_pins() {
     use UpgradeSkipReason::{NotInstalled, Widening};
-    let mut lab = Lab::with_packs(series(3, 1));
-    let mina = lab.let_in("Mina", &VERBS[..3]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
     let mut next = series(3, 2);
     next[1] = build(COMPASS, VERBS[1].clone(), 2, &[powers::WORK]);
-    let mut lab = lab.reopen_with(next.clone());
-    let mut peer = paired(&mut lab, &next);
+    let (mut lab, mina, mut peer) = waiting_series(&next);
     let [a, b, c] = [0, 1, 2].map(|i| next[i].0.pin());
     let absent = Pin {
         name: Name::new("phantom"),
@@ -1565,12 +1569,8 @@ fn a_proposal_can_apply_both_pins_with_one_approval() {
 #[test]
 fn batch_accept_approve_once_partial_batch_spends_and_blocks_second_approve_once_collision() {
     use UpgradeSkipReason::{BodyNotHere, NotWaiting};
-    let mut lab = Lab::with_packs(series(2, 1));
-    let mina = lab.let_in("Mina", &VERBS[..2]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
     let next = series(2, 2);
-    let mut lab = lab.reopen_with(next.clone());
-    let mut peer = paired(&mut lab, &next);
+    let (mut lab, mina, mut peer) = waiting_series(&next);
     let pins = [next[0].0.pin(), next[1].0.pin()];
     let first = approve(&mut lab, &mina, pins.to_vec());
     let mut lab = lab.reopen_without_bodies(next.clone(), &[COMPASS]);
@@ -1593,18 +1593,13 @@ fn batch_accept_approve_once_partial_batch_spends_and_blocks_second_approve_once
     assert_eq!(reason(&result, BEACON), &NotWaiting);
     assert_versions(&mut lab, &mina, &[Some(2); 2]);
     lab.exchange(&mut peer);
-    for approval in [&first, &second] {
-        approval.assert_spent(&lab.gate);
-        approval.assert_spent(&peer);
-    }
+    all_spent(&[&first, &second], &[&lab.gate, &peer]);
     reject_replay(&mut lab, &mina, &pins, &ids);
     lab.exchange(&mut peer);
     for pin in &pins {
         assert_pinned(&peer, pin, true);
     }
-    for approval in [&first, &second] {
-        approval.assert_spent(&peer);
-    }
+    all_spent(&[&first, &second], &[&peer]);
 }
 
 #[test]
@@ -1637,10 +1632,7 @@ fn batch_accept_approve_once_zero_landed_single_pack_spends_and_blocks_replay() 
         second.finish(&mut lab, &mina, (1, 0, 1));
         assert_eq!(lit(&mut lab, &mina), Some(2));
         lab.exchange(&mut peer);
-        for approval in [&first, &second] {
-            approval.assert_spent(&lab.gate);
-            approval.assert_spent(&peer);
-        }
+        all_spent(&[&first, &second], &[&lab.gate, &peer]);
         reject_replay(&mut lab, &mina, &pins, &[first.once, second.once]);
         lab.exchange(&mut peer);
         assert_pinned(&peer, &pins[0], true);
