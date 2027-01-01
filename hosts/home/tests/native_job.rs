@@ -205,8 +205,10 @@ fn a_pause_holds_and_stops_a_native_job() {
     let control = proofs_host::program::world();
     let (here, there) = (word(&c, &c.place, "resumed"), word(&c, &control, "resumed"));
     let job = bound(&c, "a job under two words", &[here, there]);
-    arm(&c, &job, &[here, there]);
+    // The host ticks between calls. Commit the pause before publishing the old
+    // win, so there is no interval in which a launch is actually authorized.
     word(&c, &control, "paused");
+    arm(&c, &job, &[here, there]);
     waits(&c, &job);
     let there = word(&c, &control, "resumed");
     waits(&c, &job);

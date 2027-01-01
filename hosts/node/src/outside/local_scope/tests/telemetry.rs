@@ -39,3 +39,42 @@ fn local_scope_describe_reports_warm_cache_entries_and_drain_state() {
     port.lock_runtime().as_mut().unwrap().facts.execution_on = false;
     assert!(!offer_of(&port).ready);
 }
+
+#[test]
+fn a_pause_or_lost_room_authority_bars_the_launch_not_the_machine() {
+    let machine = proofs_host::Machine::new();
+    let (port, unit) = scope_on(machine.folder(), two_cards());
+    let key = tid("placed");
+    let try_launch = |resumed, in_room| {
+        {
+            let mut guard = port.lock_runtime();
+            let facts = &mut guard.as_mut().unwrap().facts;
+            facts.k1_resumed = resumed;
+            facts.room_valid = in_room;
+        }
+        assert!(offer_of(&port).ready);
+        launch(&port, key, &[])
+    };
+    for result in [try_launch(false, true), try_launch(true, false)] {
+        assert!(matches!(result, SendOutcome::Failed { .. }));
+    }
+    assert!(unit.launches().is_empty());
+    let started: ScopeState = answered(try_launch(true, true));
+    assert!(matches!(started, ScopeState::Running { .. }));
+    assert_eq!(unit.launches().len(), 1);
+}
+
+#[test]
+fn an_inherited_descriptor_does_not_extend_a_returned_cuda_lease() {
+    let machine = proofs_host::Machine::new();
+    let (port, _) = scope_on(machine.folder(), two_cards());
+    let journal =
+        Journal::open(&machine.folder().join("journal"), MachineId(tid("machine"))).unwrap();
+    let lease = CudaLease(journal.lease_cuda().unwrap());
+    // A descriptor like the one a concurrent fork inherits before its exec.
+    let inherited = lease.0.try_clone().unwrap();
+    assert!(offer_of(&port).devices.is_empty());
+    drop(lease);
+    assert_eq!(offer_of(&port).devices.len(), 2);
+    drop(inherited);
+}

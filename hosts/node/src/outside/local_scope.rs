@@ -1385,14 +1385,13 @@ impl LocalScopePort {
         let ended = rt.durable.attempts.iter();
         let ended = ended.filter(|(_, meta)| !meta.forgotten && meta.observed_end.is_some());
 
-        // Only the standing conditions common to every launch. A native attempt can have
-        // its own wake clock, so its authority is still checked at launch.
+        // A failed fit ends a placed attempt before the meter sees it. Leave wake and
+        // room authority to the quote and launch checks: a pause holds the placement,
+        // and a lost native return path invalidates the binding, not the machine.
         let host_ready = rt.facts.execution_on
             && rt.facts.filled_by_linux_scope
             && rt.facts.network_empty
-            && rt.facts.room_valid
-            && rt.facts.line_generation.is_some()
-            && (rt.facts.k1_resumed || rt.facts.resumed_notes.contains_key(&self.scope.place));
+            && rt.facts.line_generation.is_some();
         let facts = ScopeFacts {
             machine: self.scope.machine,
             scopes: vec![UNIT, TRAINER_SCOPE, JUDGED_SCOPE, EVALUATION_SCOPE],
@@ -1995,6 +1994,17 @@ impl LocalScopePort {
     }
 }
 
+/// The model pool drops this after reaping its worker. An unrelated fork may
+/// still hold a copy of the descriptor until exec, so closing ours alone need
+/// not release the reservation at that point.
+struct CudaLease(File);
+
+impl Drop for CudaLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl crate::local_models::GpuLeases for LocalScopePort {
     fn acquire(&self, memory_bytes: u64) -> Result<crate::local_models::GpuLease, Refusal> {
         use pack_gpu_jobs::forms::{DeviceClaim, Request, Sharing};
@@ -2045,7 +2055,7 @@ impl crate::local_models::GpuLeases for LocalScopePort {
             job_journal::Error::Capacity => Refusal::new(gpu_words::DEVICE_BUSY, "GPU in use"),
             _ => invalid_scope("cannot reserve the local GPU set"),
         })?;
-        Ok(Box::new(lease))
+        Ok(Box::new(CudaLease(lease)))
     }
 }
 

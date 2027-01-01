@@ -756,7 +756,7 @@ fn lost_report_and_late_bill() {
 
         // The clock posts the report, and all goes down before it hears that the report arrived.
         let harness = "cat > ../turn-$(ls .. | grep -c '^turn-' || true)\necho 'A turn.'\n";
-        let profile = day.profile(&day.team, harness, &[]);
+        let profile = day.house_profile(harness);
         let posted = dies_after_its_post(&day, &profile);
         day.company.home.reopen();
         let of_order = json!({"order": order});
@@ -772,7 +772,7 @@ fn lost_report_and_late_bill() {
         assert_eq!(again["result"]["receipt"]["id"], posted, "{again}");
 
         // The next clock finds that end by the report's own name, and wakes the lead for it once.
-        let profile = day.profile(&day.team, harness, &[]);
+        let profile = day.house_profile(harness);
         let mut clock = Clock::start(&day, &profile);
         clock.until("the delivery and the lead's turn", || {
             day.machine.at(now_ms().max(day.machine.now()));

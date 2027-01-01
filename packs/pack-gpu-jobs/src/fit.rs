@@ -15,23 +15,24 @@ use core_pack_api::rows::scope::Moment;
 
 /// Every reason `order` cannot run on `machine` now, as its `offer` stands; empty when it fits. The reasons of the
 /// order itself (a retry's time, an open or unconfirmed attempt, the order it comes after, a cap) are the loop's.
-/// In the old order: the machine's standing and switches first (not ready, execution not `on`, paused, draining,
-/// a network the machine does not allow, resumable only, the role), then what it cannot do (the scope form, a
-/// bound, a tool, a warm input that is no cache, a limit that excludes it), then devices, then room.
+/// The machine's switches and standing come first, then what it cannot do (the scope form,
+/// a bound, a tool, a warm input that is no cache, a limit that excludes it), then devices,
+/// then room.
 /// Old: `fit`, `fit_devices`, `fit_room` of `work_order/fit.rs`.
 pub fn fit(order: &OrderRow, pin: &WorkloadPin, machine: Id, offer: &OfferRow, now: Moment) -> Vec<Blocker> {
     let facts = &offer.facts;
     let on = |word: Name| blocker::because(word, Some(machine));
     let mut blocked = Vec::new();
-    // The machine's standing and switches.
-    if !facts.ready {
-        blocked.push(on(words::MACHINE_NOT_READY));
-    }
+    // Switching execution off can itself make the scope report not ready. Give the
+    // switch first so the order's status names the Setting that can clear the wait.
     match offer.execution.as_str() {
         EXECUTION_ON => {}
         EXECUTION_DRAINING => blocked.push(Blocker { key: Some(keys::MACHINE_EXECUTION), ..on(words::MACHINE_DRAINING) }),
         // `off`, `paused`, or a value this pack does not know: no work starts there.
         _ => blocked.push(on(words::EXECUTION_OFF)),
+    }
+    if !facts.ready {
+        blocked.push(on(words::MACHINE_NOT_READY));
     }
     // A drain that began before the recorded clear moment is cleared (#10490); the whole-second rule is the scope's.
     if facts.drained_since.is_some_and(|since| !offer.drain_cleared_at.is_some_and(|cleared| since < cleared)) {
@@ -238,6 +239,21 @@ mod tests {
             features: Vec::new(),
             sharing: Sharing::Exclusive,
         }
+    }
+
+    #[test]
+    fn switching_execution_off_explains_the_wait_without_losing_other_blockers() {
+        let machine = proofs_host::seats::id("machine");
+        let mut here = offer(machine, Vec::new());
+        let reasons = |offer: &OfferRow| fit(&order(threads(1)), &pin(), machine, offer, Moment(0));
+        here.facts.ready = false;
+        let on = reasons(&here);
+        assert_eq!(on[0].word, words::MACHINE_NOT_READY);
+        here.execution = Name::new("off");
+        let off = reasons(&here);
+        assert_eq!(off[0].word, words::EXECUTION_OFF);
+        assert_eq!(off[0].key, Some(keys::MACHINE_EXECUTION));
+        assert_eq!(off[1..], on);
     }
 
     /// A drain that began before the recorded clear moment is cleared (#10490); one after it still drains.

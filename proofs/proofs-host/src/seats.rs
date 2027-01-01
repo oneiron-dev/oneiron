@@ -795,6 +795,23 @@ impl Company {
         }
     }
 
+    /// Run the team's trusted test script under the house supervisor. The default
+    /// supervisor needs unprivileged user namespaces, unavailable on some builders.
+    #[cfg(target_os = "linux")]
+    pub fn house_profile(&self, harness: &str) -> PathBuf {
+        use std::fs;
+
+        let path = self.profile(&self.team, harness, &[]);
+        let made = self.team.lead.folder.with_added_extension("made");
+        let mut lead = fs::OpenOptions::new().append(true).open(made).unwrap();
+        writeln!(lead, "harness_hold=house").unwrap();
+        let mut profile: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        profile["harness_hold"] = json!("house");
+        fs::write(&path, profile.to_string()).unwrap();
+        host_node::clock::read_profile(&path).expect("a house clock profile");
+        path
+    }
+
     /// The local scope this machine serves: what `run --local-scope` reads, as its own type.
     pub fn scope(&self) -> LocalScope {
         scope_of(self, &self.status["machine"], &self.team, &self.line)
