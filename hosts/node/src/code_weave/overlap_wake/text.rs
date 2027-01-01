@@ -4,6 +4,8 @@
 /// The most lines and characters one telling takes, its own frame among them.
 pub const MOST_LINES: usize = 8;
 pub const MOST_CHARACTERS: usize = 400;
+/// The most notes one telling shows: the frame and the count of the rest take a line each.
+pub const MAX_SHOWN: usize = MOST_LINES - 2;
 
 /// The one text a wake itself carries. It holds no word of anybody: whoever is woken reads the rest when they ask.
 pub const REMINDER: &str = "Code you work on has met another writer's. Read what waits for you before you go on.";
@@ -43,14 +45,18 @@ pub fn safe(text: &str, most: usize) -> String {
 
 /// The telling of some notes: a frame, one quoted line for each, and how many there was no room for.
 pub fn told<'a>(notes: impl IntoIterator<Item = &'a str>) -> String {
+    told_and_shown(notes).0
+}
+
+/// The same telling, and how many of the notes, from the first on, it shows.
+pub fn told_and_shown<'a>(notes: impl IntoIterator<Item = &'a str>) -> (String, usize) {
     let notes: Vec<&str> = notes.into_iter().collect();
     let more = |left: usize| format!("{left} more: ask for them.");
     // The last line is kept for the count, as long as the longest count is.
     let room = MOST_CHARACTERS - FRAME.chars().count() - 1 - more(notes.len()).chars().count() - 1;
-    let most_notes = MOST_LINES - 2;
-    let each = (room / notes.len().clamp(1, most_notes)).saturating_sub(3).max(40);
+    let each = (room / notes.len().clamp(1, MAX_SHOWN)).saturating_sub(3).max(40);
     let (mut lines, mut used) = (vec![FRAME.to_owned()], 0);
-    for note in notes.iter().take(most_notes) {
+    for note in notes.iter().take(MAX_SHOWN) {
         let line = format!("| {}", safe(note, each));
         used += line.chars().count() + 1;
         if used > room {
@@ -58,11 +64,12 @@ pub fn told<'a>(notes: impl IntoIterator<Item = &'a str>) -> String {
         }
         lines.push(line);
     }
-    let left = notes.len() - (lines.len() - 1);
+    let shown = lines.len() - 1;
+    let left = notes.len() - shown;
     if left > 0 {
         lines.push(more(left));
     }
-    lines.join("\n")
+    (lines.join("\n"), shown)
 }
 
 #[cfg(test)]
