@@ -3,3 +3,6 @@
 
 mod gate;
 mod stand_ins;
+
+#[path = "../../../test_agent_pack.rs"]
+pub mod test_pack;

@@ -1,15 +1,15 @@
 //! Real Gate, model-routing, tasks and endpoint pack. Only the dispatch, definition,
 //! persona and model slot peers are simulated.
 
+use crate::test_pack::{Call, answer, installed, probe};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::RowKey;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-    EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl,
+    ActInput, Answer, BodyForm, Declaration, EffectDecl, PortAnswer, PortCall, PortDecl,
     PortOperation, Reach, RolePreset, Undo, VerbDecl, Version,
 };
 use pack_model_routing::forms::{
@@ -22,7 +22,7 @@ use pack_seat_endpoint::forms::{
 };
 use pack_seat_endpoint::forms::{Kit, KitCompileArgs, KitPart, KitSection, LeavesTo};
 use pack_seat_endpoint::{ROLE, outside};
-use proofs_host::{Build, Vault, decode, models::{encode, id}};
+use proofs_host::{Build, Vault, decode, models::id};
 use serde::Serialize;
 use proofs_host::models::text_server::{self, TextServer};
 use std::collections::BTreeMap;
@@ -158,86 +158,61 @@ impl Default for Setup {
     }
 }
 
-enum Peer {
-    Dispatch,
-    Agent(Setup),
-    Kit(Locality),
+fn dispatch_try(call: Call<'_>) -> Result<Answer, Refusal> {
+    assert_eq!(call.name, &TRY);
+    let seat = PortCall::new(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN)
+        .filled_by(pack_seat_endpoint::PACK);
+    let frame: ActInput = decode(call.input);
+    match call.core.call_port(&seat, &frame.args, None) {
+        PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+        PortAnswer::Refused(r) => Ok(answer(&SeatEnded {
+            end: SeatEnd::Failed { word: r.word }, undone: vec![], streams: vec![],
+        })),
+        result => Ok(Answer { output: result.answered()?, ..Answer::default() }),
+    }
 }
 
-impl CompiledBody for Peer {
-    fn pin(&self) -> Pin {
-        match self {
-            Self::Dispatch => dispatch(),
-            Self::Agent(_) => agentdef(),
-            Self::Kit(_) => persona(),
-        }.pin()
+fn definition(call: Call<'_>, setup: &Setup) -> Answer {
+    let made = setup.made;
+    if call.name == &outside::AGENTDEF_SEAT_OF {
+        assert_eq!(call.args::<SeatOfArgs>().agent, agent());
+        return answer(&SeatOf {
+            definition: made.definition, version: made.version, on: !setup.off,
+            retired: setup.retired, seat: setup.seat.clone(),
+        });
     }
+    assert_eq!(call.name, &outside::AGENTDEF_GET);
+    let asked: GetArgs = call.args();
+    assert_eq!(asked.definition, made.definition);
+    assert_eq!(asked.version, Some(made.version));
+    let fields = Definition {
+        name: "an agent behind an endpoint".into(), seat: Some(setup.seat.clone()),
+        instructions: "answer the wake".into(), models: vec![SLUG.into()],
+        persona_hole: setup.persona.map(|_| "persona".into()), ..Default::default()
+    };
+    answer(&DefinitionSeen {
+        made, version_id: made.definition, newest: made.version,
+        on: !setup.off, retired: setup.retired, forked_from: None, place: call.cx.place,
+        saved_at: Moment(0), saved_by: agent(), fields,
+    })
+}
 
-    fn call(
-        &self, name: &Name, cx: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let args = decode::<ActInput>(input).args;
-        let output = match self {
-            Self::Dispatch => {
-                assert_eq!(name, &TRY);
-                let seat = PortCall::new(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN)
-                    .filled_by(pack_seat_endpoint::PACK);
-                match core.call_port(&seat, &args, None) {
-                    PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
-                    PortAnswer::Refused(r) => encode(&SeatEnded {
-                        end: SeatEnd::Failed { word: r.word }, undone: vec![], streams: vec![],
-                    }),
-                    result => result.answered()?,
-                }
-            }
-            Self::Agent(setup) if name == &outside::AGENTDEF_SEAT_OF => {
-                let asked: SeatOfArgs = decode(&args);
-                assert_eq!(asked.agent, agent());
-                encode(&SeatOf {
-                    definition: setup.made.definition, version: setup.made.version, on: !setup.off,
-                    retired: setup.retired, seat: setup.seat.clone(),
-                })
-            }
-            Self::Agent(setup) => {
-                assert_eq!(name, &outside::AGENTDEF_GET);
-                let asked: GetArgs = decode(&args);
-                assert_eq!(asked.definition, setup.made.definition);
-                assert_eq!(asked.version, Some(setup.made.version));
-                let fields = Definition {
-                    name: "an agent behind an endpoint".into(), seat: Some(setup.seat.clone()),
-                    instructions: "answer the wake".into(), models: vec![SLUG.into()],
-                    persona_hole: setup.persona.map(|_| "persona".into()), ..Default::default()
-                };
-                encode(&DefinitionSeen {
-                    made: setup.made, version_id: setup.made.definition, newest: setup.made.version,
-                    on: !setup.off, retired: setup.retired, forked_from: None, place: cx.place,
-                    saved_at: Moment(0), saved_by: agent(), fields,
-                })
-            }
-            Self::Kit(locality) => {
-                assert_eq!(name, &outside::PERSONA_KIT_COMPILE);
-                let leaves_to = match locality {
-                    Locality::OnDevice => LeavesTo::Home,
-                    Locality::OwnServer => LeavesTo::OwnMachines,
-                    Locality::ThirdParty => LeavesTo::Hosted,
-                };
-                assert_eq!(decode::<KitCompileArgs>(&args), KitCompileArgs {
-                    person: agent(), situation: String::new(), room_tokens: u32::MAX, reader: SLUG.into(), leaves_to,
-                });
-                let part = KitPart {
-                    section: KitSection::Persona,
-                    row: RowKey::by_id(Name::new("memory.claim"), agent()),
-                    version: agent(),
-                };
-                encode(&Kit { text: KIT_TEXT.into(), kit: agent(), parts: vec![part], cut: vec![] })
-            }
-        };
-        Ok(Answer { output, ..Answer::default() })
-    }
-
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
+fn compile(call: Call<'_>, locality: Locality) -> Answer {
+    assert_eq!(call.name, &outside::PERSONA_KIT_COMPILE);
+    let leaves_to = match locality {
+        Locality::OnDevice => LeavesTo::Home,
+        Locality::OwnServer => LeavesTo::OwnMachines,
+        Locality::ThirdParty => LeavesTo::Hosted,
+    };
+    assert_eq!(call.args::<KitCompileArgs>(), KitCompileArgs {
+        person: agent(), situation: String::new(), room_tokens: u32::MAX, reader: SLUG.into(), leaves_to,
+    });
+    let part = KitPart {
+        section: KitSection::Persona,
+        row: RowKey::by_id(Name::new("memory.claim"), agent()),
+        version: agent(),
+    };
+    answer(&Kit { text: KIT_TEXT.into(), kit: agent(), parts: vec![part], cut: vec![] })
 }
 
 pub fn vault(setup: Setup) -> (Vault, TextServer) {
@@ -248,21 +223,23 @@ pub fn vault(setup: Setup) -> (Vault, TextServer) {
     let kit = setup.persona.filter(|_| setup.install_persona);
     let locality = setup.persona.unwrap_or(Locality::ThirdParty);
     let paid = setup.paid;
+    let agentdef = agentdef();
+    let dispatch = dispatch();
+    let agent = probe(&agentdef, move |call| Ok(definition(call, &setup)));
+    let runner = probe(&dispatch, dispatch_try);
     let mut build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(text_server::declaration(), server.clone())
-        .with_pack(agentdef(), Peer::Agent(setup))
-        .with_pack(dispatch(), Peer::Dispatch)
+        .with_pack(agentdef, agent)
+        .with_pack(dispatch, runner)
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_pack(pack_seat_endpoint::declaration(), pack_seat_endpoint::body());
     if let Some(locality) = kit {
-        build = build.with_pack(persona(), Peer::Kit(locality));
+        let persona = persona();
+        let compiler = probe(&persona, move |call| Ok(compile(call, locality)));
+        build = build.with_pack(persona, compiler);
     }
-    let packs = build.compiled.clone();
-    let mut vault = Vault::open(build);
-    for pack in packs {
-        vault.install(&pack);
-    }
+    let mut vault = installed(build);
     // An endpoint on this machine is a provider with no host: model-routing derives that locality from the host alone.
     let provider = match locality {
         Locality::OnDevice => Provider { locality: Locality::OnDevice, host: None, ..provider("endpoint.example.com") },
