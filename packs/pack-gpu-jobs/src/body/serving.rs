@@ -4,9 +4,9 @@
 //! seconds, and nothing starts.
 
 use super::cards::{Cards, Holder};
-use super::orders::output_key;
-use super::place_exit;
+use super::orders::{bound_ticket, output_key, read_across};
 use super::{Call, answer, encode, ended_at_zero, not_answered, numbered, refuse};
+use super::{detached, place_exit};
 use crate::fleet::disk::Book;
 use crate::fleet::window::{self, Terms};
 use crate::forms::{
@@ -20,7 +20,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, BlobHash, Expected, RowKey};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -631,68 +631,6 @@ fn record_said(
     Ok(call.put_as_read(batch, draft))
 }
 
-/// `batch` with what the attempt `n`, which runs on a rented box, has written so far, as its machine states it in this
-/// pass. The box may go at any moment, and what is home by then is kept. An output that stands here as it is stated is
-/// not fetched again; one that did not answer, or that changed under the fetch, is left to the next pass.
-fn brought_so_far(
-    call: &Call,
-    mut batch: Batch,
-    (filler, bound): (&Name, bool),
-    (id, n): (Id, u16),
-    key: Id,
-    so_far: &[ScopeOutput],
-) -> Result<Batch, Refusal> {
-    let order_key = RowKey::by_id(kinds::ORDER, id);
-    let attempt_key = numbered(kinds::ATTEMPT, id, n);
-    let declared = pinned(call, &order_key).map(|pin| pin.outputs);
-    let declared = declared.unwrap_or_default();
-    for output in so_far.iter().filter(|out| declared.contains(&out.name)) {
-        let row_key = output_key(id, n, &output.name);
-        let as_stated = |kept: OutputStored| {
-            !kept.is_so_far() || (kept.hash, kept.bytes) == (output.hash, output.bytes)
-        };
-        if call.row(&row_key).is_some_and(as_stated) {
-            continue;
-        }
-        let Fetched::Home(parts, _) = brought_home(
-            call,
-            filler,
-            &order_key,
-            &attempt_key,
-            key,
-            output,
-            OUTPUT_STRETCH_BYTES,
-            bound,
-        )?
-        else {
-            continue;
-        };
-        batch = without_so_far(call, batch, &row_key);
-        for hash in parts.iter().collect::<BTreeSet<_>>() {
-            batch = batch.use_blob(row_key.clone(), *hash);
-        }
-        let row = OutputStored {
-            hash: output.hash,
-            bytes: output.bytes,
-            declared: true,
-            refused: Some(words::ATTEMPT_OPEN),
-            stretches: if parts.len() > 1 { parts } else { Vec::new() },
-        };
-        batch = batch.put(call.draft_beside(&order_key, row_key, &row)?);
-    }
-    Ok(batch)
-}
-
-/// `batch` without the row of what an output held so far, and so without its bytes: a row written over another keeps
-/// the large bytes of both.
-fn without_so_far(call: &Call, batch: Batch, row_key: &RowKey) -> Batch {
-    let batch = call.expect_as_read(batch, row_key.clone());
-    match call.view.get(row_key) {
-        Some(_) => batch.delete(row_key.clone()),
-        None => batch,
-    }
-}
-
 /// `gpu.attempt.write_off`: the Owner closes an attempt whose end cannot be confirmed, or one that ended at its scope
 /// and whose output is still owed, after the wait of the Setting. The same write ends the attempt and closes its
 /// order, so the order starts nothing more on its own; the key is never sent again. A scope that can still tell what
@@ -1001,165 +939,41 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         batch = record_stop(call, batch, id, cancel, told.as_ref(), &after)?;
         batch = record_ran_on(call, batch, id, n, ran_on)?;
         batch = record_said(call, batch, id, n, said)?;
-        if let Some(so_far) = so_far.filter(|_| placement.box_id.is_some() && after.end.is_none()) {
+        let outputs = match &state {
+            ScopeState::Ended { outputs, .. } => Some(outputs),
+            _ if placement.box_id.is_some() && after.end.is_none() => so_far.as_ref(),
+            _ => None,
+        };
+        if let Some(outputs) = outputs {
             let from = (&filler, is_bound);
-            batch = brought_so_far(call, batch, from, (id, n), attempt.key, &so_far)?;
-        }
-        if after == attempt {
-            continue;
-        }
-        if let ScopeState::Ended { outputs, .. } = &state {
-            let bound_ticket = super::orders::bound_ticket(call, id);
-            let check_detached = bound_ticket
-                .as_ref()
-                .is_some_and(|t| super::detached::is_plan_v1(&t.rule))
-                && !cancelled
-                && after
-                    .end
-                    .as_ref()
-                    .is_some_and(|e| e.cause == words::EXITED && e.exit == Some(0));
-            let batch_before_outputs = batch.clone();
-            let mut fetched_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-            let mut any_output_refused = false;
-            let declared = pinned(call, &order_key)
-                .map(|pin| pin.outputs)
-                .unwrap_or_default();
-            let mut owed = false;
-            for output in outputs
-                .iter()
-                .filter(|output| declared.contains(&output.name))
-            {
-                let row_key = output_key(id, n, &output.name);
-                // An output an earlier pass wrote is settled: it is home, or its bytes were proved wrong. What it held
-                // while the attempt ran is not.
-                let existing: Option<OutputStored> = call.row(&row_key);
-                let has_so_far = existing.as_ref().is_some_and(OutputStored::is_so_far);
-                if let Some(existing) = existing.filter(|_| !has_so_far) {
-                    if existing.refused.is_some() {
-                        any_output_refused = true;
-                    } else if check_detached
-                        && existing.bytes <= super::detached::PRODUCT_MAX_BYTES as u64
-                    {
-                        let existing_bytes = if existing.stretches.is_empty() {
-                            call.core.read_blob(
-                                call.view,
-                                &row_key,
-                                &existing.hash,
-                                core_pack_api::rows::store::ByteRange {
-                                    from: 0,
-                                    len: existing.bytes,
-                                },
-                            )
-                        } else {
-                            super::orders::read_across(
-                                call,
-                                &row_key,
-                                &existing.stretches,
-                                0,
-                                existing.bytes,
-                            )
+            match collect_outputs(call, from, (id, n), &after, outputs, cancelled)? {
+                Collected::Owed(writes) => {
+                    // Settling lets the scope forget the payload. Keep the key open for retry or write-off.
+                    batch = batch.and(writes);
+                    if attempt.output_owed_since.is_none() {
+                        let pending = AttemptRow {
+                            launch_not_asked: false,
+                            output_owed_since: Some(call.cx.at),
+                            ..attempt
                         };
-                        if let Ok(bytes) = existing_bytes {
-                            fetched_bytes.insert(output.name.clone(), bytes);
-                        } else {
-                            any_output_refused = true;
-                        }
+                        let draft = call.draft_beside(&order_key, attempt_key, &pending)?;
+                        batch = call.put_as_read(batch, draft);
                     }
                     continue;
                 }
-                // Only bytes of another length or hash than the scope stated are refused for good. A fetch that did
-                // not answer writes nothing: the output is owed, and the next pass asks again.
-                let mut stretches = Vec::new();
-                let refused = match brought_home(
-                    call,
-                    &filler,
-                    &order_key,
-                    &attempt_key,
-                    attempt.key,
-                    output,
-                    OUTPUT_STRETCH_BYTES,
-                    is_bound,
-                )? {
-                    Fetched::Home(parts, small_bytes) => {
-                        // The row uses every part once (two parts of the same bytes are one staged file).
-                        for hash in parts.iter().collect::<BTreeSet<_>>() {
-                            batch = batch.use_blob(row_key.clone(), *hash);
-                        }
-                        if let Some(bytes) = small_bytes {
-                            fetched_bytes.insert(output.name.clone(), bytes);
-                        }
-                        stretches = if parts.len() > 1 { parts } else { Vec::new() };
-                        None
-                    }
-                    Fetched::Mismatch => {
-                        any_output_refused = true;
-                        Some(words::OUTPUT_MISMATCH)
-                    }
-                    Fetched::Gone => {
-                        any_output_refused = true;
-                        Some(words::OUTPUT_GONE)
-                    }
-                    Fetched::Owed => {
-                        owed = true;
-                        continue;
-                    }
-                };
-                // What was read home while it ran is kept where the end's bytes never come.
-                if has_so_far && refused.is_some() {
-                    continue;
-                }
-                batch = without_so_far(call, batch, &row_key);
-                batch = batch.put(call.draft_beside(
-                    &order_key,
-                    row_key,
-                    &OutputStored {
-                        hash: output.hash,
-                        bytes: output.bytes,
-                        declared: true,
-                        refused,
-                        stretches,
-                    },
-                )?);
-            }
-            // Settling would let the scope forget the bytes. Keep the key
-            // open until the bytes arrive, the Owner writes it off, or cancellation wins.
-            if owed && !cancelled {
-                if attempt.output_owed_since.is_none() {
-                    batch = call.put_as_read(
-                        batch,
-                        call.draft_beside(
-                            &order_key,
-                            attempt_key,
-                            &AttemptRow {
-                                launch_not_asked: false,
-                                output_owed_since: Some(call.cx.at),
-                                ..attempt.clone()
-                            },
-                        )?,
-                    );
-                }
-                continue;
-            }
-            if check_detached
-                && let Some(ticket) = &bound_ticket
-            {
-                let verified = !any_output_refused
-                    && fetched_bytes
-                        .get(&ticket.deliverable)
-                        .zip(fetched_bytes.get(super::detached::VERDICT_FILE))
-                        .zip(fetched_bytes.get(super::detached::COMPLETE_FILE))
-                        .is_some_and(|((prod, verd), comp)| {
-                            super::detached::verify_worker_output_bytes(ticket, prod, verd, comp)
-                                .is_some()
-                        });
-                if !verified {
-                    batch = batch_before_outputs;
+                Collected::Ready(writes) => batch = batch.and(writes),
+                Collected::Mismatch => {
                     if let Some(end) = after.end.as_mut() {
                         end.cause = words::OUTPUT_MISMATCH;
                     }
                 }
             }
-            report.ended.push((id, n));
+            if after.end.is_some() {
+                report.ended.push((id, n));
+            }
+        }
+        if after == attempt {
+            continue;
         }
         // Every write of an attempt's row in this pass expects the row as the pass read it: the placing loop and the
         // Owner's write-off write the same row, and a pass that read an old one is refused whole.
@@ -1206,34 +1020,165 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     })
 }
 
+enum Collected {
+    Ready(Batch),
+    Owed(Batch),
+    Mismatch,
+}
+
+// A rented box may disappear before it reports an end, so keep the last good snapshot.
+// A detached result that fails verification must discard only this attempt's output writes.
+fn collect_outputs(
+    call: &Call,
+    (filler, bound): (&Name, bool),
+    (id, n): (Id, u16),
+    attempt: &AttemptRow,
+    outputs: &[ScopeOutput],
+    cancelled: bool,
+) -> Result<Collected, Refusal> {
+    let verify = attempt.end.as_ref().and_then(|end| {
+        bound_ticket(call, id).filter(|ticket| {
+            detached::is_plan_v1(&ticket.rule)
+                && !cancelled
+                && end.cause == words::EXITED
+                && end.exit == Some(0)
+        })
+    });
+    let order_key = RowKey::by_id(kinds::ORDER, id);
+    let attempt_key = numbered(kinds::ATTEMPT, id, n);
+    let declared = pinned(call, &order_key)
+        .map(|pin| pin.outputs)
+        .unwrap_or_default();
+    let snapshot = attempt.end.is_none();
+    let mut batch = Batch::new();
+    let mut files = BTreeMap::new();
+    let mut refused = false;
+    let mut owed = false;
+    for output in outputs.iter().filter(|out| declared.contains(&out.name)) {
+        let row_key = output_key(id, n, &output.name);
+        let existing: Option<OutputStored> = call.row(&row_key);
+        if let Some(stored) = existing.as_ref().filter(|row| !row.is_so_far()) {
+            if stored.refused.is_some() {
+                refused = true;
+            } else if verify.is_some() && stored.bytes <= detached::PRODUCT_MAX_BYTES as u64 {
+                let bytes = if stored.stretches.is_empty() {
+                    let range = ByteRange {
+                        from: 0,
+                        len: stored.bytes,
+                    };
+                    call.core
+                        .read_blob(call.view, &row_key, &stored.hash, range)
+                } else {
+                    read_across(call, &row_key, &stored.stretches, 0, stored.bytes)
+                };
+                match bytes {
+                    Ok(bytes) => {
+                        files.insert(output.name.clone(), bytes);
+                    }
+                    Err(_) => refused = true,
+                }
+            }
+            continue;
+        }
+        if snapshot
+            && existing
+                .as_ref()
+                .is_some_and(|row| (row.hash, row.bytes) == (output.hash, output.bytes))
+        {
+            continue;
+        }
+        let fetched = brought_home(
+            call,
+            filler,
+            &order_key,
+            bound,
+            &attempt_key,
+            attempt.key,
+            output,
+            verify.is_some(),
+        )?;
+        let (parts, reason) = match fetched {
+            Fetched::Home(parts, bytes) => {
+                if let Some(bytes) = bytes {
+                    files.insert(output.name.clone(), bytes);
+                }
+                (parts, snapshot.then_some(words::ATTEMPT_OPEN))
+            }
+            _ if snapshot => continue,
+            Fetched::Refused(word) => {
+                refused = true;
+                // Keep the last snapshot when the final payload is gone or corrupt.
+                if existing.is_some() {
+                    continue;
+                }
+                (Vec::new(), Some(word))
+            }
+            Fetched::Owed => {
+                owed = true;
+                continue;
+            }
+        };
+        // Overwriting alone pins both sets of bytes. Delete the old row before putting the new one.
+        batch = call.expect_as_read(batch, row_key.clone());
+        if call.view.get(&row_key).is_some() {
+            batch = batch.delete(row_key.clone());
+        }
+        for hash in parts.iter().collect::<BTreeSet<_>>() {
+            batch = batch.use_blob(row_key.clone(), *hash);
+        }
+        let row = OutputStored {
+            hash: output.hash,
+            bytes: output.bytes,
+            declared: true,
+            refused: reason,
+            stretches: if parts.len() > 1 { parts } else { Vec::new() },
+        };
+        batch = batch.put(call.draft_beside(&order_key, row_key, &row)?);
+    }
+    if owed && !cancelled {
+        return Ok(Collected::Owed(batch));
+    }
+    if let Some(ticket) = &verify {
+        let verified = !refused
+            && files
+                .get(&ticket.deliverable)
+                .zip(files.get(detached::VERDICT_FILE))
+                .zip(files.get(detached::COMPLETE_FILE))
+                .is_some_and(|((product, verdict), complete)| {
+                    detached::verify_worker_output_bytes(ticket, product, verdict, complete)
+                        .is_some()
+                });
+        if !verified {
+            return Ok(Collected::Mismatch);
+        }
+    }
+    Ok(Collected::Ready(batch))
+}
+
 /// What one fetch of an output gave.
 enum Fetched {
-    /// The bytes are staged, in one part or more: their length and their hash are what the scope stated.
-    /// Carries the raw bytes inline when the output fits within the detached product bound.
+    /// Only detached verification needs the raw bytes alongside staged parts.
     Home(Vec<BlobHash>, Option<Vec<u8>>),
-    /// The scope answered bytes of another length or hash: proved wrong, and final.
-    Mismatch,
-    /// The scope refused the fetch with `gpu.output_gone`: its payload is gone for good, and final.
-    Gone,
+    /// A length or hash mismatch or the scope's `gpu.output_gone` is final.
+    Refused(Name),
     /// The fetch did not answer (held, refused, done with no answer at hand, failed in passing): nothing is proved,
     /// and nothing is written.
     Owed,
 }
 
-/// One output's bytes, staged in stretches of at most `stretch_bytes`, when their length and the hash of the whole
-/// are what the scope stated. A staging the core refuses (a full disk: `store.staging_not_written`) is handed on as
-/// it is: the pass ends refused, what earlier passes brought home stands, and nothing of this output is kept.
+/// A staging refusal such as a full disk (`store.staging_not_written`) must reach the caller unchanged.
+/// The whole pass is refused. Earlier passes stand, and nothing of this output is kept.
 /// Each fetch names the attempt's key, read from the attempt's row at `attempt_key`: it is bound to that row.
 #[allow(clippy::too_many_arguments)]
 fn brought_home(
     call: &Call,
     filler: &Name,
     order_key: &RowKey,
+    bound: bool,
     attempt_key: &RowKey,
     key: Id,
     output: &ScopeOutput,
-    stretch_bytes: u64,
-    bound: bool,
+    keep_bytes: bool,
 ) -> Result<Fetched, Refusal> {
     let port = scope_port_call(call, ports::SCOPE_OUTPUT, filler, order_key, bound);
     let (mut whole, mut parts, mut from) = (
@@ -1241,11 +1186,11 @@ fn brought_home(
         Vec::new(),
         0u64,
     );
-    let mut small_bytes = (output.bytes <= super::detached::PRODUCT_MAX_BYTES as u64)
+    let mut small_bytes = (keep_bytes && output.bytes <= detached::PRODUCT_MAX_BYTES as u64)
         .then(|| Vec::with_capacity(output.bytes as usize));
     // An output of no bytes is one stretch of none.
     loop {
-        let len = (output.bytes - from).min(stretch_bytes);
+        let len = (output.bytes - from).min(OUTPUT_STRETCH_BYTES);
         let bytes = match call.call_of(
             &port,
             &encode(&ScopeOutputAsk {
@@ -1258,12 +1203,12 @@ fn brought_home(
         ) {
             PortAnswer::Answered(bytes) => bytes,
             PortAnswer::Refused(refusal) if refusal.word == words::OUTPUT_GONE => {
-                return Ok(Fetched::Gone);
+                return Ok(Fetched::Refused(words::OUTPUT_GONE));
             }
             _ => return Ok(Fetched::Owed),
         };
         if bytes.len() as u64 != len {
-            return Ok(Fetched::Mismatch);
+            return Ok(Fetched::Refused(words::OUTPUT_MISMATCH));
         }
         whole.update(&bytes);
         if let Some(buf) = small_bytes.as_mut() {
@@ -1278,7 +1223,7 @@ fn brought_home(
     Ok(if BlobHash(whole.finish()) == output.hash {
         Fetched::Home(parts, small_bytes)
     } else {
-        Fetched::Mismatch
+        Fetched::Refused(words::OUTPUT_MISMATCH)
     })
 }
 
