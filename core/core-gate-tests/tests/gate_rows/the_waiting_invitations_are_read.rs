@@ -2,9 +2,7 @@
 //! proof; closed or expired invitations (even without a tick) are not handed; and any caller
 //! refused by `people.read` is refused by the same word.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_checkin::classes::MEMBER_ADD;
 use core_checkin::{Mode, Subject, Whom};
 use core_decls::grant::powers;
@@ -17,7 +15,6 @@ use core_people::acts::PutOutHow;
 use core_people::invitation::{InvitationState, read_invitation};
 use core_people::{PersonId, PersonKind};
 use core_rows::store::View;
-use laboratory::*;
 
 fn has_run(haystack: &[u8], needle: &[u8], run: usize) -> bool {
     assert!(needle.len() >= run);

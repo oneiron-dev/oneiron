@@ -2,8 +2,7 @@
 //! of the caller whether a Grant (ordinary or act power) gives it here and whether its body is here (live `owner_open`
 //! keys are retired from `opening`).
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::classes::REVERSIBLE_WORK;
 use core_decls::grant::powers;
@@ -15,7 +14,6 @@ use core_pack_api::{
     Access, Callers, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, VerbDecl,
 };
 use core_rows::scope::Place;
-use laboratory::*;
 use std::collections::BTreeMap;
 
 const PROBE: Name = Name::new("probe");

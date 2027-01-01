@@ -1,8 +1,6 @@
 #[path = "../laboratory/archives.rs"]
 mod archives;
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::{self, Lab, OWNER, done};
 use archives::*;
 use core_decls::schedule::DAY_MS;
 use core_decls::setting::Value;
@@ -16,7 +14,6 @@ use core_replica::copies::{Fullness, MembersRowsCarried, Missing, VaultArchive, 
 use core_rows::readers::Readers;
 use core_rows::scope::Moment;
 use core_rows::store::View;
-use laboratory::{Lab, OWNER, done};
 use std::sync::Arc;
 
 #[test]

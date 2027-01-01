@@ -2,8 +2,7 @@
 //! the Owner and whom he opens it to see all, and it gives nobody the words. No read of the Owner's is recorded any
 //! more, so the records here stood before.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::{owner_open_setting_basis, powers};
 use core_gate::core_body::part_a::memory::{OWNER_ACCESS, READ_ROW, SeenRow};
@@ -12,7 +11,6 @@ use core_memory::owner_access_step;
 use core_rows::memory::{OwnerAccess, OwnerAct, TABLE_RECORD};
 use core_rows::scope::Moment;
 use core_rows::store::{KindDecl, ReaderRule, RowKey, Shape};
-use laboratory::*;
 
 const DIARY: Name = Name::new("diary.page");
 

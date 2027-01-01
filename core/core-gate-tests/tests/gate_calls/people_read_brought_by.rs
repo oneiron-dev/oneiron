@@ -1,7 +1,6 @@
 //! Who brought whom follows the signed acts of admission, not the present Grants or standing of the inviter.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::classes::MEMBER_ADD;
 use core_checkin::{Mode, Subject, Whom};
@@ -13,7 +12,6 @@ use core_gate::core_body::part_b::people::{
 use core_pack_api::{ADMIT_AGENT, AdmitAgentArgs, AgentBrought, GrantAsked, InnerCall};
 use core_people::acts::PutOutHow;
 use core_people::{PersonId, PersonKind};
-use laboratory::*;
 
 const SCOUTS: Name = Name::new("scouts");
 const ADMIT: Name = Name::new("scouts.admit");

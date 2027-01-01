@@ -1,16 +1,13 @@
 //! `checkin.quorum_holders` requires distinct live holders to settle a multi-holder ladder ask,
 //! defaults to single-holder settlement at 0, and fails closed to `Some(u32::MAX)` when unreadable.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_checkin::keys::QUORUM_HOLDERS;
 use core_checkin::{AskState, AskTo, ProofKind, Reply, Settlement, read_ask};
 use core_decls::setting::Value;
 use core_gate::call::read_held;
 use core_rows::store::{Batch, Draft};
 use core_setting::{KIND_VALUE, SettingPlace, store_place, value_row_key};
-use laboratory::*;
 
 #[test]
 fn quorum_holders_setting_requires_distinct_live_holders() {

@@ -1,7 +1,6 @@
 //! A face belongs to the proved person: they alone set it, without any Grant, and it goes where their row goes.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::{powers, roles};
 use core_gate::core_body::part_a::memory;
 use core_gate::core_body::part_b::people::{
@@ -11,7 +10,6 @@ use core_people::PersonId;
 use core_people::acts::PutOutHow;
 use core_rows::memory::TABLE_ENTITY;
 use core_rows::store::RowKey;
-use laboratory::*;
 
 fn faces(lab: &mut Lab, reader: &Device) -> Vec<(PersonId, u32)> {
     lab.read::<_, WhoIsIn>(reader, READ, &()).faces

@@ -1,13 +1,11 @@
 //! `grant.show` names how each ended Grant within the caller's reach ended: the cause, when, and the person whose
 //! signature ended it. A standing Grant has no end.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::powers;
 use core_gate::core_body::part_b::grant::{SHOW, Shown, TAKE_BACK};
 use core_grant::EndCause;
 use core_grant::fold::TakeBack;
-use laboratory::*;
 
 #[test]
 fn the_shown_ends_round_trip_through_postcard() {

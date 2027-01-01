@@ -1,14 +1,12 @@
 //! `vault.receipts` in each form of its question: closed it says nothing, not even how many there are; opened it says
 //! to the letter what it says to the Owner.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::powers;
 use core_gate::core_body::part_b::machine::{NameArgs, SET_NAME};
 use core_gate::core_body::part_b::vault::*;
 use core_gate::core_body::part_b::words::INPUT_UNREADABLE;
 use core_rows::scope::Moment;
-use laboratory::*;
 
 #[test]
 fn owner_key_receipts() {

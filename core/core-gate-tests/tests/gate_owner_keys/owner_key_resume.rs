@@ -1,8 +1,7 @@
 //! `grant.resume` gives a Grant that paused for want of use its life back: by the Owner, or by whom he opened it to
 //! with an opening that is itself alive. Nobody resumes a Grant of their own, and a Grant that ended stays ended.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::Reply;
 use core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
@@ -17,7 +16,6 @@ use core_gate::words::OPENING_REQUIRED;
 use core_grant::GrantState;
 use core_grant::words::{MISSING_POWER, OWN_WIDENING, PAUSED, UNKNOWN_GRANT};
 use core_rows::scope::Moment;
-use laboratory::*;
 
 const PAUSE: u64 = 3 * DAY_MS;
 

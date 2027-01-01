@@ -1,8 +1,7 @@
 //! A pack's kind that turns `Holders`, and back, by an upgrade: the word sums move its records out of the open facet,
 //! and back, in the moment of the Owner's `pack.accept_upgrade`, never at the open of the build that links it.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::powers;
 use core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
@@ -13,7 +12,6 @@ use core_pack::verbs::ACCEPT_UPGRADE;
 use core_pack_api::{ActInput, Version};
 use core_rows::memory::TABLE_RECORD;
 use core_rows::store::{KindDecl, ReaderRule, RowKey, Shape, View};
-use laboratory::*;
 
 const SIGHTING: Name = Name::new("fieldbook.sighting");
 const MARGIN: Name = Name::new("fieldbook.margin");

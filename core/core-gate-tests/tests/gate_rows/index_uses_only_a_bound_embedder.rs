@@ -2,8 +2,7 @@
 //! machine of the Owner's, never elsewhere. It is handed the present words of a row alone; without one the word search
 //! stays whole and nothing waits in a circle.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_gate::core_body::part_a::memory::*;
@@ -21,7 +20,6 @@ use core_replica::{CarriedRow, MergeRule, Unit};
 use core_rows::memory::{RecordId, TABLE_RECORD};
 use core_rows::scope::level;
 use core_rows::store::*;
-use laboratory::*;
 use std::sync::{Arc, Mutex};
 
 /// An embedder that keeps the texts it was handed and answers one vector, or none.

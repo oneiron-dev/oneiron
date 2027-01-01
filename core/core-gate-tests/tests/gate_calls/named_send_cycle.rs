@@ -2,8 +2,7 @@
 //! looked at again at the launch, it leaves once, and what was lost after its first byte is neither sent again nor
 //! given back.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::secret::{RequestClass, RequestShape};
@@ -22,7 +21,6 @@ use core_pack_api::outside::named::*;
 use core_pack_api::*;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::View;
-use laboratory::*;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 

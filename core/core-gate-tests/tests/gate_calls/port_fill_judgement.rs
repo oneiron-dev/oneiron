@@ -2,9 +2,7 @@
 //! never held, refused with `gate.port_fill_guarded` outside `standing_grant_covers`, and
 //! unreachable by persons, caller programs, or other packs).
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::classes::WIDEN_OTHERS_GRANT;
 use core_checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
@@ -22,7 +20,6 @@ use core_pack_api::{
     ActInput, EffectDecl, InnerCall, PortAnswer, PortCall, RolePreset, Undo, VerbDecl,
 };
 use core_rows::store::View;
-use laboratory::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

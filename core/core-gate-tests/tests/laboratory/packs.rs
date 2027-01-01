@@ -244,7 +244,7 @@ impl Lab {
     /// The program of these steps, not told yet.
     pub fn program(&mut self, steps: &[(Name, Vec<u8>)]) -> core_gate::CallReq {
         let place = core_gate::open::vault_place();
-        let frame = self.frame(&RUN, encode(&steps.to_vec()), place);
+        let frame = self.frame(&RUN, encode(&steps), place);
         self.request(RUN, frame, place)
     }
 

@@ -2,9 +2,7 @@
 //! ladder ask he may answer and may answer early inside an earlier rung's wait, with no earlier
 //! notice or wake, and with the receipt naming both where the ask stood and which rung answered.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_checkin::ask::{
@@ -26,7 +24,6 @@ use core_pack_api::Answer;
 use core_people::PersonId;
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, RowKey, View};
-use laboratory::*;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 

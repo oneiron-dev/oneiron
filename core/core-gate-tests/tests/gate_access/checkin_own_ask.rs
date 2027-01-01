@@ -1,8 +1,7 @@
 //! `checkin.own_ask_state` tells the person who asked how their own ask stands: it waits, it went, or the word it ended
 //! in, and when. Of anybody else's ask it says what it says of none.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::words::*;
 use core_checkin::{AskId, KIND_ASK, Reply, WithdrawReason, ask_key, read_ask};
@@ -16,7 +15,6 @@ use core_memory::shapes::KIND_RECORD;
 use core_pack_api::{Access, Answer, InnerCall, Undo};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, RowKey};
-use laboratory::*;
 
 const DESK: Name = Name::new("desk");
 const FILE: Name = Name::new("desk.file");

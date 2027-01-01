@@ -1,8 +1,7 @@
 //! Who may say yes to an opening, and with what proof: an Owner of the moment with a key of his, or on a hosted vault
 //! his fresh sign-in until he has one; never the person who asks nor who acts for them; once.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::words::*;
 use core_decls::grant::Reach;
@@ -13,7 +12,6 @@ use core_people::PersonKind;
 use core_people::acts::PutOutHow;
 use core_rows::store::{Batch, Draft, RowKey};
 use core_run::{SpawnParent, TABLE_SPAWN};
-use laboratory::*;
 
 const RISKY_BY_SIGN_IN: Name = Name::new("people.sign_in_changes_risky_settings");
 

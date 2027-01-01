@@ -2,9 +2,7 @@
 //! at a truly full place, plain reads (including reads whose receipts wait), deletes, and the
 //! Gate's full erase & sweep before compaction all run from the reserve and the erase completes.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_checkin::WORK_SETTLED;
@@ -27,7 +25,6 @@ use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{Op, Row, RowKey, Stamp, View, words};
 use core_secret::FileKey;
 use core_store::{Change, FolderFiles, Landed, Store, unpack};
-use laboratory::*;
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::tempdir;

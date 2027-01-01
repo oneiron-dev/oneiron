@@ -1,8 +1,7 @@
 //! An agent may be bound as the companion of one person: who binds, changes and unbinds it, what the history keeps of
 //! it, and the three places that read it: the ladder of a held act, `people.rename` and `people.read`.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::{Reply, RungKind, read_ask};
 use core_decls::grant::{powers, roles};
@@ -23,7 +22,6 @@ use core_people::words::{
 use core_rows::scope::Moment;
 use core_rows::store::View;
 use core_vault::{Verdict, log};
-use laboratory::*;
 
 fn bind<'a>(
     lab: &mut Lab,

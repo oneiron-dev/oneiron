@@ -1,8 +1,6 @@
 //! The registered JSON form through the Gate, including the receipt and the
 //! rows the store actually kept (or did not keep).
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::powers;
 use core_gate::CallAnswer;
@@ -18,7 +16,6 @@ use core_pack_api::forms::FormWalker;
 use core_rows::memory::claim_of_key;
 use core_rows::scope::{Axis, Place, Window, level};
 use core_rows::store::{RowKey, View};
-use laboratory::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};

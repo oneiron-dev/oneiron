@@ -2,8 +2,7 @@
 //! would otherwise have to know the pack by its name: a pack nobody here has heard of gets what the packs of the
 //! program get, and in a vault that accepted a pack before it said anything all stays as it was.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::powers;
@@ -19,7 +18,6 @@ use core_rows::scope::Place;
 use core_rows::store::{KindDecl, RowKey, Shape, View};
 use core_setting::SettingPlace;
 use core_setting::words::WRONG_TYPE;
-use laboratory::*;
 use std::sync::Arc;
 use std::thread;
 

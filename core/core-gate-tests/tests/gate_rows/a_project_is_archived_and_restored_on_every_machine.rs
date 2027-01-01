@@ -3,8 +3,7 @@
 //! machine reads the same status and two machines that set it apart converge by `LaterStamp`
 //! (`(stamp.when, stamp.machine, version)`).
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::Reach;
 use core_gate::core_body::part_a::project::{
     ARCHIVE, READ, READ_CHILDREN, RENAME, RESTORE, RenameInput,
@@ -18,7 +17,6 @@ use core_project::{ProjectId, ProjectStatus};
 use core_rows::memory::TABLE_ENTITY;
 use core_rows::scope::Place;
 use core_rows::store::RowKey;
-use laboratory::*;
 
 struct Two {
     laptop: Lab,

@@ -2,9 +2,7 @@
 //! judgement and commit, neither a bind nor a bound inward write of a third-party pack (`porch`)
 //! lands; each answers `relay.denied`.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_decls::grant::{GrantKind, Holder, Reach};
@@ -24,7 +22,6 @@ use core_pack_api::room_binding::{
 use core_pack_api::{Answer, PlaceFrom};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
-use laboratory::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

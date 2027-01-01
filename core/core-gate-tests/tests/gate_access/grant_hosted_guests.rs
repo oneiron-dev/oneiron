@@ -1,8 +1,7 @@
 //! `grant.hosted_guests` shows the Owner every guest Grant under every pact, ended ones too, with the pact's state
 //! beside the Grant's. To anybody else there are none, and a guest is no member of the vault.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::GuestPower::{Propose, Read};
 use core_decls::grant::PactState::{Disconnected, Live, Suspended};
 use core_decls::grant::powers;
@@ -11,7 +10,6 @@ use core_gate::core_body::part_b::grant_pact_disconnect::PACT_DISCONNECT;
 use core_grant::GrantState::{Ended, Standing};
 use core_grant::act_kinds;
 use core_grant::fold::GuestTakeBack;
-use laboratory::*;
 
 fn rows<'a>(home: &mut Lab, who: impl Into<Option<&'a Device>>) -> Vec<HostedGuestRow> {
     home.read(who, HOSTED_GUESTS, &())

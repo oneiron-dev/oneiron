@@ -1,8 +1,7 @@
 //! A paid request whose payer waits for its answer (MW-1). The payer names a row of its own to the fill that sends, so
 //! the request is held back for the payer; the payer ends only with the answer, so the request leaves while it waits.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_gate::Ports;
@@ -11,7 +10,6 @@ use core_pack_api::{
     ActInput, Answer, BoundEnvelope, FarAnswer, PortAnswer, PortCall, PortDecl, PortOperation,
     Reach, VerbDecl,
 };
-use laboratory::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 

@@ -1,8 +1,7 @@
 //! `scope.model_routes`: the one map by which the Owner lets a model elsewhere read places of his. Empty until he sets
 //! it, his alone or his whom he opens it to, and read strictly: what is not well formed carries nothing.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::setting::{SetBy, SlotValue, Value};
@@ -16,7 +15,6 @@ use core_grant::judge::setting_key_power;
 use core_rows::scope::level;
 use core_scope::route::Carry;
 use core_setting::{SettingPlace, words};
-use laboratory::*;
 
 const ROUTE: Name = Name::new("model.route.alpha");
 

@@ -1,8 +1,7 @@
 //! A caller program of the one Owner's reaches a verb that is his alone: the write waits for his own key, one write at
 //! a time, and runs once. Nobody else's program opens such a wait, and not where there is a second Owner.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::words::*;
 use core_checkin::{ProofKind, Reply};
@@ -14,7 +13,6 @@ use core_gate::core_body::part_b::people::{REMOVE_KEY, RemoveKeyArgs};
 use core_gate_read::opening::OpeningChoice::{ApproveOnce, Deny};
 use core_gate_read::opening::{OpeningPreview, OpeningSource};
 use core_grant::words::MISSING_POWER;
-use laboratory::*;
 
 const DIRECT_ONLY: Name = Name::new("gate.direct_only");
 

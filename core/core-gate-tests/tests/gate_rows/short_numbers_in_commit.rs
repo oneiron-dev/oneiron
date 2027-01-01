@@ -4,8 +4,7 @@
 //! land together, or none of them does. Any other machine gives none, as before: what is put there gets its number from
 //! the home, at the tick after the row arrived.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::powers;
@@ -26,7 +25,6 @@ use core_rows::memory::TABLE_RECORD;
 use core_rows::readers::Readers;
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window, level};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View};
-use laboratory::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 

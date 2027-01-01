@@ -2,8 +2,7 @@
 //! suspended or never seen by them it is refused; and moves made without knowing of each other come to the same pact
 //! in whatever order they arrive.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::GuestPower::Read;
 use core_decls::grant::{
@@ -15,7 +14,6 @@ use core_grant::fold::{PactEnd, PactMake};
 use core_grant::pact::{PactEndProof, PactEndV2, PactSignedTerms};
 use core_grant::words::{PACT_NOT_STANDING, PACT_PROOF_INVALID};
 use core_vault::{SignedAct, Verdict, log};
-use laboratory::*;
 
 const PACT_RESIGN_VERB: Name = Name::new("grant.pact_resign");
 

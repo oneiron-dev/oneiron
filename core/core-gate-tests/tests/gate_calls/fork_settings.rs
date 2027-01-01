@@ -1,8 +1,7 @@
 //! The Setting `tasks.fork_template` as `dispatch.spawn` is handed it: the one name the Setting holds for the kind
 //! asked for, from the nearest of the task, the person, the project and the vault, and no other key of Tasks.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::classes::REVERSIBLE_WORK;
 use core_decls::grant::powers;
@@ -18,7 +17,6 @@ use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Change, RowKey, Stamp, View};
 use core_setting::{ReadAt, SettingPlace, row_place};
 use core_store::Store;
-use laboratory::*;
 use pack_tasks::forms::{CreateArgs, Created};
 use pack_tasks::{keys::FORK_TEMPLATE as KEY, kinds::TASK};
 

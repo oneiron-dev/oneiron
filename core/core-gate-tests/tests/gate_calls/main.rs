@@ -1,3 +1,6 @@
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod a_pack_says_what_it_is;
 mod an_agent_bound_as_a_companion;
 mod before_hook_ask_and_evidence_window;

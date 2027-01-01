@@ -1,13 +1,11 @@
 //! A person reads their own waiting acts, in order and nobody else's, as the JSON of the form the verb names.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::memory;
 use core_gate::core_body::part_b::checkin::OWN_HELD_ACTS;
 use core_pack_api::forms::FormWalker;
-use laboratory::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;

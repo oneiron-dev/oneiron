@@ -1,8 +1,7 @@
 //! Row a-text-rewritten-on-two-machines-is-kept: one task's brief rewritten on two machines before they met. Both
 //! machines then read one of the two whole, the other stands at the pin it was read at, and the brief is written on.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
@@ -16,7 +15,6 @@ use core_rows::document::{DocumentId, Version};
 use core_rows::memory::{EntityId, TABLE_ENTITY};
 use core_rows::scope::Place;
 use core_rows::store::RowKey;
-use laboratory::*;
 use pack_tasks::forms::{
     Brief, BriefRef, BriefSeen, CreateArgs, Created, ReviseArgs, SteerArgs, SteerChange,
 };

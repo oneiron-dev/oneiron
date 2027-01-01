@@ -1,6 +1,4 @@
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_decls::grant::powers;
 use core_gate::Gate;
@@ -14,7 +12,6 @@ use core_memory::{EntityBody, EntityId, KIND_CONTACT, entity_draft, read_row_by_
 use core_rows::readers::Readers;
 use core_rows::scope::{Axis, Place};
 use core_rows::store::{Batch, View};
-use laboratory::*;
 
 #[test]
 fn two_private_threads_at_same_place_do_not_leak_sights_across_threads() {

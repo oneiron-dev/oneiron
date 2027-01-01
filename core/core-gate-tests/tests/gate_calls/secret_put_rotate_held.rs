@@ -2,9 +2,7 @@
 //! bytes; their deposits survive ticks while held, settle after approval and resume, and drop
 //! cleanly when denied.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_checkin::{Reply, TABLE_ASK};
 use core_gate::call::read_held;
 use core_gate::core_body::part_b::secret::{
@@ -14,7 +12,6 @@ use core_gate::{CallAnswer, ReceiptEnd};
 use core_rows::store::{RowKey, View};
 use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::custody::TABLE_CUSTODY;
-use laboratory::*;
 
 fn assert_no_raw_bytes(lab: &Lab, needle: &[u8]) {
     for (_, row) in lab.rows().raw_rows() {

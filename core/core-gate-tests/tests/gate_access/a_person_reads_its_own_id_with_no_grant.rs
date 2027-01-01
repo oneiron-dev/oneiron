@@ -2,8 +2,7 @@
 //! with no Grant asked — directly at any place (also with no place named) and from their own
 //! program — while machines, packs, unbound keys, and every other read keep today's rules.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::{Holder, powers};
 use core_gate::core_body::part_b::people::{PUT_OUT, PutOutArgs, READ, READ_INVITATIONS, READ_OWN};
 use core_gate::core_body::part_b::words::ACTOR_NOT_A_PERSON;
@@ -12,7 +11,6 @@ use core_grant::words::MISSING_POWER;
 use core_people::acts::PutOutHow;
 use core_people::words::KEY_NOT_BOUND;
 use core_people::{PersonId, PersonKind};
-use laboratory::*;
 
 #[test]
 fn a_human_let_in_with_no_read_reads_its_own_id_with_no_place_named() {

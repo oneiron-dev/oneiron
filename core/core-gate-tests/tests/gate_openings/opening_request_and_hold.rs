@@ -2,8 +2,7 @@
 //! The ask waits for an Owner alone, his answer is one of the calls the ask offers, and the act then runs once, as the
 //! person who asked.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::keys::OPENING_REASK_MS;
 use core_checkin::words::*;
@@ -25,7 +24,6 @@ use core_pack_api::ActInput;
 use core_people::words::NOT_OWNER_GRADE;
 use core_rows::memory::TABLE_ENTITY;
 use core_rows::store::RowKey;
-use laboratory::*;
 
 /// A vault and an agent who may do the door's writes but for the Owner's opening.
 fn vault_and_agent(start: Rooting) -> (Lab, Device) {

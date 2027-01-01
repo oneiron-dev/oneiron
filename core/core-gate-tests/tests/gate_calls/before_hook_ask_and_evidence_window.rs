@@ -2,9 +2,7 @@
 //! `HookOutcome::Propose` (C-13), and `CoreCalls::run_evidence` / `CoreCalls::bind_run_source`
 //! (C-02).
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::Reply;
@@ -25,7 +23,6 @@ use core_rows::memory::{EntityBody, TABLE_ENTITY, entity_draft};
 use core_rows::readers::Readers;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use laboratory::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

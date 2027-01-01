@@ -1,8 +1,7 @@
 //! A person's name may change, by the Owner or by themself: who they are stays, and their former names still lead to
 //! them. No name, former or present, is an authority.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::{GrantKind, Reach, powers, roles};
 use core_gate::CallAnswer;
 use core_gate::core_body::part_b::grant::GIVE;
@@ -12,7 +11,6 @@ use core_grant::fold::Give;
 use core_grant::words::MISSING_POWER;
 use core_people::PersonId;
 use core_people::person::NameMatch;
-use laboratory::*;
 
 fn rename<'a>(
     lab: &mut Lab,

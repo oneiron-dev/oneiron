@@ -1,12 +1,10 @@
 //! A caller program acts as its caller, by the Gate's ordinary judgement: no Grant goes to the pack that runs it.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_gate::CallAnswer;
 use core_grant::words::MISSING_POWER;
 use core_pack_api::{Declaration, Version};
-use laboratory::*;
 
 const PAGE: Name = Name::new("page");
 const READ: Name = Name::new("page.read");

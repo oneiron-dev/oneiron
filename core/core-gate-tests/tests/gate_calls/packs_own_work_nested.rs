@@ -5,9 +5,7 @@
 //! does not hold, and any act reaching a guarded effect, declared one-way, or outside reversible
 //! work.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_checkin::{Mode, Subject, Whom};
@@ -20,7 +18,6 @@ use core_pack_api::{
     ActInput, Answer, Declaration, EffectDecl, HeardChanges, HeardHow, InnerCall, Undo, VerbDecl,
 };
 use core_rows::store::{Batch, Draft, RowKey, View};
-use laboratory::*;
 
 const TARGET: Name = Name::new("target");
 const TARGET_LOG: Name = Name::new("target.log");

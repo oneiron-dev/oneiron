@@ -3,8 +3,7 @@
 //! optional/masked branches run without asking; unrelated body refusals keep their own error words;
 //! and once granted, a call proceeds to ordinary Check-in waits.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::roles;
 use core_decls::setting::{SlotValue, Value};
@@ -13,7 +12,6 @@ use core_gate::open::vault_place;
 use core_pack_api::decls::setting::Loss;
 use core_pack_api::{ActPowerDecl, Answer, InnerCall, PowerRequirement};
 use core_setting::SettingPlace;
-use laboratory::*;
 
 const PROBE: Name = Name::new("probe");
 const ITEM: Name = Name::new("probe.item");

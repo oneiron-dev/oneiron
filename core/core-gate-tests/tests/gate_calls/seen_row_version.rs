@@ -1,8 +1,6 @@
 //! Memory returns the pin of the stored row, even when the answer must omit its readers.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_gate::core_body::part_a::memory::{
     KindSelection, READ_BY_KIND, READ_BY_PLACE, READ_ROW, SeenRow, TableSelection,
 };
@@ -11,7 +9,6 @@ use core_memory::KIND_CONTACT;
 use core_rows::memory::{EntityBody, entity_draft};
 use core_rows::readers::Readers;
 use core_rows::store::{Batch, View};
-use laboratory::*;
 
 #[test]
 fn memory_read_by_kind_and_read_row_expose_exact_row_version_matching_row_hash() {

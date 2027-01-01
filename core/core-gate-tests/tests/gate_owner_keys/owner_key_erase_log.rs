@@ -1,8 +1,7 @@
 //! `checkin.erase_entries` shows the vault's erases, the oldest first; and who may read them by an opening is no
 //! Owner anywhere else: they are not counted for the veto of an erase, and object to none.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::keys::VETO_WINDOW_MS;
 use core_checkin::words::{NOT_AN_OWNER, NOT_ON_RUNG};
@@ -19,7 +18,6 @@ use core_memory::shapes::KIND_RECORD;
 use core_rows::scope::Moment;
 use core_rows::store::RowKey;
 use core_vault::log::log_place;
-use laboratory::*;
 
 fn asked(lab: &Lab, held: HeldId) -> AskRow {
     let ask = read_held(&lab.rows(), &held).unwrap().0.ask;

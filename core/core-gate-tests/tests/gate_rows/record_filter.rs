@@ -1,8 +1,7 @@
 //! The vault's record (`vault.receipts`) narrowed for a reader: acts alone, what did not go through, one actor, one
 //! Grant. Upkeep is counted page by page within the caller's reach.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::{Holder, powers};
 use core_gate::ReceiptEnd;
@@ -12,7 +11,6 @@ use core_gate::core_body::part_b::people::PUT_OUT;
 use core_gate::core_body::part_b::vault::*;
 use core_memory::shapes::KIND_RECORD;
 use core_rows::scope::Moment;
-use laboratory::*;
 
 fn ask(to: u64) -> ReceiptsFilterAsk {
     ReceiptsFilterAsk {

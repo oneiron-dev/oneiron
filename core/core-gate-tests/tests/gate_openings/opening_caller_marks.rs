@@ -1,8 +1,7 @@
 //! What an app reads, as the JSON of the registered forms, to show a person what is closed to them: who may set a key,
 //! and the asks for an opening with the very calls that answer them.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{Holder, powers};
@@ -17,7 +16,6 @@ use core_gate::core_body::part_b::vault::{RECEIPTS, ReceiptsAsk, ReceiptsPage};
 use core_gate_read::opening::{OpeningBinding, OpeningRequest, REQUEST_OPENING, normalize_reach};
 use core_pack_api::forms::FormWalker;
 use core_rows::scope::Moment;
-use laboratory::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
