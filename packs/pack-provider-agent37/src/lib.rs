@@ -28,7 +28,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
-    body::ProviderBody::new()
+    body::ProviderBody {
+        declaration: declaration(),
+    }
 }
 
 /// Walks every form the declaration names, once each.
@@ -137,10 +139,7 @@ pub mod words {
     pub const TOO_LATE: Name = Name::new("provider.agent37.too_late");
     /// The create's key does not follow from the offer and the effect.
     pub const WRONG_KEYS: Name = Name::new("provider.agent37.wrong_keys");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.agent37.not_built");
-    pub const ALL: [Name; 13] = [
-        NOT_BUILT,
+    pub const ALL: [Name; 12] = [
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,
