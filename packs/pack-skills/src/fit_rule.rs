@@ -105,20 +105,24 @@ pub fn fit_package(input: &FitInput<'_>) -> FitDecision {
     FitDecision { outcome, analysis: cut_at_char(&analysis, bound).to_owned() }
 }
 
-/// A rule hit is the scan's own finding: a malicious verdict, a high or critical risk, or a prohibited governance.
-/// Code is any `scripts/` file; it asks only while the hold is on (the owner's S44: off, it runs at once with a
-/// warning). The order is the old one: a hit, then code, then a missing permission.
+impl StaticScan {
+    pub(crate) fn blocks_install(&self) -> bool {
+        self.verdict == ScanVerdict::Malicious
+            || self.risk >= ScanRisk::High
+            || self.governance == ScanGovernance::Prohibited
+    }
+
+    pub(crate) fn refusal_reason(&self) -> String {
+        format!(
+            "a scan rule hit ({:?} verdict, {:?} risk, {:?} governance); it does not install",
+            self.verdict, self.risk, self.governance
+        )
+    }
+}
+
 fn rule_fit(input: &FitInput<'_>) -> (FitOutcome, String) {
-    let scan = input.scan;
-    if scan.verdict == ScanVerdict::Malicious || scan.risk >= ScanRisk::High || scan.governance == ScanGovernance::Prohibited
-    {
-        return (
-            FitOutcome::NoFit,
-            format!(
-                "a scan rule hit ({:?} verdict, {:?} risk, {:?} governance); it does not install",
-                scan.verdict, scan.risk, scan.governance
-            ),
-        );
+    if input.scan.blocks_install() {
+        return (FitOutcome::NoFit, input.scan.refusal_reason());
     }
     let code: Vec<String> = input.file_paths.iter().filter(|path| path.starts_with("scripts/")).cloned().collect();
     if input.hold_code && !code.is_empty() {
