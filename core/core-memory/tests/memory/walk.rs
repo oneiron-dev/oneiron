@@ -43,6 +43,13 @@ struct Deadline<'a> {
     checks: Cell<usize>,
     limit: usize,
 }
+fn deadline(data: &Snapshot, limit: usize) -> Deadline<'_> {
+    Deadline {
+        data,
+        checks: Cell::default(),
+        limit,
+    }
+}
 impl View for Deadline<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
         self.data.get(key)
@@ -64,11 +71,7 @@ fn cuts(data: &Snapshot, run: impl Fn(&dyn View) -> Walk, expected: &[(usize, &[
     let mut limit = 0;
     for &(count, state) in expected {
         for _ in 0..count {
-            let clock = Deadline {
-                data,
-                checks: Cell::new(0),
-                limit,
-            };
+            let clock = deadline(data, limit);
             let result = run(&clock);
             assert!(clock.checks.get() > limit);
             unit(&result);
@@ -76,11 +79,7 @@ fn cuts(data: &Snapshot, run: impl Fn(&dyn View) -> Walk, expected: &[(usize, &[
             limit += 1;
         }
     }
-    let clock = Deadline {
-        data,
-        checks: Cell::new(0),
-        limit,
-    };
+    let clock = deadline(data, limit);
     assert_eq!(run(&clock), run(data));
     assert_eq!(clock.checks.get(), limit);
 }
@@ -177,11 +176,7 @@ fn a_partial_adjacency_scan_never_leaks_second_hop_nodes() {
             assert_eq!(from_hub(&snap, 1).len(), degree + 2);
             cuts(&snap, |v| from_hub(v, 1), &[(4, &[(hub, 1.0)])]);
             for limit in 0..4 {
-                let clock = Deadline {
-                    data: &snap,
-                    checks: Cell::new(0),
-                    limit,
-                };
+                let clock = deadline(&snap, limit);
                 assert_eq!(from_hub(&clock, 2), [(hub, 1.0)]);
                 assert!(clock.checks.get() > limit);
             }

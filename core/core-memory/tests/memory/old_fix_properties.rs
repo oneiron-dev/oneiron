@@ -2,20 +2,11 @@ use super::fixture::{Vault, human, record_at, sees, whole};
 use core_memory::index::{self, Embedder};
 use core_memory::*;
 use core_rows::memory::{Query, TABLE_RECORD};
-use core_rows::scope::Moment;
 use core_rows::store::{RowKey, View};
-use core_scope::ScopeValue;
 use std::collections::BTreeSet;
 
 fn put(v: &mut Vault, at: u64, text: &str, from: Vec<RowKey>) -> RowKey {
     record_at(v, &human(at), whole(), text, from, &format!("act-{at}/1"))
-}
-
-fn reader() -> ScopeValue {
-    ScopeValue {
-        at: Moment(100_000),
-        ..sees(&[whole()])
-    }
 }
 
 /// ME19 follows a deep chain and counts the end of a diamond once.
@@ -67,16 +58,9 @@ fn me27_a_long_text_is_indexed_whole_and_found_by_its_last_word() {
     let long = put(&mut v, 10, &text, vec![]);
     let short = put(&mut v, 11, "a short note", vec![]);
     let view = v.view();
-    let scope = reader();
+    let scope = sees(&[whole()]);
     for word in ["harbour", "zenith", "qzzma"] {
-        let q = Query {
-            words: Some(word.into()),
-            limit: 5,
-            ..Query::default()
-        };
-        let found = plain_search(&view, &scope, &q);
-        assert_eq!(found.len(), 1, "{word}");
-        assert_eq!(found[0].hit.row, long, "{word}");
+        assert_eq!(v.word_rows(&scope, word, None, 5), [long.clone()], "{word}");
     }
     assert_eq!(
         count_rows(&view, &scope, &TABLE_RECORD, &Filter::default()),
@@ -114,7 +98,7 @@ fn me30_a_row_the_embedder_cannot_answer_keeps_its_marker_and_holds_up_no_other_
         limit: 0,
         ..Query::default()
     };
-    let found: BTreeSet<_> = plain_search(&v.view(), &reader(), &q)
+    let found: BTreeSet<_> = plain_search(&v.view(), &sees(&[whole()]), &q)
         .into_iter()
         .map(|f| f.hit.row)
         .collect();

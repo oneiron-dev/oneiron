@@ -6,7 +6,7 @@ use core_memory::*;
 use core_rows::memory::Query;
 use core_rows::scope::{Moment, Place, Window, level};
 use core_rows::store::{
-    Batch, Change, DocumentForm, KindDecl, Op, ReaderRule, RowKey, Shape, Stamp,
+    Batch, Change, DocumentForm, KindDecl, Marker, Op, ReaderRule, RowKey, Shape, Stamp,
 };
 use core_scope::{ScopeValue, Sight};
 use core_store::{Snapshot, Store, WriteHandle};
@@ -229,26 +229,32 @@ impl Vault {
         self.apply(cx, batch);
         record_key(id)
     }
+    pub fn finish_marker(&mut self, at: u64, batch: Batch, marker: &Marker) {
+        let mut change = Change::from_batch(batch, &Self::stamp(&human(at)));
+        change.ops.push(Op::Clear {
+            work: marker.work.clone(),
+            key: marker.key.clone(),
+            token: marker.token,
+        });
+        self.handle
+            .apply(change)
+            .expect("work and marker commit together");
+    }
     pub fn drain_vectors(&mut self, at: u64, embedder: &dyn Embedder) -> (usize, usize) {
         let (mut filled, mut kept) = (0, 0);
         for m in self.store.markers(&index::WORK_VECTOR) {
-            let mut change = match index::vector_fill(&self.view(), &m.key, embedder) {
+            let batch = match index::vector_fill(&self.view(), &m.key, embedder) {
                 VectorFill::Filled(b) => {
                     filled += 1;
-                    Change::from_batch(b, &Vault::stamp(&human(at)))
+                    b
                 }
-                VectorFill::NothingOwed => Change::default(),
+                VectorFill::NothingOwed => Batch::new(),
                 VectorFill::NoAnswer => {
                     kept += 1;
                     continue;
                 }
             };
-            change.ops.push(Op::Clear {
-                work: m.work.clone(),
-                key: m.key.clone(),
-                token: m.token,
-            });
-            self.handle.apply(change).expect("a fill applies");
+            self.finish_marker(at, batch, &m);
         }
         (filled, kept)
     }
@@ -256,16 +262,8 @@ impl Vault {
         self.drain_vectors(at, &Letters);
         for m in self.store.markers(&index::WORK_INDEX_OWED) {
             let row = index::decode_row_key(&m.key).expect("the marker names a row");
-            let mut change = Change::from_batch(
-                index_arrived(&self.view(), &row, &memory_kinds()),
-                &Vault::stamp(&human(at)),
-            );
-            change.ops.push(Op::Clear {
-                work: m.work.clone(),
-                key: m.key.clone(),
-                token: m.token,
-            });
-            self.handle.apply(change).expect("the owed entries apply");
+            let batch = index_arrived(&self.view(), &row, &memory_kinds());
+            self.finish_marker(at, batch, &m);
         }
     }
 }

@@ -104,6 +104,23 @@ impl Line {
         (changed, batch)
     }
 
+    fn replace_prefix(
+        self,
+        v: &mut Vault,
+        kind: &core_rows::store::KindDecl,
+        at: u64,
+        end: usize,
+        word: &str,
+    ) {
+        let text = read(v, self.doc, None);
+        let edits = vec![replace(&text, 0, end, word)];
+        let cx = human(at);
+        let view = v.view();
+        let base = &text.version;
+        let change = edit_text(&view, kind, &cx, self.doc, base, edits, SOURCE, &[]);
+        v.apply(&cx, change.unwrap().1);
+    }
+
     fn undo(self, v: &mut Vault, changed: CutWritten) -> Batch {
         let cx = human(40);
         let (before, after) = (&changed.before, &changed.after);
@@ -126,13 +143,12 @@ impl Line {
         let root = self.root();
         match self.layout {
             MarkedText => vec![],
-            Map => ["a", "b"]
-                .into_iter()
-                .zip(["one", "two"])
-                .flat_map(|(name, word)| {
-                    [map(root, name), first(ContainerId::named(root, name), word)]
-                })
-                .collect(),
+            Map => vec![
+                map(root, "a"),
+                first(ContainerId::named(root, "a"), "one"),
+                map(root, "b"),
+                first(ContainerId::named(root, "b"), "two"),
+            ],
             MovableList | Tree => vec![
                 child(root, None),
                 first(new(0), "one"),
@@ -380,20 +396,7 @@ fn a_joint_save_indexes_the_head_once_and_import_adds_fork_words() {
     let (doc, written, batch) = fork.unwrap();
     assert_eq!(written.before, at);
     v.apply(&human(30), batch);
-    let now = read(&v, head.doc, None);
-    let change = vec![replace(&now, 0, 5, "crane")];
-    let (view, cx) = (v.view(), human(31));
-    let edit = edit_text(
-        &view,
-        &kind,
-        &cx,
-        head.doc,
-        &now.version,
-        change,
-        SOURCE,
-        &[],
-    );
-    v.apply(&cx, edit.unwrap().1);
+    head.replace_prefix(&mut v, &kind, 31, 5, "crane");
     words(&v, &["crane", "egret"], &["heron", "plover"]);
     head.import(&mut v, 32, Line { doc, ..head });
     words(&v, &["crane", "egret", "plover"], &["heron"]);
@@ -529,19 +532,7 @@ fn freezing_pins_both_versions_and_erase_reaches_every_line() {
     let frozen = pinned(&v);
     assert!(frozen.frozen);
 
-    let (view, cx, now) = (v.view(), human(22), read(&v, head.doc, None));
-    let next = vec![replace(&now, 0, 3, "a")];
-    let edit = edit_text(
-        &view,
-        &keeps,
-        &cx,
-        head.doc,
-        &now.version,
-        next,
-        SOURCE,
-        &[],
-    );
-    v.apply(&cx, edit.unwrap().1);
+    head.replace_prefix(&mut v, &keeps, 22, 3, "a");
     let unchanged = head.now(&v);
     assert_eq!(unchanged.version, frozen.version);
     assert!(!unchanged.frozen);

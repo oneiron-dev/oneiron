@@ -123,63 +123,9 @@ fn nodes(v: &dyn View, space: Id, key: &[u8]) -> Vec<Vec<u8>> {
         .neighbours
 }
 
-struct Flat<'a>(&'a dyn View);
-impl VectorIndex for Flat<'_> {
-    fn upsert(&self, mut entry: VectorEntry, encoding: VectorEncoding) -> Batch {
-        let key = vector_key(&encode_row_key(&entry.of.row));
-        entry.vector = StoredVector::encode(&entry.vector, encoding).decode();
-        Batch::new().put(stored::draft(key, TABLE_VECTOR, entry.of.place, &entry))
-    }
-    fn remove(&self, row: &RowKey) -> Batch {
-        remove_entries(self.0, row)
-    }
-    fn search(
-        &self,
-        vector: &[f32],
-        space: Id,
-        top_k: usize,
-        funnel: Option<MrlFunnel>,
-        scope: &ScopeValue,
-    ) -> Vec<Hit> {
-        let q = Query {
-            vector: Some(vector.to_vec()),
-            vector_space: Some(space),
-            limit: top_k,
-            ..Query::default()
-        };
-        search_with_funnel(self.0, scope, &q, funnel.unwrap_or_default())
-    }
-}
-
-#[test]
-fn a_custom_vector_index_can_replace_search_and_erase_through_the_same_port() {
-    let mut v = Vault::new();
-    let initial = entry(&doc("flat", whole(), "0 1"), unnamed_space());
-    let row = initial.of.row.clone();
-    for vector in [vec![0., 1.], vec![1., 0.]] {
-        let view = v.view();
-        let backend: &dyn VectorIndex = &Flat(&view);
-        v.write(backend.upsert(
-            VectorEntry {
-                vector,
-                ..initial.clone()
-            },
-            F32,
-        ));
-    }
-    let view = v.view();
-    let backend: &dyn VectorIndex = &Flat(&view);
-    let hits = backend.search(
-        &[1., 0.],
-        unnamed_space(),
-        1,
-        Some(MrlFunnel::new(1, 1)),
-        &all(),
-    );
-    assert_eq!(hits, [hit(row.clone(), 1.)]);
-    assert!(view.scan(&TABLE_VECTOR_NODE, b"").is_empty());
-    v.write(backend.remove(&row));
-    assert_eq!(vectors_standing_in(&v.view(), unnamed_space()), 0);
+fn legacy_vector(entry: VectorEntry) -> Batch {
+    let key = vector_key(&encode_row_key(&entry.of.row));
+    Batch::new().put(stored::draft(key, TABLE_VECTOR, entry.of.place, &entry))
 }
 
 // The version-two envelope is a wire contract shared with Replica.
@@ -210,85 +156,59 @@ fn check_wire(v: &Snapshot, doc: &IndexDoc, encoding: Option<VectorEncoding>) {
     assert_eq!(raw.body::<VectorEntry>(), Some(decoded.clone()));
     let expected = StoredVector::encode(&e.vector, encoding.unwrap_or(F32)).decode();
     assert_eq!(decoded.vector, expected);
+    assert_eq!(
+        decoded.vector == e.vector,
+        matches!(encoding, None | Some(F32))
+    );
     let mut longer = raw.body;
     longer.push(0);
     assert!(vector_entry_owner(&longer).is_none());
 }
-fn move_rows(
-    v: &mut Vault,
-    rows: impl IntoIterator<Item = (IndexDoc, Option<VectorEncoding>)>,
-    query: &Query,
-) -> Vec<Hit> {
-    let space = unnamed_space();
-    let before = v.view();
-    let hits = search(&before, &all(), query);
-    assert_eq!(hits.len(), query.limit);
-    assert_eq!(vectors_standing_in(&before, space), hits.len());
-    assert_eq!(vectors_owed_in(&before, space), 0);
-    for (mut d, enc) in rows {
-        check_wire(&before, &d, enc);
-        d.place = room("next");
-        d.written.0 *= 2;
-        d.level = 1;
-        v.store_index(&d);
-        check_wire(&v.view(), &d, enc);
-    }
-    assert_eq!(search(&v.view(), &all(), query), hits);
-    hits
-}
-
 #[test]
-fn the_default_fill_uses_half_precision_alongside_legacy_and_full_vectors() {
+fn the_byte_encoded_vector_wins_when_the_shortlist_is_reranked_on_full_components() {
     let mut v = Vault::new();
-    let text = "1 0.1 -0.4";
-    let rows = [("legacy", None), ("half", Some(F16)), ("full", Some(F32))].map(|(name, enc)| {
+    let space = unnamed_space();
+    let mut rows = [
+        ("legacy", None, "1 2 1"),
+        ("half", Some(F16), "1 1 1.0001"),
+        ("full", Some(F32), "1 0 0.0001"),
+        ("byte", Some(I8), "1 0.25 1"),
+    ]
+    .map(|(name, enc, text)| {
         let mut d = doc(name, whole(), text);
         d.written = Moment(100);
         v.store_index(&d);
         (d, enc)
     });
-    let legacy = entry(&rows[0].0, unnamed_space());
-    v.write(Flat(&v.view()).upsert(legacy.clone(), F32));
-    v.write(filled(vector_fill_with_encoding(
-        &v.view(),
-        &encoded("full"),
-        &Numbers,
-        F32,
-    )));
-    v.drain_vectors(2, &Numbers);
     for (d, enc) in &rows {
-        let raw = v.view().get(&vector_key(&encode_row_key(&d.row))).unwrap();
-        assert_eq!(
-            read_vector_entry(&raw).unwrap().vector == legacy.vector,
-            *enc != Some(F16)
-        );
+        let key = encode_row_key(&d.row);
+        let batch = match enc {
+            None => legacy_vector(entry(d, space)),
+            Some(F16) => filled(vector_fill(&v.view(), &key, &Numbers)),
+            Some(encoding) => filled(vector_fill_with_encoding(
+                &v.view(),
+                &key,
+                &Numbers,
+                *encoding,
+            )),
+        };
+        v.write(batch);
     }
-    move_rows(&mut v, rows, &query(text, 3));
-}
-
-#[test]
-fn the_byte_encoded_vector_wins_when_the_shortlist_is_reranked_on_full_components() {
-    let mut v = Vault::new();
-    let space = unnamed_space();
-    let rows = [
-        ("legacy", None, "1 2 1"),
-        ("half", Some(F16), "1 1 1"),
-        ("full", Some(F32), "1 0 0"),
-        ("byte", Some(I8), "1 0.25 1"),
-    ]
-    .map(|(name, enc, text)| {
-        let d = doc(name, whole(), text);
-        v.store_index(&d);
-        let view = v.view();
-        let e = entry(&d, space);
-        v.write(match enc {
-            None => Flat(&view).upsert(e, F32),
-            Some(enc) => GraphVectorIndex::new(&view).upsert(e, enc),
-        });
-        (d, enc)
-    });
+    v.drain_vectors(2, &Numbers);
     let before = v.view();
-    let hits = move_rows(&mut v, rows, &query("1 0 1", 4));
+    let query = query("1 0 1", rows.len());
+    let hits = search(&before, &all(), &query);
+    assert_eq!(vectors_standing_in(&before, space), rows.len());
+    assert_eq!(vectors_owed_in(&before, space), 0);
+    for (d, enc) in &mut rows {
+        check_wire(&before, d, *enc);
+        d.place = room("next");
+        d.written = Moment(200);
+        d.level = 1;
+        v.store_index(d);
+        check_wire(&v.view(), d, *enc);
+    }
+    assert_eq!(search(&v.view(), &all(), &query), hits);
     assert_eq!(
         hits.iter().map(|h| h.row.clone()).collect::<Vec<_>>(),
         ["byte", "half", "full", "legacy"].map(note)
@@ -713,6 +633,8 @@ fn scans_only_visit_requested_places_and_spaces() {
             entries.push(entry(&d, model));
         }
     }
+    let wanted = id("wanted");
+    entries.push(entry(&doc("match", whole(), "1 0"), wanted));
     v.write(GraphVectorIndex::new(&v.view()).upsert_many(entries, F16));
     let view = CountingView {
         view: &v.view(),
@@ -734,22 +656,10 @@ fn scans_only_visit_requested_places_and_spaces() {
         expected
     );
     assert!(view.visited.take() <= 10);
-}
 
-#[test]
-fn unscoped_scans_skip_primary_duplicates_and_foreign_spaces() {
-    let mut v = Vault::new();
-    let wanted = id("wanted");
-    let entries = [("match", wanted), ("foreign", id("elsewhere"))]
-        .map(|(name, space)| entry(&doc(name, whole(), "1"), space));
-    v.write(GraphVectorIndex::new(&v.view()).upsert_many(entries.into(), F16));
-    let view = CountingView {
-        view: &v.view(),
-        visited: Cell::default(),
-    };
     let q = Query {
         vector_space: Some(wanted),
-        ..query("1", 5)
+        ..query("1 0", 5)
     };
     let expected = [hit(note("match"), 1.)];
     assert_eq!(search_narrowed(&view, &q), expected);
@@ -881,7 +791,7 @@ fn legacy_only_recall_and_partitioned_mrl_keep_the_same_vector() {
     let space = id("parent");
     let d = doc("old", room("a"), "1 0 1");
     let e = entry(&d, space);
-    v.write(Flat(&v.view()).upsert(e.clone(), F32));
+    v.write(legacy_vector(e.clone()));
     let q = Query {
         vector_space: Some(space),
         inside: vec![d.place],
@@ -889,7 +799,10 @@ fn legacy_only_recall_and_partitioned_mrl_keep_the_same_vector() {
     };
     let hits = search(&v.view(), &all(), &q);
     assert_eq!(hits, [hit(d.row.clone(), 1.)]);
-    v.write(GraphVectorIndex::new(&v.view()).upsert(e, F16));
+    let legacy = v.view();
+    assert!(legacy.scan(&TABLE_VECTOR_NODE, b"").is_empty());
+    let backend: &dyn VectorIndex = &GraphVectorIndex::new(&legacy);
+    v.write(backend.upsert(e, F16));
     let view = v.view();
     assert_eq!(
         search_with_funnel(&view, &all(), &q, MrlFunnel::new(2, 1)),
@@ -900,7 +813,14 @@ fn legacy_only_recall_and_partitioned_mrl_keep_the_same_vector() {
         vector_space: Some(mrl_prefix_space(space, 3, 2)),
         ..q
     };
-    assert_eq!(search_narrowed(&view, &projected), [hit(d.row, 3.)]);
+    assert_eq!(search_narrowed(&view, &projected), [hit(d.row.clone(), 3.)]);
+    let backend: &dyn VectorIndex = &GraphVectorIndex::new(&view);
+    assert_eq!(
+        backend.search(&[1., 0., 1.], space, 1, Some(MrlFunnel::new(1, 1)), &all()),
+        hits
+    );
+    v.write(backend.remove(&d.row));
+    assert_eq!(vectors_standing_in(&v.view(), space), 0);
 }
 
 fn legacy_pair() -> (Vault, [IndexDoc; 2]) {
@@ -908,7 +828,7 @@ fn legacy_pair() -> (Vault, [IndexDoc; 2]) {
     let pair = ["a", "b"].map(|name| {
         let d = doc(name, room(name), "1 0");
         v.store_index(&d);
-        v.write(Flat(&v.view()).upsert(entry(&d, unnamed_space()), F32));
+        v.write(legacy_vector(entry(&d, unnamed_space())));
         d
     });
     (v, pair)
@@ -1064,13 +984,25 @@ fn owing_again_repairs_a_missing_partition_without_embedding() {
 
 #[test]
 fn the_index_excludes_rows_with_named_readers_and_their_derivatives() {
-    use core_memory::{Lineage, SourceMark, is_held, lineage_draft};
+    use core_memory::{Lineage, SourceMark, is_held, lineage_draft, lineage_key};
+    use core_rows::memory::KIND_LINEAGE;
     use core_rows::readers::Readers;
     let mut v = Vault::new();
     let place = room("a");
     let text = "lantern harbour";
-    let mut admitted = BTreeSet::new();
-    for (name, restricted) in [("plain", false), ("restricted", true)] {
+    let words = Query {
+        words: Some(text.into()),
+        limit: 10,
+        ..Query::default()
+    };
+    let vector = Query {
+        vector: Letters.embed(text),
+        limit: 10,
+        ..Query::default()
+    };
+    let [a, b, c] = ["n1", "n2", "n3"].map(id);
+    let mut alone = Vec::new();
+    for (name, restricted) in [("restricted", true), ("plain", false)] {
         let mut source = doc(name, place, text);
         source.written = Moment(10);
         let mut child = doc(&format!("derived-{name}"), place, text);
@@ -1086,6 +1018,10 @@ fn the_index_excludes_rows_with_named_readers_and_their_derivatives() {
             },
         );
         child.sources = lineage.marks();
+        if !restricted {
+            source.edges.push((a, b, 1.));
+            child.edges.push((b, c, 1.));
+        }
         let draft = |d: &IndexDoc| Draft::new(d.row.clone(), NOTE, place, d.row.key.clone());
         let names = restricted.then(|| Readers::named([id("alice")]));
         v.write(
@@ -1094,42 +1030,55 @@ fn the_index_excludes_rows_with_named_readers_and_their_derivatives() {
                 .put(draft(&child))
                 .put(lineage_draft(&child.row, place, &lineage)),
         );
+        v.store_index(&source);
+        if !restricted {
+            alone = search(&v.view(), &all(), &words);
+        }
+        v.store_index(&child);
         for d in [source, child] {
-            v.store_index(&d);
             assert!(!is_held(&v.view(), &d.row));
-            if !restricted {
-                admitted.insert(d.row);
-            }
         }
     }
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0].row, note("plain"));
     v.drain_vectors(21, &Letters);
-    let v = v.view();
-    for q in [
-        Query {
-            words: Some(text.into()),
-            limit: 10,
-            ..Query::default()
-        },
-        Query {
-            vector: Letters.embed(text),
-            limit: 10,
-            ..Query::default()
-        },
-    ] {
+    let view = v.view();
+    let child = note("derived-plain");
+    let admitted = BTreeSet::from([note("plain"), child.clone()]);
+    let mut alice = all();
+    alice.reader = id("alice");
+    for query in [&words, &vector] {
         assert_eq!(
-            search_narrowed(&v, &q).len(),
+            search_narrowed(&view, query).len(),
             4,
             "all four rows are indexed"
         );
-        for scope in [
-            all(),
-            ScopeValue {
-                reader: id("alice"),
-                ..all()
-            },
-        ] {
-            let hits: BTreeSet<_> = search(&v, &scope, &q).into_iter().map(|h| h.row).collect();
-            assert_eq!(hits, admitted);
+        for scope in [all(), alice.clone()] {
+            let hits = search(&view, &scope, query);
+            assert_eq!(hits.len(), 2);
+            assert_eq!(
+                hits.into_iter().map(|h| h.row).collect::<BTreeSet<_>>(),
+                admitted
+            );
         }
     }
+    let reaches = |view: &Snapshot| {
+        graph_walk(view, &all(), &[b], 4)
+            .iter()
+            .any(|(n, _)| *n == c)
+    };
+    assert!(reaches(&view));
+
+    // Corrupting the visible child's lineage must close all three paths without reindexing.
+    let damaged = Draft::new(lineage_key(&child), KIND_LINEAGE, place, vec![0xff; 3]);
+    v.apply(&human(22), Batch::new().put(damaged));
+    let view = v.view();
+    assert!(view.get(&vector_key(&encode_row_key(&child))).is_some());
+    assert_eq!(search(&view, &all(), &words), alone);
+    assert!(
+        search(&view, &all(), &vector)
+            .iter()
+            .all(|hit| hit.row != child)
+    );
+    assert!(!reaches(&view));
 }

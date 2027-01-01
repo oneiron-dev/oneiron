@@ -154,6 +154,7 @@ fn a_search_of_the_graph_finds_what_a_scan_of_every_vector_finds_and_links_go_bo
     for q in [3u16, 50, 99] {
         check_search(&g, &point(q * 11), |_| true);
     }
+    check_search(&g, &point(42), |node| node[1] % 2 == 0);
     assert_eq!(
         graph(100).lists,
         g.lists,
@@ -163,14 +164,6 @@ fn a_search_of_the_graph_finds_what_a_scan_of_every_vector_finds_and_links_go_bo
         search(&InMemory::default(), &point(1), BEAM_SEARCH, &mut |_| true).is_empty(),
         "an empty graph gives none"
     );
-}
-
-#[test]
-fn a_node_that_is_not_admitted_is_never_given_and_moves_no_distance() {
-    let g = graph(100);
-    let query = point(42);
-    let even = |n: &[u8]| u16::from_be_bytes([n[0], n[1]]) % 2 == 0;
-    check_search(&g, &query, even);
 }
 
 #[test]

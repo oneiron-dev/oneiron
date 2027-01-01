@@ -1,17 +1,17 @@
 //! Erasure follows lineage across rows. Completion also depends on every machine
 //! that may hold a copy. Search must respect project boundaries throughout.
 
-use super::fixture::{Vault, human, id, new_record, record_at, record_kind, sees, whole};
+use super::fixture::{
+    Letters, Vault, everyone, human, id, new_record, record_at, record_kind, sees, whole,
+};
+use super::vectors::room;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_memory::index::Embedder;
 use core_memory::words as w;
 use core_memory::*;
 use core_rows::memory::Query;
-use core_rows::scope::{Axis, Moment, Place};
-use core_rows::store::{Change, Marker, Op, RowKey, View};
-use core_scope::ScopeValue;
-use core_store::Snapshot;
+use core_rows::store::{Marker, RowKey, View};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
@@ -45,15 +45,11 @@ fn apply_step(v: &mut Vault, at: u64, step: EraseStep, marker: Marker) {
     if let Needs::StoreImageThrough(seq) = step.needs {
         assert!(v.handle.compact().unwrap().seq >= seq);
     }
-    let mut change = Change::from_batch(step.batch, &Vault::stamp(&human(at)));
     if step.done {
-        change.ops.push(Op::Clear {
-            work: marker.work.clone(),
-            key: marker.key,
-            token: marker.token,
-        });
+        v.finish_marker(at, step.batch, &marker);
+    } else {
+        v.apply(&human(at), step.batch);
     }
-    v.handle.apply(change).unwrap();
     assert_eq!(v.store.markers(&marker.work).is_empty(), step.done);
 }
 
@@ -75,90 +71,6 @@ fn sweep(v: &mut Vault, root: &RowKey, facts: &HolderFacts) {
     let step = retry(|| sweep_step(&v.view(), &core_cx(103), &sweep).unwrap());
     assert!(matches!(step.needs, Needs::StoreImageThrough(_)));
     apply_step(v, 103, step, sweep);
-}
-
-fn embed(text: &str) -> Vec<f32> {
-    vec![text.len() as f32, 1.0, text.split(' ').count() as f32]
-}
-
-struct EmbedAll;
-impl Embedder for EmbedAll {
-    fn embed(&self, text: &str) -> Option<Vec<f32>> {
-        Some(embed(text))
-    }
-}
-
-struct Project {
-    reader: ScopeValue,
-    rows: Vec<(&'static str, RowKey)>,
-}
-
-fn reader_at(place: Place) -> ScopeValue {
-    ScopeValue {
-        at: Moment(100_000),
-        ..sees(&[place])
-    }
-}
-
-impl Project {
-    fn write(v: &mut Vault, name: &str, start: u64, terms: &[&'static str]) -> Self {
-        let place = Place {
-            project: Axis::One(id(name)),
-            ..whole()
-        };
-        let rows = terms
-            .iter()
-            .enumerate()
-            .map(|(i, &term)| {
-                let cx = human(start + 10 * i as u64);
-                let key = record_at(
-                    v,
-                    &cx,
-                    place,
-                    &format!("{term} harbour"),
-                    vec![],
-                    &format!("{name}-{i}"),
-                );
-                (term, key)
-            })
-            .collect();
-        Self {
-            reader: reader_at(place),
-            rows,
-        }
-    }
-
-    fn check(&self, view: &Snapshot, other: &Self, erased: Option<&RowKey>) {
-        let hits = |reader: &ScopeValue, words, vector| {
-            let query = Query {
-                words,
-                vector,
-                limit: 8,
-                ..Query::default()
-            };
-            plain_search(view, reader, &query)
-                .into_iter()
-                .map(|f| f.hit.row)
-                .collect::<Vec<_>>()
-        };
-        let all = reader_at(whole());
-        let mut visible = BTreeSet::new();
-        for (term, key) in &self.rows {
-            let word = |reader: &ScopeValue| hits(reader, Some((*term).into()), None);
-            let expected: &[RowKey] = if Some(key) == erased {
-                &[]
-            } else {
-                visible.insert(key.clone());
-                std::slice::from_ref(key)
-            };
-            assert_eq!(word(&self.reader), expected, "{term}");
-            assert_eq!(word(&all), expected, "{term}");
-            assert!(word(&other.reader).is_empty(), "{term}");
-        }
-        let vectors = hits(&self.reader, None, Some(embed("quartz harbour")));
-        assert_eq!(vectors.len(), visible.len());
-        assert_eq!(vectors.into_iter().collect::<BTreeSet<_>>(), visible);
-    }
 }
 
 proptest! {
@@ -232,33 +144,21 @@ proptest! {
         removed_mask in 0..8u8,
     ) {
         let mut v = Vault::new();
-        let root = record_at(
-            &mut v,
-            &human(10),
-            whole(),
-            "chain0 harbour",
-            vec![],
-            "steps-0",
-        );
-        let mut last = root.clone();
-        for depth in 1..=chain_len {
-            last = record_at(
-                &mut v,
-                &human(10 + depth as u64 * 10),
-                whole(),
-                &format!("chain{depth} harbour"),
-                vec![last],
-                &format!("steps-{depth}"),
-            );
+        let mut chain = Vec::new();
+        for depth in 0..=chain_len {
+            let source = chain.last().cloned().into_iter().collect();
+            let cx = human(10 + depth as u64 * 10);
+            let text = format!("chain{depth} harbour");
+            chain.push(record_at(&mut v, &cx, whole(), &text, source, &format!("steps-{depth}")));
         }
-
+        let root = &chain[0];
         let facts = HolderFacts {
             held_by: holders(held_mask),
             confirmed: holders(confirmed_mask),
             removed: holders(removed_mask),
         };
-        sweep(&mut v, &root, &facts);
-        let mut progress = erase_progress(&v.view(), &root).unwrap();
+        sweep(&mut v, root, &facts);
+        let mut progress = erase_progress(&v.view(), root).unwrap();
         prop_assert_eq!(progress.stage, PresenceState::ErasedCompleteOnMachine);
         prop_assert!(progress.swept_here);
         for _ in 0..16 {
@@ -273,7 +173,7 @@ proptest! {
             let done = step.done;
             let folded = progress.confirmed.len();
             apply_step(&mut v, 104, step, carry);
-            progress = erase_progress(&v.view(), &root).unwrap();
+            progress = erase_progress(&v.view(), root).unwrap();
             prop_assert!(progress.confirmed.len() <= folded + 1);
             if done {
                 prop_assert!(progress.complete);
@@ -306,27 +206,49 @@ proptest! {
         n_b in 0..=4usize,
     ) {
         let mut v = Vault::new();
-        let a = Project::write(
-            &mut v,
-            "pa",
-            10,
-            &["quartz", "cobalt", "saffron", "juniper"][..n_a],
-        );
-        let b = Project::write(
-            &mut v,
-            "pb",
-            10 + n_a as u64 * 10,
-            &["walnut", "copper", "violet", "pebble"][..n_b],
-        );
-        prop_assert_eq!(v.drain_vectors(500, &EmbedAll), (n_a + n_b, 0));
-        a.check(&v.view(), &b, None);
-        b.check(&v.view(), &a, None);
-
-        let root = &a.rows[0].1;
-        let (_, taken) = erase_taken(&v.view(), &human(900), root).unwrap();
+        let a = room("pa");
+        let b = room("pb");
+        let groups = [
+            (a, &["quartz", "cobalt", "saffron", "juniper"][..n_a]),
+            (b, &["walnut", "copper", "violet", "pebble"][..n_b]),
+        ];
+        let mut rows = Vec::new();
+        for (place, terms) in groups {
+            for &term in terms {
+                let cx = human(10 + rows.len() as u64 * 10);
+                let text = format!("{term} harbour");
+                let origin = format!("record-{}", rows.len());
+                let key = record_at(&mut v, &cx, place, &text, vec![], &origin);
+                rows.push((place, term, key));
+            }
+        }
+        prop_assert_eq!(v.drain_vectors(500, &Letters), (n_a + n_b, 0));
+        let query = Query {
+            vector: Letters.embed("quartz harbour"),
+            limit: 8,
+            ..Query::default()
+        };
+        let check = |v: &Vault, erased: Option<&RowKey>| {
+            for (scope, project) in [(everyone(), None), (sees(&[a]), Some(a)), (sees(&[b]), Some(b))] {
+                let mut visible = BTreeSet::new();
+                for (at, term, key) in &rows {
+                    let live = Some(key) != erased && project.is_none_or(|p| p == *at);
+                    let hits = v.word_rows(&scope, term, None, 8);
+                    assert!(hits.iter().eq(live.then_some(key)), "{term} in {project:?}");
+                    if live {
+                        visible.insert(key.clone());
+                    }
+                }
+                let hits = plain_search(&v.view(), &scope, &query);
+                assert_eq!(hits.len(), visible.len());
+                let keys: BTreeSet<_> = hits.into_iter().map(|h| h.hit.row).collect();
+                assert_eq!(keys, visible);
+            }
+        };
+        check(&v, None);
+        let (_, taken) = erase_taken(&v.view(), &human(900), &rows[0].2).unwrap();
         v.apply(&human(900), taken);
-        v.drain_vectors(950, &EmbedAll);
-        a.check(&v.view(), &b, Some(root));
-        b.check(&v.view(), &a, Some(root));
+        v.drain_vectors(950, &Letters);
+        check(&v, Some(&rows[0].2));
     }
 }

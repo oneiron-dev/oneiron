@@ -3,10 +3,10 @@ use super::rosters::owner;
 use super::vectors::{all, doc, note, room};
 use core_memory::index::*;
 use core_memory::narrowed::{NarrowedMemory, ScopedMemory};
-use core_memory::{ReaderScope, ScopeSeal, Source, archive, lineage_key, stored};
-use core_rows::memory::{KIND_LINEAGE, MemoryCalls};
+use core_memory::{ReaderScope, ScopeSeal, Source, archive, stored};
+use core_rows::memory::MemoryCalls;
 use core_rows::scope::{Moment, Place, Sight, Window, level};
-use core_rows::store::{Batch, Draft, View};
+use core_rows::store::Batch;
 use core_scope::reader::{Proved, reader_scope};
 use core_store::Snapshot;
 
@@ -76,59 +76,6 @@ fn stored_vectors_follow_record_visibility_even_when_filled_after_archive() {
         10
     );
     assert_eq!(count(&NarrowedMemory), 10);
-}
-
-#[test]
-fn unreadable_lineage_cannot_contribute_to_vectors_words_or_edges() {
-    let mut v = Vault::new();
-    let words = Query {
-        words: Some("river".into()),
-        limit: 10,
-        ..Default::default()
-    };
-    let mut kept = doc("kept", room("a"), "river stones");
-    kept.written = Moment(100);
-    let mut hidden = doc("damaged", room("a"), "river reeds abc");
-    hidden.written = Moment(101);
-    let [a, b, c] = ["n1", "n2", "n3"].map(id);
-    kept.edges.push((a, b, 1.));
-    hidden.edges.push((b, c, 1.));
-    v.store_index(&kept);
-    let alone = search(&v.view(), &all(), &words);
-    v.store_index(&hidden);
-    v.drain_vectors(2, &Letters);
-    let both = v.view();
-    let vector = Query {
-        vector: Letters.embed("abc"),
-        limit: 10,
-        ..Default::default()
-    };
-    let includes = |view: &Snapshot| {
-        search(view, &all(), &vector)
-            .iter()
-            .any(|h| h.row == hidden.row)
-    };
-    let reaches = |view: &Snapshot| {
-        graph_walk(view, &all(), &[b], 4)
-            .iter()
-            .any(|(n, _)| *n == c)
-    };
-    assert_eq!(search(&both, &all(), &words).len(), 2);
-    assert!(includes(&both) && reaches(&both));
-    let damaged = Draft::new(
-        lineage_key(&hidden.row),
-        KIND_LINEAGE,
-        hidden.place,
-        vec![0xff; 3],
-    );
-    v.apply(&human(3), Batch::new().put(damaged));
-    let view = v.view();
-    assert!(
-        view.get(&vector_key(&encode_row_key(&hidden.row)))
-            .is_some()
-    );
-    assert_eq!(search(&view, &all(), &words), alone);
-    assert!(!includes(&view) && !reaches(&view));
 }
 
 fn holding(places: &[Place]) -> Snapshot {

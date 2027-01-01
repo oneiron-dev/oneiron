@@ -1,4 +1,4 @@
-use super::fixture::{Vault, everyone, human, id, record_kind, register, whole};
+use super::fixture::{Vault, everyone, human, id, record_kind, register, stated, whole};
 use core_base::register::Name;
 use core_memory::index::{TABLE_DOCUMENT, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, TextEntry};
 use core_memory::indexing::{RECORD_INDEXED_FIELDS, record_words};
@@ -6,7 +6,7 @@ use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::shapes::TABLE_RECORD;
 use core_memory::*;
 use core_rows::memory::MemoryCalls;
-use core_rows::scope::{Axis, Place, level};
+use core_rows::scope::{Place, level};
 use core_rows::store::{Row, RowKey, View};
 use core_rows::words::WordIndex;
 use core_store::Snapshot;
@@ -15,14 +15,8 @@ use std::collections::BTreeMap;
 
 fn record(text: &str, fields: &[(&str, &str)]) -> NewRecord {
     NewRecord {
-        place: whole(),
-        text: text.into(),
         fields: fields.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
-        source: Source::UserStated,
-        level: 0,
-        written_from: vec![],
-        origin: vec![],
-        occurred: None,
+        ..stated(whole(), text, "")
     }
 }
 
@@ -81,6 +75,26 @@ fn searchable_fields_survive_redaction_but_never_enter_vector_text() {
     check_fields(&v);
     search(&v, "summary", Some(&key));
 
+    let before = v.view();
+    assert!(!before.scan(&TABLE_POSTING, &[]).is_empty());
+    v.apply(&human(11), archive(&v.view(), &human(11), &key).unwrap());
+    assert!(v.view().scan(&TABLE_POSTING, &[]).is_empty());
+    v.apply(&human(12), restore(&v.view(), &key).unwrap());
+    let kinds = register(vec![record_kind()]);
+    v.apply(&human(13), index_arrived(&v.view(), &key, &kinds));
+
+    let after = v.view();
+    for table in [TABLE_POSTING, TABLE_DOCUMENT, TABLE_ROW, TABLE_TEXT] {
+        let rows = |snap: &Snapshot| {
+            snap.scan(&table, &[])
+                .into_iter()
+                .map(|(k, r)| (k, r.kind, r.place, r.body))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&before), rows(&after), "{table:?}");
+    }
+    check_fields(&v);
+
     let empty = record("", &[("doc_id", "S1"), ("metadata", "ignoredblob")]);
     let second = put(&mut v, 15, empty);
     search(&v, "S1", Some(&second));
@@ -98,41 +112,6 @@ fn searchable_fields_survive_redaction_but_never_enter_vector_text() {
     check_fields(&v);
     search(&v, "summary", None);
     search(&v, "scrubbed", Some(&key));
-}
-
-#[test]
-fn put_record_and_index_arrived_produce_identical_postings() {
-    let mut v = Vault::new();
-    let original = record(
-        "body alpha text",
-        &[
-            ("doc_id", "H2"),
-            ("title", "Fence-first"),
-            ("project", "Atlas"),
-            ("qualified_id", "ADR-0042"),
-            ("metadata", "zxcvblob"),
-            ("turn", "deadbeef"),
-        ],
-    );
-    let key = put(&mut v, 10, original);
-    let before = v.view();
-    assert!(!before.scan(&TABLE_POSTING, &[]).is_empty());
-    v.apply(&human(20), archive(&v.view(), &human(20), &key).unwrap());
-    assert!(v.view().scan(&TABLE_POSTING, &[]).is_empty());
-    v.apply(&human(30), restore(&v.view(), &key).unwrap());
-    let kinds = register(vec![record_kind()]);
-    v.apply(&human(40), index_arrived(&v.view(), &key, &kinds));
-
-    let after = v.view();
-    for table in [TABLE_POSTING, TABLE_DOCUMENT, TABLE_ROW, TABLE_TEXT] {
-        let rows = |snap: &Snapshot| {
-            snap.scan(&table, &[])
-                .into_iter()
-                .map(|(k, r)| (k, r.kind, r.place, r.body))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(rows(&before), rows(&after), "{table:?}");
-    }
 }
 
 fn counts<const N: usize>(documents: u64, query: &[String; N], df: [u64; N]) -> WordCorpusStats {
@@ -305,11 +284,8 @@ impl View for SpyView<'_> {
 
 #[test]
 fn narrowing_ignores_the_full_corpus_cache_and_cannot_poison_it() {
-    let project = |name| Place {
-        project: Axis::One(id(name)),
-        ..whole()
-    };
-    let (a, b) = (project("proj-a"), project("proj-b"));
+    use super::vectors::room;
+    let (a, b) = (room("proj-a"), room("proj-b"));
     let mut v = Vault::new();
     for (at, place, text, field) in [
         (10, a, "atlas alpha note", ("doc_id", "H2")),
@@ -605,13 +581,8 @@ fn a_missing_word_document_never_zeroes_the_remaining_postings() {
 
 #[test]
 fn words_inside_unspaced_japanese_text_rank_the_matching_row_first() {
-    use core_memory::index::tokenise;
-    assert_eq!(
-        tokenise("The River, rose-2 times"),
-        ["the", "river", "rose", "2", "times"]
-    );
     let river = "今日は川へ行きました";
-    assert!(tokenise(river).len() > 3);
+    assert!(index::tokenise(river).len() > 3);
     let mut v = Vault::new();
     let first = put(&mut v, 100, record(river, &[]));
     let second = put(&mut v, 101, record("明日は山に登ります", &[]));

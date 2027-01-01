@@ -346,98 +346,13 @@ fn an_erased_operation_hides_every_version_that_depends_on_it() {
 
 #[test]
 fn stored_head_follows_the_document_and_the_order_across_arrivals_and_reopening() {
-    use super::fixture::whole;
+    use super::fixture::{kind, page, whole};
     use super::text_ops::{edit, replace};
     use core_memory::index::{
         DocumentHeadSummary, TABLE_ORDER_ROW, doc_head_key, order_built_key, order_owed,
     };
     use core_memory::shapes::TABLE_DOCUMENT;
     use core_memory::text_ops::{head_edited_scanned, op_key};
-
-    let (mut a, mut b, doc) = two_machines("pond");
-    let entity = doc.entity;
-    let key = entity_key(entity);
-    let head = doc_head_key(entity);
-    let compare = |v: &Vault, plain| {
-        let snap = v.view();
-        let saved = snap
-            .get(&head)
-            .unwrap()
-            .read::<DocumentHeadSummary>()
-            .unwrap();
-        let rows = snap.scan(&TABLE_DOCUMENT, &entity.0.to_stored());
-        assert_eq!(saved.of.row, key);
-        assert_eq!(saved.uniform_plain, plain);
-        assert_eq!(saved.doc_row_count as usize, rows.len());
-        let moments = rows.iter().map(|(_, row)| row.stamp.when);
-        assert_eq!(Some(saved.min_when), moments.clone().min());
-        assert_eq!(Some(saved.max_when), moments.max());
-        assert_eq!(
-            (saved.version, saved.edited),
-            head_edited_scanned(&snap, entity, Some(rows)),
-        );
-    };
-    compare(&a, true);
-    let base = read(&a, doc, None);
-    let changes = vec![replace(&base, 0, 1, "b"), replace(&base, 3, 4, "e")];
-    let (at, edits) = edit(&mut a, 20, doc, &base.version, changes);
-    compare(&a, true);
-    let (_, fork) = fork_document(&a.view(), &page_kind(), &human(30), doc, &at).unwrap();
-    a.apply(&human(30), fork.clone());
-    compare(&a, true);
-    let marked = bold(&read(&a, doc, None), 0, 1, true);
-    let marked_text = Line {
-        doc,
-        layout: DocumentLayout::MarkedText,
-    };
-    marked_text.change(&mut a, 40, &Version::default(), vec![marked]);
-    compare(&a, true);
-
-    let kinds = register(vec![page_kind()]);
-    b.apply(&human(20), op_rows_of(&edits));
-    let op = op_key(entity, at.heads[0]);
-    b.apply(&human(21), index_arrived(&b.view(), &op, &kinds));
-    compare(&b, true);
-    b.apply(&human(30), op_rows_of(&fork));
-    let arrived: Vec<_> = document_rows(&b.view(), entity)
-        .into_iter()
-        .map(|r| r.0)
-        .collect();
-    b.apply(&human(31), index_arrived_many(&b.view(), &arrived, &kinds));
-    compare(&b, true);
-
-    a.apply(&human(50), archive(&a.view(), &human(50), &key).unwrap());
-    assert!(a.view().get(&head).is_none());
-    a.apply(&human(60), restore(&a.view(), &key).unwrap());
-    compare(&a, true);
-    let old = stored::draft(order_built_key(), TABLE_ORDER_ROW, whole(), &3u8);
-    a.apply(&human(61), Batch::new().delete(head.clone()).put(old));
-    a.apply(&human(62), order_owed(&a.view(), whole().world));
-    compare(&a, true);
-    assert_eq!(
-        a.view().get(&order_built_key()).unwrap().read::<u8>(),
-        Some(4)
-    );
-    assert!(order_owed(&a.view(), whole().world).is_empty());
-    let op_kind = core_memory::kinds()
-        .into_iter()
-        .find(|k| k.name == core_memory::text_ops::KIND_DOCUMENT_OP)
-        .unwrap();
-    let redacted =
-        core_memory::moves::redact(&a.view(), &op_kind, &human(70), &op, "x".into()).unwrap();
-    a.apply(&human(70), redacted);
-    compare(&a, false);
-    let (_, erase) = erase_begin(&a.view(), &human(80), &key).unwrap();
-    a.apply(&human(80), erase);
-    assert!(a.view().get(&head).is_none());
-}
-
-#[test]
-fn doc_head_skips_entities_without_document_rows_across_arrival_and_order_owed() {
-    use super::fixture::{page, whole};
-    use super::text_ops::{edit, replace};
-    use core_memory::index::{DocumentHeadSummary, doc_head_key, order_owed};
-    use core_memory::text_ops::op_key;
     use core_rows::store::Want;
 
     let (mut a, mut b) = (Vault::new(), Vault::new());
@@ -462,27 +377,42 @@ fn doc_head_skips_entities_without_document_rows_across_arrival_and_order_owed()
     assert!(b.view().get(&empty).is_none());
 
     let doc = DocumentId::head(entity);
+    let key = entity_key(entity);
     let head = doc_head_key(entity);
-    let saved = |v: &Vault| {
-        v.view()
+    let compare = |v: &Vault, plain| {
+        let snap = v.view();
+        let saved = snap
             .get(&head)
             .unwrap()
             .read::<DocumentHeadSummary>()
-            .unwrap()
+            .unwrap();
+        let rows = snap.scan(&TABLE_DOCUMENT, &entity.0.to_stored());
+        assert_eq!(saved.of.row, key);
+        assert_eq!(saved.uniform_plain, plain);
+        assert_eq!(saved.doc_row_count as usize, rows.len());
+        let moments = rows.iter().map(|(_, row)| row.stamp.when);
+        assert_eq!(Some(saved.min_when), moments.clone().min());
+        assert_eq!(Some(saved.max_when), moments.max());
+        assert_eq!(
+            (saved.version.clone(), saved.edited),
+            head_edited_scanned(&snap, entity, Some(rows)),
+        );
+        saved
     };
     let base = read(&a, doc, None);
-    assert_eq!(saved(&a).version.as_ref(), Some(&base.version));
-    assert_eq!(saved(&b), saved(&a));
-
-    let changes = vec![replace(&base, 0, 1, "b")];
-    let (version, edits) = edit(&mut a, 20, doc, &base.version, changes);
-    let op = op_key(entity, version.heads[0]);
-    assert_eq!(saved(&a).version, Some(version));
+    let initial = compare(&a, true);
+    assert_eq!(initial.version, Some(base.version.clone()));
+    assert_eq!(compare(&b, true), initial);
+    let changes = vec![replace(&base, 0, 1, "b"), replace(&base, 3, 4, "e")];
+    let (at, edits) = edit(&mut a, 20, doc, &base.version, changes);
+    let edited = compare(&a, true);
+    assert_eq!(edited.version.as_ref(), Some(&at));
+    let op = op_key(entity, at.heads[0]);
     b.apply(&human(20), op_rows_of(&edits));
     b.apply(&human(21), index_arrived(&b.view(), &op, &kinds));
-    assert_eq!(saved(&b), saved(&a));
+    assert_eq!(compare(&b, true), edited);
 
-    b.apply(&human(30), Batch::new().delete(head.clone()));
+    b.apply(&human(22), Batch::new().delete(head.clone()));
     let owed = order_owed(&b.view(), whole().world);
     assert!(
         !owed
@@ -490,15 +420,56 @@ fn doc_head_skips_entities_without_document_rows_across_arrival_and_order_owed()
             .iter()
             .any(|w| matches!(w, Want::Delete(k) if k == &empty))
     );
-    b.apply(&human(31), owed);
+    b.apply(&human(23), owed);
     assert!(b.view().get(&empty).is_none());
-    assert_eq!(saved(&b), saved(&a));
+    assert_eq!(compare(&b, true), edited);
+
+    let (_, fork) = fork_document(&a.view(), &page_kind(), &human(30), doc, &at).unwrap();
+    a.apply(&human(30), fork.clone());
+    compare(&a, true);
+    let marked = bold(&read(&a, doc, None), 0, 1, true);
+    let marked_text = Line {
+        doc,
+        layout: DocumentLayout::MarkedText,
+    };
+    marked_text.change(&mut a, 40, &Version::default(), vec![marked]);
+    compare(&a, true);
+
+    b.apply(&human(30), op_rows_of(&fork));
+    let arrived: Vec<_> = document_rows(&b.view(), entity)
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    b.apply(&human(31), index_arrived_many(&b.view(), &arrived, &kinds));
+    compare(&b, true);
 
     let removed = document_rows(&b.view(), entity)
         .into_iter()
         .fold(Batch::new(), |batch, (key, _)| batch.delete(key));
-    b.apply(&human(40), removed);
+    b.apply(&human(42), removed);
     assert!(b.view().get(&head).is_some());
-    b.apply(&human(41), index_arrived(&b.view(), &op, &kinds));
+    b.apply(&human(43), index_arrived(&b.view(), &op, &kinds));
     assert!(b.view().get(&head).is_none());
+
+    a.apply(&human(50), archive(&a.view(), &human(50), &key).unwrap());
+    assert!(a.view().get(&head).is_none());
+    a.apply(&human(60), restore(&a.view(), &key).unwrap());
+    compare(&a, true);
+    let old = stored::draft(order_built_key(), TABLE_ORDER_ROW, whole(), &3u8);
+    a.apply(&human(61), Batch::new().delete(head.clone()).put(old));
+    a.apply(&human(62), order_owed(&a.view(), whole().world));
+    compare(&a, true);
+    assert_eq!(
+        a.view().get(&order_built_key()).unwrap().read::<u8>(),
+        Some(4)
+    );
+    assert!(order_owed(&a.view(), whole().world).is_empty());
+    let op_kind = kind(core_memory::text_ops::KIND_DOCUMENT_OP);
+    let redacted =
+        core_memory::moves::redact(&a.view(), &op_kind, &human(70), &op, "x".into()).unwrap();
+    a.apply(&human(70), redacted);
+    compare(&a, false);
+    let (_, erase) = erase_begin(&a.view(), &human(80), &key).unwrap();
+    a.apply(&human(80), erase);
+    assert!(a.view().get(&head).is_none());
 }

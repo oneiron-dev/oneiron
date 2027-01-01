@@ -113,7 +113,7 @@ fn repeated_copies_keep_the_strictest_band_and_the_latest_source_time() {
 fn a_card_can_be_copied_after_its_root_is_edited_until_the_root_is_deleted() {
     let mut v = Vault::new();
     let root = write(&mut v, 10, 0);
-    let first = copy(&mut v, 20, &root);
+    let first = copy(&mut v, 26, &root);
     let derive = |v: &Vault, at, name: &str| {
         let view = v.view();
         let door = ScopedMemory::for_reader_with_side_rows(
@@ -130,23 +130,12 @@ fn a_card_can_be_copied_after_its_root_is_edited_until_the_root_is_deleted() {
             &Batch::new(),
         )
     };
-    let batch = derive(&v, 21, "second").unwrap();
-    v.apply(&human(21), batch);
+    let batch = derive(&v, 27, "second").unwrap();
+    v.apply(&human(27), batch);
     assert_eq!(write(&mut v, 30, 0), root);
     derive(&v, 40, "third").unwrap();
-    v.apply(
-        &human(50),
-        delete(&v.view(), &human(50), &root, DeleteCause::Asked).unwrap(),
-    );
-    assert_eq!(word(derive(&v, 60, "fourth")), words::SOURCE_NOT_SHOWN);
-}
 
-#[test]
-fn an_older_reading_requires_a_reader_whose_window_includes_it() {
-    let mut v = Vault::new();
-    let root = write(&mut v, 10, 0);
-    let first = copy(&mut v, 26, &root);
-    assert_eq!(write(&mut v, 30, 0), root);
+    // The current cards fit the late window, while the original source reading predates it.
     let view = v.view();
     let mut late = everyone();
     late.sights[0].window.from = Some(Moment(25));
@@ -188,6 +177,12 @@ fn an_older_reading_requires_a_reader_whose_window_includes_it() {
     };
     assert_eq!(word(judged(&late, "late")), words::SOURCE_NOT_SHOWN);
     judged(&everyone(), "always").unwrap();
+
+    v.apply(
+        &human(50),
+        delete(&v.view(), &human(50), &root, DeleteCause::Asked).unwrap(),
+    );
+    assert_eq!(word(derive(&v, 60, "fourth")), words::SOURCE_NOT_SHOWN);
 }
 
 #[test]

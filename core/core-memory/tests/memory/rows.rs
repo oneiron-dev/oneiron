@@ -1,5 +1,5 @@
 use super::fixture::{
-    Vault, agent, claim, entity, erase_fully, human, kind, record_at as record,
+    Vault, agent, claim, entity, erase_fully, human, kind, new_record, record_at as record,
     sourced_claim as new_claim, whole,
 };
 use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
@@ -47,19 +47,9 @@ fn an_agents_tool_and_import_claims_keep_their_labels_and_only_critical_ones_wai
 fn a_record_keeps_when_it_occurred_beside_when_the_vault_learned_it() {
     let mut v = Vault::new();
     for (origin, occurred) in [("dated", Some(Moment(19))), ("undated", None)] {
-        let new = NewRecord {
-            place: whole(),
-            text: "we met by the weir".into(),
-            fields: Default::default(),
-            source: Source::Observed,
-            level: 0,
-            written_from: vec![],
-            origin: origin.as_bytes().to_vec(),
-            occurred,
-        };
-        let (id, b) = put_record(&v.view(), &kind(KIND_RECORD), &human(2026), new).unwrap();
-        v.apply(&human(2026), b);
-        let key = record_key(id);
+        let mut new = new_record(whole(), "we met by the weir", vec![], origin);
+        new.occurred = occurred;
+        let key = v.put(&human(2026), new);
         let row = v.view().get(&key).unwrap();
         assert_eq!(row.body::<RecordBody>().unwrap().occurred, occurred, "{origin}");
         assert_eq!(row.stamp.when, Moment(2026), "{origin}: learned when it was written");
@@ -77,11 +67,8 @@ fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {
     let b = delete(&v.view(), &human(20), &r, DeleteCause::Asked).unwrap();
     v.apply(&human(20), b);
     assert_eq!(admit_way_in(&v.view(), &r, WayIn::Arrival).unwrap_err().word, w::ROW_DELETED);
-    let again = put_record(&v.view(), &kind(KIND_RECORD), &human(30), NewRecord {
-        place: whole(), text: "x".into(), fields: Default::default(), source: Source::Observed, level: 0,
-        written_from: vec![], origin: b"r".to_vec(),
-        occurred: None,
-    });
+    let new = new_record(whole(), "x", vec![], "r");
+    let again = put_record(&v.view(), &kind(KIND_RECORD), &human(30), new);
     assert_eq!(again.unwrap_err().word, w::ROW_DELETED);
     let e = record(&mut v, &human(40), whole(), "y", vec![], "e");
     erase_fully(&mut v, &e, 50);
