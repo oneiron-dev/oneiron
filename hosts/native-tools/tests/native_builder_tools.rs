@@ -611,6 +611,45 @@ fn delete_file_requires_a_grant_and_a_private_tracked_target() {
 }
 
 #[test]
+fn delete_and_create_file_directory_swap_over_two_steps_succeeds_and_hands_in() {
+    for (old, new) in [("src/a", "src/a/b"), ("src/x/y", "src/x")] {
+        let mut b = Builder::new(&format!("grep -qx new {new} && echo green"));
+        let repo = b.a.repo_dir.clone();
+        let file = repo.join(old);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "old\n").unwrap();
+        git(&repo, &["add", old]);
+        git(&repo, &["commit", "-qm", "before swap"]);
+        b.a.base_commit = git(&repo, &["rev-parse", "HEAD"]);
+        b.a.writable_files = vec!["src/".into()];
+        b.a.allow_new_files = true;
+        b.a.allow_delete_files = true;
+        let (mut b, mut runner) = b.claim();
+
+        let delete = json!({"op":"delete_file", "path":old});
+        let create = json!({"op":"create_file", "path":new, "content":"new\n"});
+        let batch = json!({"op":"edit_batch", "changes":[delete, create]});
+        assert!(runner.run_json(&mut b, &batch.to_string()).is_err());
+        assert_eq!(b.times(program::RUN), 0);
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), b.a.base_commit);
+
+        for action in [delete, create] {
+            let edit = runner.run_json(&mut b, &action.to_string()).unwrap();
+            assert_eq!(edit.commit.unwrap(), git(&repo, &["rev-parse", "HEAD"]));
+        }
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            git(&repo, &["show", "-s", "--format=%P", "HEAD"]),
+            b.a.base_commit
+        );
+        let checked = runner.step(&mut b, ToolAction::Check).unwrap();
+        assert_eq!(checked.check_passed, Some(true));
+        assert_eq!(checked.commit.as_ref(), Some(&head));
+        assert_eq!(runner.step(&mut b, hand_in()).unwrap().commit, Some(head));
+    }
+}
+
+#[test]
 fn edit_batch_checks_and_hands_in_one_commit_for_all_four_files() {
     let mut b = Builder::new(
         "grep -qx 'answer: done' src/answer.txt && grep -qx updated src/second && \

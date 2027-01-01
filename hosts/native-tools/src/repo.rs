@@ -1,7 +1,7 @@
 //! Read-only checks outside the guest. Only the fixed program below changes the worktree.
 use super::{Assignment, FileChange, Refusal, problem, runs::run_env};
 use pack_program::forms::RunArgs;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -280,6 +280,8 @@ impl Assignment {
         if files.is_empty() {
             return Err(problem("Expected a nonempty edit"));
         }
+        let mut added = BTreeSet::new();
+        let mut deleted = Vec::new();
         let mut fields = files.split_terminator('\0');
         while let Some(status) = fields.next() {
             let rel = fields
@@ -289,17 +291,50 @@ impl Assignment {
                 "M" | "A" => {
                     self.resolve_target_path(Some(rel), status == "A")?;
                     self.private_file(rel)?;
-                }
-                "D" => {
-                    self.deletion_target(rel)?;
-                    if self.metadata(rel)?.is_some() {
-                        return Err(problem("Expected the deleted file to be absent"));
+                    if status == "A" {
+                        added.insert(rel);
                     }
                 }
+                "D" => deleted.push(rel),
                 _ => return Err(problem("Unexpected kind of file change")),
             }
         }
+        // A deletion can precede the addition that explains its replacement.
+        for rel in deleted {
+            self.deletion_target(rel)?;
+            self.validate_deleted_absent(rel, &added)?;
+        }
         Ok(())
+    }
+
+    fn validate_deleted_absent(&self, rel: &str, added: &BTreeSet<&str>) -> Result<(), Refusal> {
+        let mut prefix = String::new();
+        for part in rel.split('/') {
+            prefix.push_str(part);
+            let path = self.repo_dir.join(&prefix);
+            match fs::symlink_metadata(&path) {
+                Ok(entry) if entry.is_symlink() => {
+                    return Err(problem("Symlink in assigned file path"));
+                }
+                Ok(entry) if prefix == rel => {
+                    prefix.push('/');
+                    if entry.is_dir() && added.iter().any(|a| a.starts_with(&prefix)) {
+                        return Ok(());
+                    }
+                    break;
+                }
+                Ok(entry) if entry.is_file() => {
+                    if added.contains(prefix.as_str()) {
+                        return Ok(());
+                    }
+                    break;
+                }
+                Ok(_) => prefix.push('/'),
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(problem(e.to_string())),
+            }
+        }
+        Err(problem("Expected the deleted file to be absent"))
     }
 
     fn resolve_change(&self, change: &mut FileChange) -> Result<String, Refusal> {
@@ -378,5 +413,93 @@ impl Assignment {
             return Err(problem("Expected one commit on the base"));
         }
         Ok(head)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Place;
+    use proofs_host::{Machine, seats::id};
+    use std::os::unix::fs::symlink;
+
+    fn replacement(machine: &Machine, old: &str, new: &str) -> Assignment {
+        let task = id("task");
+        let mut a = Assignment {
+            task,
+            table_place: Place::whole_world(id("table")),
+            work_place: Place::whole_world(id("work")),
+            repo_dir: machine.folder().to_owned(),
+            base_commit: String::new(),
+            branch: "row".into(),
+            writable_file: "src/answer.txt".into(),
+            writable_files: vec!["src/".into()],
+            allow_new_files: true,
+            allow_delete_files: true,
+            done_command: "echo green".into(),
+            done_expect: "green".into(),
+            work_key: task.to_hex(),
+            route: "builder".into(),
+            deadline_ms: 60_000,
+        };
+        a.git(&["init", "-q", "-b", &a.branch]).unwrap();
+        let commit = |rel: &str| {
+            let file = machine.folder().join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, rel).unwrap();
+            a.git(&["add", rel]).unwrap();
+            a.git(&[
+                "-c",
+                "user.name=B",
+                "-c",
+                "user.email=b@example.invalid",
+                "commit",
+                "-qm",
+                rel,
+            ])
+            .unwrap();
+        };
+        commit(old);
+        let base = a.line(&["rev-parse", "HEAD"]).unwrap();
+        a.git(&["rm", "-q", old]).unwrap();
+        commit(new);
+        a.base_commit = base;
+        a
+    }
+
+    #[test]
+    fn validate_changes_allows_file_to_dir_and_dir_to_file_swaps() {
+        for child in ["src/a/b", "src/a/b/c"] {
+            for (old, new) in [("src/a", child), (child, "src/a")] {
+                let machine = Machine::new();
+                let a = replacement(&machine, old, new);
+                let head = a.line(&["rev-parse", "HEAD"]).unwrap();
+                a.clean(&head).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn validate_changes_rejects_stray_dir_lingering_file_and_symlink_on_delete() {
+        for old in ["src/a", "src/a/b"] {
+            let machine = Machine::new();
+            // An addition under src/ab is not a descendant of src/a.
+            let a = replacement(&machine, old, "src/ab/new");
+            let path = machine.folder().join("src/a");
+            let absent = "Expected the deleted file to be absent";
+            if old == "src/a" {
+                fs::create_dir(&path).unwrap();
+                assert_eq!(a.validate_changes().unwrap_err().why, absent);
+                fs::remove_dir(&path).unwrap();
+            }
+            symlink("missing", &path).unwrap();
+            assert_eq!(
+                a.validate_changes().unwrap_err().why,
+                "Symlink in assigned file path"
+            );
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, "still here").unwrap();
+            assert_eq!(a.validate_changes().unwrap_err().why, absent);
+        }
     }
 }
