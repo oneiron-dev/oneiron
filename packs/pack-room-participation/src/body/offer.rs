@@ -8,7 +8,7 @@ use super::{RoomBody, acts_for, encode, id_of_key, over_bound, unreadable, withi
 use crate::card::{VoteMove, age_due, one_line, state, tally, vote_move};
 use crate::declaration::OFFER_IDLE_AFTER_S;
 use crate::forms::{
-    AnswerStored, CardEnd, CardMoved, CardRef, CardState, OFFER_LINE_CEILING, OfferAnswerArgs,
+    AnswerStored, CardEnd, CardMoved, CardRef, CardSeen, CardState, OFFER_LINE_CEILING, OfferAnswerArgs,
     OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, VoteStored,
 };
 use crate::{PACK, keys, kinds, receipts, verbs, words};
@@ -59,12 +59,12 @@ fn read_card(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<(Row, Off
 }
 
 /// The answers and the votes of a card's current epoch, as the view gives them.
-pub(crate) struct Engagement {
-    pub answers: Vec<AnswerStored>,
-    pub votes: Vec<VoteStored>,
+struct Engagement {
+    answers: Vec<AnswerStored>,
+    votes: Vec<VoteStored>,
 }
 
-pub(crate) fn engagement(view: &dyn View, card: &CardRef, epoch: u32) -> Result<Engagement, Refusal> {
+fn engagement(view: &dyn View, card: &CardRef, epoch: u32) -> Result<Engagement, Refusal> {
     let answers = view.scan(&kinds::OFFER_ANSWER, &rows_prefix(card, "answer", epoch));
     let votes = view.scan(&kinds::VOTE, &rows_prefix(card, "vote", epoch));
     within_ceiling(answers.len().max(votes.len()), "the card holds more answers or votes than one read takes (4096)")?;
@@ -74,7 +74,7 @@ pub(crate) fn engagement(view: &dyn View, card: &CardRef, epoch: u32) -> Result<
     })
 }
 
-pub(crate) fn state_of(stored: &OfferStored, engagement: &Engagement) -> CardState {
+fn state_of(stored: &OfferStored, engagement: &Engagement) -> CardState {
     state(stored.ended, engagement.answers.iter().map(|answer| answer.yes))
 }
 
@@ -84,11 +84,40 @@ pub(super) fn accepted(cx: &ActContext, view: &dyn View, card: &CardRef) -> bool
         .is_ok_and(|(_, _, _, state)| matches!(state, CardState::Joined | CardState::JoinedWithANo))
 }
 
-/// The counts `room.who` shows: yes, no, votes for, votes against.
-pub(crate) fn counts(engagement: &Engagement) -> (u32, u32, u32, u32) {
-    let yes = engagement.answers.iter().filter(|answer| answer.yes).count() as u32;
-    let (votes_for, votes_against) = tally(engagement.votes.iter().map(|vote| vote.ballot));
-    (yes, engagement.answers.len() as u32 - yes, votes_for, votes_against)
+// Agent-first keys keep erasure local. A room read must inspect all visible offers.
+pub(super) fn visible_cards(
+    view: &dyn View,
+    cx: &ActContext,
+    room: Id,
+    thread: Option<Id>,
+) -> Result<Vec<CardSeen>, Refusal> {
+    let mut cards = Vec::new();
+    for (_, row) in view.scan(&kinds::OFFER, &[]) {
+        if row.kind != kinds::OFFER || !row.place.is_inside(&cx.place) {
+            continue;
+        }
+        let Ok(stored) = row.read_in_form::<OfferStored>() else { continue };
+        if stored.room != room || thread.is_some_and(|root| stored.thread != Some(root)) {
+            continue;
+        }
+        let card = card_of(&stored);
+        let activity = engagement(view, &card, stored.epoch)?;
+        let yes = activity.answers.iter().filter(|answer| answer.yes).count() as u32;
+        let (votes_for, votes_against) = tally(activity.votes.iter().map(|vote| vote.ballot));
+        cards.push(CardSeen {
+            card: card_id(&card),
+            agent: stored.agent,
+            thread: stored.thread,
+            epoch: stored.epoch,
+            state: state_of(&stored, &activity),
+            offers: stored.offers,
+            yes,
+            no: activity.answers.len() as u32 - yes,
+            votes_for,
+            votes_against,
+        });
+    }
+    Ok(cards)
 }
 
 fn card_of(stored: &OfferStored) -> CardRef {
@@ -206,11 +235,14 @@ fn open_card(cx: &ActContext, view: &dyn View, card: &CardRef, epoch: Option<u32
 pub(crate) fn answer(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferAnswerArgs) -> Result<Answer, Refusal> {
     let (_, stored, engagement, state) = open_card(cx, view, &args.card, Some(args.epoch))?;
     let by = cx.actor.id;
-    let after = |yes: bool| if yes { CardState::Joined } else { CardState::NotNow };
-    let word = |yes: bool| Some(if yes { receipts::JOINED } else { receipts::NOT_NOW });
+    let (after, word) = if args.yes {
+        (CardState::Joined, receipts::JOINED)
+    } else {
+        (CardState::NotNow, receipts::NOT_NOW)
+    };
     if let Some(mine) = engagement.answers.iter().find(|answer| answer.by == by) {
         // The same person's same answer again: answered as before, nothing written.
-        return if mine.yes == args.yes { Ok(moved(&args.card, stored.epoch, state, Batch::new(), word(args.yes))) } else { Err(not_open("this person answered the card's epoch already")) };
+        return if mine.yes == args.yes { Ok(moved(&args.card, stored.epoch, state, Batch::new(), Some(word))) } else { Err(not_open("this person answered the card's epoch already")) };
     }
     if state != CardState::Open {
         return Err(not_open("the card is not open: it was answered, aged out or withdrawn"));
@@ -221,8 +253,8 @@ pub(crate) fn answer(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     let batch = core.memory().put_table_row_in_batch(view, body.kind(&kinds::OFFER_ANSWER), &write_context(cx), draft, &[card_key(&args.card)], &Batch::new())?.expect(key, Expected::Absent);
     // NEED[ROSTER]: after a yes the answerer's own call of Scope's add brings the agent in, from now or with
     // history; this pack writes no roster row and no Grant.
-    let answer = moved(&args.card, stored.epoch, after(args.yes), batch, word(args.yes));
-    Ok(with_age(body, cx, answer, &stored, after(args.yes), true))
+    let answer = moved(&args.card, stored.epoch, after, batch, Some(word));
+    Ok(with_age(body, cx, answer, &stored, after, true))
 }
 
 /// `room.offer.vote`: a member's advisory ballot on a room-wide card. A new or changed ballot engages the card:

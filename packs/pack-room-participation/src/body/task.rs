@@ -129,39 +129,47 @@ impl Task {
     // Follow replacements as a set, never in row arrival order. An owner assignment
     // beats a take in the same slot. A fork between assignees admits neither.
     fn assignee(&self, view: &dyn View, task: Id, owner: Id) -> Option<Id> {
-        let mut slot = BTreeSet::from([None]);
+        // Each assignment has one parent. Consume its successors once, depth by depth,
+        // including every competing branch at the next slot.
+        let mut successors = BTreeMap::<_, Vec<_>>::new();
+        for (&id, assignment) in &self.assignments {
+            if self.reopened.is_none_or(|at| assignment.at > at) {
+                successors.entry(assignment.replaces).or_default().push((id, assignment));
+            }
+        }
+        let live = std::cell::OnceCell::new();
+        let mut slot = vec![None];
         let mut current = None;
-        for _ in 0..=self.assignments.len() {
-            let mut next = BTreeSet::new();
+        loop {
+            let mut next = Vec::new();
             let mut managed = BTreeSet::new();
             let mut takes = BTreeSet::new();
-            for (id, a) in &self.assignments {
-                if self.reopened.is_some_and(|at| a.at <= at) || !slot.contains(&a.replaces) {
-                    continue;
+            for parent in slot {
+                for (id, a) in successors.remove(&parent).unwrap_or_default() {
+                    if a.given || a.by == owner {
+                        managed.insert(a.to);
+                    } else if a.to == a.by {
+                        takes.insert(a.to);
+                    } else {
+                        continue;
+                    }
+                    next.push(Some(id));
                 }
-                if a.given || a.by == owner {
-                    managed.insert(a.to);
-                } else if a.to == a.by {
-                    takes.insert(a.to);
-                } else {
-                    continue;
-                }
-                next.insert(Some(*id));
             }
             if next.is_empty() {
                 return current;
             }
             if managed.is_empty() {
-                managed = self.live_takes(view, task, &takes)?;
+                let eligible = live.get_or_init(|| self.live_takes(view, task)).as_ref()?;
+                managed = takes.intersection(eligible).copied().collect();
             }
             current = managed.first().copied().filter(|_| managed.len() == 1);
             slot = next;
         }
-        None
     }
 
     // Giving back the last try spends a take, not an owner's assignment.
-    fn live_takes(&self, view: &dyn View, task: Id, takes: &BTreeSet<Id>) -> Option<BTreeSet<Id>> {
+    fn live_takes(&self, view: &dyn View, task: Id) -> Option<BTreeSet<Id>> {
         let mut returned = BTreeSet::new();
         for (_, row) in view.scan(&TASK_REPORT, &task.to_stored()) {
             let kind: String = row.field_in_form("kind").ok()?;
@@ -171,10 +179,7 @@ impl Task {
         }
         let mut live = BTreeSet::new();
         for (attempt, (by, at)) in &self.attempts {
-            if takes.contains(by)
-                && !returned.contains(attempt)
-                && self.reopened.as_ref() < Some(at)
-            {
+            if !returned.contains(attempt) && self.reopened.as_ref() < Some(at) {
                 live.insert(*by);
             }
         }

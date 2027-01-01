@@ -187,34 +187,47 @@ pub fn participants<A: Ord + Clone, T: Clone>(
     if folded > PARTICIPANT_FOLD_CEILING {
         return Err(FoldRefusal::FoldCeiling);
     }
-    let mut taking_part = BTreeMap::new();
+    let mut joined = Participation::new(stands);
     for turn in turns {
-        if turn.speaker_class == ActorClass::Person {
-            taking_part
-                .entry(turn.speaker.clone())
-                .or_insert_with(|| JoinCause::Wrote(turn.turn.clone()));
+        joined.record(&turn.turn, &turn.speaker, turn.speaker_class, &turn.named_agents);
+    }
+    Ok(joined.finish(task_holders, offers_accepted.iter().cloned()))
+}
+
+// The public list reader bounds its input. The room projection streams already
+// visible posts through the same rules, without copying or splitting long turns.
+pub(crate) struct Participation<'a, A, T> {
+    stands: &'a BTreeSet<A>,
+    first: BTreeMap<A, JoinCause<T>>,
+}
+
+impl<'a, A: Ord + Clone, T: Clone> Participation<'a, A, T> {
+    pub(crate) fn new(stands: &'a BTreeSet<A>) -> Self {
+        Self { stands, first: BTreeMap::new() }
+    }
+
+    pub(crate) fn record(&mut self, turn: &T, speaker: &A, class: ActorClass, named: &[A]) {
+        if class == ActorClass::Person {
+            self.first.entry(speaker.clone()).or_insert_with(|| JoinCause::Wrote(turn.clone()));
         }
-        for agent in turn
-            .named_agents
-            .iter()
-            .filter(|agent| stands.contains(*agent))
-        {
-            taking_part
-                .entry(agent.clone())
-                .or_insert_with(|| JoinCause::Named(turn.turn.clone()));
+        for agent in named.iter().filter(|agent| self.stands.contains(*agent)) {
+            self.first.entry(agent.clone()).or_insert_with(|| JoinCause::Named(turn.clone()));
         }
     }
-    for agent in task_holders.intersection(stands) {
-        taking_part
-            .entry(agent.clone())
-            .or_insert(JoinCause::HoldsTask);
+
+    pub(crate) fn finish(
+        mut self,
+        holders: &BTreeSet<A>,
+        accepted: impl IntoIterator<Item = A>,
+    ) -> BTreeMap<A, JoinCause<T>> {
+        for agent in holders.intersection(self.stands) {
+            self.first.entry(agent.clone()).or_insert(JoinCause::HoldsTask);
+        }
+        for agent in accepted {
+            self.first.entry(agent).or_insert(JoinCause::OfferAccepted);
+        }
+        self.first
     }
-    for agent in offers_accepted {
-        taking_part
-            .entry(agent.clone())
-            .or_insert(JoinCause::OfferAccepted);
-    }
-    Ok(taking_part)
 }
 
 #[cfg(test)]

@@ -2,15 +2,19 @@
 //! view. A row the caller is not shown is in none of the lists; nothing is stored for this read.
 
 use super::claim::{line_of, line_rows};
-use super::offer::{counts, engagement, state_of};
+use super::offer;
 use super::roster;
 use super::turn::{RoomTurns, StampedTurn, stamped_turn};
-use super::{RoomBody, encode, id_of_key, over_bound};
+use super::{RoomBody, encode, id_of_key};
 use crate::claim_line::Line;
-use crate::forms::{AwaitedSeen, CardRef, CardSeen, CardState, OfferStored, Who, WhoArgs};
-use crate::speech_grounds::{PARTICIPANT_FOLD_CEILING, PlaceTurn, participants};
+use crate::forms::{AwaitedSeen, CardSeen, CardState, Who, WhoArgs};
+use crate::speech_grounds::Participation;
+#[cfg(test)]
+use crate::{forms::{CardRef, OfferStored}, speech_grounds::PARTICIPANT_FOLD_CEILING};
 use crate::turns_awaiting_answer::{ClaimHolder, RecentTurn, turns_awaiting_answer};
-use crate::{keys, kinds};
+use crate::keys;
+#[cfg(test)]
+use crate::kinds;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
@@ -28,109 +32,36 @@ fn turn_in_scope(row: &Row, stands: Option<&StampedTurn>, args: &WhoArgs) -> boo
     })
 }
 
-fn fold_chunk(
-    chunk: &mut Vec<PlaceTurn<Id, Id>>,
-    chunk_weight: &mut usize,
-    stands: &BTreeSet<Id>,
-    joined: &mut BTreeSet<Id>,
-) -> Result<(), Refusal> {
-    if chunk.is_empty() {
-        return Ok(());
-    }
-    let empty = BTreeSet::new();
-    let part = participants(chunk, stands, &empty, &empty).map_err(|_| {
-        over_bound(&format!(
-            "more than {PARTICIPANT_FOLD_CEILING} turns and names in one read"
-        ))
-    })?;
-    joined.extend(part.into_keys());
-    chunk.clear();
-    *chunk_weight = 0;
-    Ok(())
-}
-
-fn push_turn_piece(
-    piece: PlaceTurn<Id, Id>,
-    chunk: &mut Vec<PlaceTurn<Id, Id>>,
-    chunk_weight: &mut usize,
-    stands: &BTreeSet<Id>,
-    joined: &mut BTreeSet<Id>,
-) -> Result<(), Refusal> {
-    let weight = 1 + piece.named_agents.len();
-    if chunk_weight.saturating_add(weight) > PARTICIPANT_FOLD_CEILING {
-        fold_chunk(chunk, chunk_weight, stands, joined)?;
-    }
-    chunk.push(piece);
-    *chunk_weight += weight;
-    Ok(())
-}
-
 fn taking_part(
     core: &dyn CoreCalls,
     roster: &ScopeRoster,
     turns: &RoomTurns,
     thread: Option<Id>,
     cards: &[CardSeen],
-) -> Result<Vec<Id>, Refusal> {
-    let stands: BTreeSet<_> = roster
-        .members
-        .iter()
-        .filter(|m| m.in_now && m.agent)
-        .map(|m| m.who)
-        .collect();
-    let accepted = cards
-        .iter()
-        .filter(|c| matches!(c.state, CardState::Joined | CardState::JoinedWithANo))
-        .map(|c| c.agent)
-        .collect();
-    let mut posts: Vec<_> = turns
-        .posts
-        .values()
-        .filter(|post| thread.is_none_or(|root| post.turn.thread.unwrap_or(post.turn.id) == root))
-        .collect();
-    posts.sort_by_key(|post| (post.at, post.turn.id));
-    let max_names = PARTICIPANT_FOLD_CEILING - 1;
+) -> Vec<Id> {
+    let stands = roster::standing_agents(roster);
+    let mut joined = Participation::new(&stands);
     let mut origins = BTreeSet::new();
-    let mut joined = BTreeSet::new();
-    let mut chunk = Vec::new();
-    let mut chunk_weight = 0usize;
-    for post in posts {
+    let mut classes = std::collections::BTreeMap::new();
+    // Only ids are shown here. The order matters only for a caller that asks for first causes.
+    for post in turns.posts.values() {
         let turn = &post.turn;
-        origins.insert(turn.id);
-        let speaker_class = roster::class(roster, turn.author);
-        if turn.addressed_to.is_empty() {
-            let piece = PlaceTurn {
-                turn: turn.id,
-                speaker: turn.author,
-                speaker_class,
-                named_agents: Vec::new(),
-            };
-            push_turn_piece(piece, &mut chunk, &mut chunk_weight, &stands, &mut joined)?;
+        if thread.is_some_and(|root| turn.thread.unwrap_or(turn.id) != root) {
             continue;
         }
-        for names in turn.addressed_to.chunks(max_names) {
-            let piece = PlaceTurn {
-                turn: turn.id,
-                speaker: turn.author,
-                speaker_class,
-                named_agents: names.to_vec(),
-            };
-            push_turn_piece(piece, &mut chunk, &mut chunk_weight, &stands, &mut joined)?;
-        }
+        origins.insert(turn.id);
+        let class = classes.entry(turn.author).or_insert_with(|| roster::class(roster, turn.author));
+        joined.record(&turn.id, &turn.author, *class, &turn.addressed_to);
     }
-    fold_chunk(&mut chunk, &mut chunk_weight, &stands, &mut joined)?;
     let holders = if origins.is_empty() {
         BTreeSet::new()
     } else {
         roster::task_holders(core, &origins).unwrap_or_default()
     };
-    let tail = participants::<Id, Id>(&[], &stands, &holders, &accepted).map_err(|_| {
-        over_bound(&format!(
-            "more than {PARTICIPANT_FOLD_CEILING} turns and names in one read"
-        ))
-    })?;
-    joined.extend(tail.into_keys());
-    Ok(joined.into_iter().collect())
+    let accepted = cards.iter()
+        .filter(|card| matches!(card.state, CardState::Joined | CardState::JoinedWithANo))
+        .map(|card| card.agent);
+    joined.finish(&holders, accepted).into_keys().collect()
 }
 
 pub(super) fn read(
@@ -193,7 +124,7 @@ fn project(
             continue;
         }
         let answered_by = turns.answerers.get(&turn).unwrap_or(&none);
-        let rows = line_rows(view, Some(&cx.place), &turn)?;
+        let rows = line_rows(view, &cx.place, &turn)?;
         let claim = match line_of(&rows, answered_by)? {
             // A holder this act's view does not show holds the turn and is named by no answer.
             Line::Held { holder, .. } if super::shown(view, holder) => {
@@ -219,48 +150,11 @@ fn project(
         })
         .collect();
 
-    // The cards of the room the view gives, in key order. The table is keyed under each card's agent (an erase of
-    // the agent takes its cards by that key), so the room's cards are found by reading it whole: no count cuts it.
-    // NEED[ROOM-N1]: cards keyed by room would be read by the room's prefix.
-    let mut cards = Vec::new();
-    for (_, row) in view.scan(&kinds::OFFER, &[]) {
-        let Some(stored) = Some(&row)
-            .filter(|row| row.kind == kinds::OFFER && row.place.is_inside(&cx.place))
-            .and_then(|row| row.read_in_form::<OfferStored>().ok())
-        else {
-            continue;
-        };
-        if stored.room != args.room
-            || args
-                .thread
-                .is_some_and(|thread| stored.thread != Some(thread))
-        {
-            continue;
-        }
-        let card = CardRef {
-            room: stored.room,
-            thread: stored.thread,
-            agent: stored.agent,
-        };
-        let engagement = engagement(view, &card, stored.epoch)?;
-        let (yes, no, votes_for, votes_against) = counts(&engagement);
-        cards.push(CardSeen {
-            card: super::card_id(&card),
-            agent: stored.agent,
-            thread: stored.thread,
-            epoch: stored.epoch,
-            state: state_of(&stored, &engagement),
-            offers: stored.offers,
-            yes,
-            no,
-            votes_for,
-            votes_against,
-        });
-    }
+    let cards = offer::visible_cards(view, cx, args.room, args.thread)?;
     let (host, taking_part) = match roster {
         Some((core, seen)) => (
             roster::host(core, &cx.place, seen),
-            Some(taking_part(core, seen, &turns, args.thread, &cards)?),
+            Some(taking_part(core, seen, &turns, args.thread, &cards)),
         ),
         None => (None, None),
     };

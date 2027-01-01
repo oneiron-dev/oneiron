@@ -1,13 +1,13 @@
 //! Roster and project reads made inside the caller's act. A missing read proves neither
 //! participation nor that the holder of a claim has left.
 
-use super::threads::inner_read;
+use super::inner_read;
 use crate::host_walk::{HostWalk, PROJECTS_WALKED_CEILING, ProjectSeats, room_host};
 use crate::leans_on;
 use crate::speech_grounds::ActorClass;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::{Axis, Place, Window};
+use core_pack_api::rows::scope::{Axis, Moment, Place, Window};
 use core_pack_api::{CoreCalls, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use forms_tasks::{ByOriginArgs, ByOriginSeen};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +22,10 @@ pub(super) fn read(core: &dyn CoreCalls, room: Id) -> Option<ScopeRoster> {
     seen.filter(|roster| roster.of == room)
 }
 
+pub(super) fn standing_agents(roster: &ScopeRoster) -> BTreeSet<Id> {
+    roster.members.iter().filter(|m| m.in_now && m.agent).map(|m| m.who).collect()
+}
+
 pub(super) fn class(roster: &ScopeRoster, who: Id) -> ActorClass {
     match roster.member(&who) {
         Some(m) if m.agent => ActorClass::Agent,
@@ -33,18 +37,20 @@ pub(super) fn class(roster: &ScopeRoster, who: Id) -> ActorClass {
 /// `None` means the read did not establish the task holders. In particular this is
 /// not evidence for a takeover of a task holder's line.
 pub(super) fn task_holders(core: &dyn CoreCalls, origins: &BTreeSet<Id>) -> Option<BTreeSet<Id>> {
-    let args = ByOriginArgs { also: Vec::new() };
-    let seen: ByOriginSeen = inner_read(core, &leans_on::TASKS_BY_ORIGIN, &args).ok()?;
+    Some(assignments(core, origins, Vec::new())?.map(|(agent, _)| agent).collect())
+}
+
+pub(super) fn assignments(
+    core: &dyn CoreCalls,
+    origins: &BTreeSet<Id>,
+    also: Vec<Place>,
+) -> Option<impl Iterator<Item = (Id, Moment)>> {
+    let seen: ByOriginSeen = inner_read(core, &leans_on::TASKS_BY_ORIGIN, &ByOriginArgs { also }).ok()?;
     if seen.unreadable != 0 {
         return None;
     }
-    Some(
-        seen.tasks
-            .into_iter()
-            .filter(|t| t.open && origins.contains(&t.origin))
-            .filter_map(|t| t.with.map(|(agent, _)| agent))
-            .collect(),
-    )
+    Some(seen.tasks.into_iter().filter(move |task| task.open && origins.contains(&task.origin))
+        .filter_map(|task| task.with))
 }
 
 // Prefix of project.read's ProjectSeen through its status. A project place alone does
