@@ -2781,225 +2781,77 @@ pub fn answers_passed_on(view: &dyn View) -> Vec<(RowKey, AnswerGiven)> {
 mod handover_settle_tests {
     use super::*;
     use crate::act::{Undo, classes, effects};
+    use crate::tests::{Vault, act, approval, asker, here, id, person, rung, rungs, strict_plan, word};
     use core_grant::Reach;
-    use core_rows::scope::Axis;
-    use core_rows::store::{Change, Stamp, Want};
-    use core_store::{Store, WriteHandle};
+    use core_rows::store::Want;
 
-    const P: Purpose = Purpose::new("test.handover_settle");
-
-    fn tid(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
-
-    fn place() -> Place {
-        Place {
-            world: tid("world"),
-            facet: Axis::Whole,
-            relationship: Axis::Whole,
-            project: Axis::Whole,
-        }
-    }
-
-    fn here(ms: u64) -> Here {
-        Here {
-            machine: tid("machine-1"),
-            copy: tid("copy-1"),
-            now: Moment(ms),
-        }
-    }
-
-    fn apply(writer: &mut WriteHandle, batch: Batch, ms: u64) {
-        let stamp = Stamp {
-            who: tid("actor"),
-            when: Moment(ms),
-            basis: tid("basis"),
-            machine: tid("machine-1"),
+    fn handover() -> (Vault, AnswerGiven) {
+        let mut v = Vault::new();
+        let owner = person("owner");
+        let place = Place::whole_world(id("world"));
+        let a = Act {
+            place,
+            reach: Reach::At(place),
+            effect: id("enrol-effect"),
+            ..act(classes::REVERSIBLE_WORK, &[effects::KEYS_OR_RECOVERY_CHANGE, KIND_HANDOVER], Undo::Undoable)
         };
-        writer
-            .apply(Change::from_batch(batch, &stamp))
-            .expect("commit lands");
-    }
-
-    fn open_handover(
-        store: &Store,
-        writer: &mut WriteHandle,
-        owner: PersonId,
-        cutoff: Option<Moment>,
-    ) -> (AskId, Id) {
-        let effect = tid("enrol-effect");
-        let act = Act {
-            held_act: tid("held-1"),
-            effect,
-            class: classes::REVERSIBLE_WORK,
-            reaches: [effects::KEYS_OR_RECOVERY_CHANGE, KIND_HANDOVER]
-                .into_iter()
-                .collect(),
-            undo: Undo::Undoable,
-            reach: Reach::At(place()),
-            place: place(),
-            reads_only: false,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
+        let mut plan = AskPlan { to: AskTo::OwnProof(owner), ..strict_plan() };
+        plan.proof.answer = Some([ProofKind::HolderKey].into());
+        let steps = rungs(vec![rung(RungKind::Owners, "owner", None)]);
+        let by = Asker { kind: PersonKind::Human, run: None, ..asker("owner") };
+        let (row, batch) = open(&v.view(), &plan, &a, &by, steps, &here(100)).unwrap();
+        let request = Handover {
+            ask: row.id, call: id("call-file"), owner, requester: core_people::ProofKind::SignIn,
+            verb: Name::new("people.enrol_key"), place, frame: vec![1, 2, 3], effect: a.effect,
         };
-        let plan = AskPlan {
-            to: AskTo::OwnProof(owner),
-            proof: ProofWanted {
-                answer: Some([ProofKind::HolderKey].into()),
-                quorum: None,
-                window_ms: None,
-            },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            bypassed_by: Vec::new(),
-        };
-        let ladder = Ladder {
-            rungs: vec![Rung {
-                kind: RungKind::Owners,
-                people: vec![owner],
-                waits_ms: None,
-            }],
-            skipped: Vec::new(),
-        };
-        let asker = Asker {
-            person: owner,
-            kind: PersonKind::Human,
-            lineage: BTreeSet::new(),
-            run: None,
-            fork: None,
-            pack: None,
-            slot: None,
-            longer_wait_ms: None,
-            cutoff,
-        };
-        let snap = store.snapshot();
-        let (row, batch) = open(&snap, &plan, &act, &asker, ladder, &here(100)).unwrap();
-        let req = Handover {
-            ask: row.id,
-            call: tid("call-file"),
-            owner,
-            requester: core_people::ProofKind::SignIn,
-            verb: Name::new("people.enrol_key"),
-            place: place(),
-            frame: vec![1, 2, 3],
-            effect,
-        };
-        apply(writer, batch.and(req.file()), 100);
-        (row.id, effect)
-    }
-
-    fn given(ask: AskId, by: PersonId, reply: Reply, effect: Id) -> AnswerGiven {
-        AnswerGiven {
-            ask,
-            by,
-            reply,
-            proof: ProofKind::HolderKey,
-            strength: Strength::Key,
-            effect,
-        }
+        v.apply(batch.and(request.file())).unwrap();
+        let vote = AnswerGiven { proof: ProofKind::HolderKey, ..approval(row.id, "owner", &a) };
+        (v, vote)
     }
 
     #[test]
     fn settle_handover_spends_once_deletes_request_and_never_exposes_settled_go() {
-        let (store, mut writer) = Store::open_in_memory();
-        let owner = PersonId::of(&[b"owner"]);
-        let (ask, effect) = open_handover(&store, &mut writer, owner, None);
-
-        let snap = store.snapshot();
-        let answer_call = tid("call-answer-1");
-        let outcome = settle_handover(
-            &snap,
-            &given(ask, owner, Reply::ApproveOnce, effect),
-            answer_call,
-            &here(200),
-        )
-        .expect("approval settles");
-        let settlement = outcome.settlement.expect("settled");
+        let (mut v, vote) = handover();
+        let ask = vote.ask;
+        let call = id("call-answer-1");
+        let outcome = settle_handover(&v.view(), &vote, call, &here(200)).unwrap();
+        let settlement = outcome.settlement.unwrap();
         assert_eq!(settlement.reply, Reply::ApproveOnce);
-        assert_eq!(settlement.by, vec![owner]);
-        assert!(
-            !outcome
-                .batch
-                .wants
-                .iter()
-                .any(|w| matches!(w, Want::Owe { work, .. } if *work == WORK_SETTLED))
-        );
-        assert_eq!(
-            outcome
-                .batch
-                .wants
-                .iter()
-                .filter(|w| matches!(w, Want::Put(d) if d.key == ask_key(ask)))
-                .count(),
-            1
-        );
-        assert!(
-            outcome
-                .batch
-                .expects
-                .iter()
-                .any(|e| e.key == ask_key(ask) && matches!(e.is, Expected::Version(_)))
-        );
-        assert!(
-            outcome
-                .batch
-                .expects
-                .iter()
-                .any(|e| e.key == handover_key(ask) && matches!(e.is, Expected::Version(_)))
-        );
-
-        apply(&mut writer, outcome.batch, 200);
-        let after = store.snapshot();
-        let (row, _) = read_ask(&after, ask).unwrap();
+        assert_eq!(settlement.by, [vote.by]);
+        let batch = outcome.batch;
+        let marker = |w: &Want| matches!(w, Want::Owe { work, .. } if *work == WORK_SETTLED);
+        assert!(!batch.wants.iter().any(marker));
+        let writes = batch.wants.iter().filter(|w| matches!(w, Want::Put(d) if d.key == ask_key(ask)));
+        assert_eq!(writes.count(), 1);
+        for key in [ask_key(ask), handover_key(ask)] {
+            assert!(batch.expects.iter().any(|e| e.key == key && matches!(e.is, Expected::Version(_))));
+        }
+        v.apply(batch).unwrap();
+        let mut row = v.ask(ask);
         assert_eq!(row.state, AskState::Spent);
-        assert_eq!(row.bound_to, Some(answer_call));
-        assert_eq!(settled_go(&row), None);
-        assert_eq!(
-            read_handover(&after, ask).unwrap_err().word,
-            words::NO_SUCH_ASK
-        );
-
-        // Even the same Owner with the same reply and effect is refused ALREADY_SETTLED.
-        let late = settle_handover(
-            &after,
-            &given(ask, owner, Reply::ApproveOnce, effect),
-            tid("call-answer-2"),
-            &here(201),
-        );
-        assert_eq!(late.unwrap_err().word, words::ALREADY_SETTLED);
-
-        // Even a tampered hand-over ask in Answered(ApproveOnce) or Bound yields no settled_go.
-        let mut fake = row.clone();
-        fake.state = AskState::Answered;
-        assert_eq!(settled_go(&fake), None);
-        fake.state = AskState::Bound;
-        assert_eq!(settled_go(&fake), None);
+        assert_eq!(row.bound_to, Some(call));
+        assert_eq!(word(read_handover(&v.view(), ask)), words::NO_SUCH_ASK);
+        let late = settle_handover(&v.view(), &vote, id("call-answer-2"), &here(201));
+        assert_eq!(word(late), words::ALREADY_SETTLED);
+        for state in [AskState::Spent, AskState::Answered, AskState::Bound] {
+            row.state = state;
+            assert_eq!(settled_go(&row), None);
+        }
     }
 
-    // Guards CK-3: a co-owner's objection must hold a device hand-over from settling.
     #[test]
     fn a_hand_over_held_by_a_co_owners_objection_cannot_settle() {
-        let (store, mut writer) = Store::open_in_memory();
-        let owner = PersonId::of(&[b"owner"]);
-        let other = PersonId::of(&[b"other"]);
-        let (ask, effect) = open_handover(&store, &mut writer, owner, None);
-        let (mut row, prior) = read_ask(&store.snapshot(), ask).unwrap();
+        let (mut v, vote) = handover();
+        // No live delay window can independently block this hand-over.
+        let (mut row, prior) = read_ask(&v.view(), vote.ask).unwrap();
         row.state = AskState::HeldByObjection;
-        row.objections.insert(other);
-        apply(&mut writer, put_ask(&row, Some(&prior)), 150);
-        assert_eq!(
-            settle_handover(
-                &store.snapshot(),
-                &given(ask, owner, Reply::ApproveOnce, effect),
-                tid("c-obj"),
-                &here(200)
-            )
-            .unwrap_err()
-            .word,
-            words::HELD_BY_OBJECTION,
-            "the objection holds the hand-over"
-        );
+        row.objections.insert(person("other"));
+        let key = ask_key(vote.ask);
+        let draft = Draft::of(key.clone(), KIND_ASK, row.act.place, &row);
+        v.apply(Batch::new().expect(key, Expected::Version(prior.version())).put(draft)).unwrap();
+        let denied = settle_handover(&v.view(), &vote, id("c-obj"), &here(200));
+        assert_eq!(word(denied), words::HELD_BY_OBJECTION);
+        assert_eq!(v.ask(vote.ask), row);
     }
 }
 
@@ -3007,235 +2859,86 @@ mod handover_settle_tests {
 mod opening_settles_ordinary_tests {
     use super::*;
     use crate::act::{Undo, classes};
+    use crate::tests::{Vault, act, asker, here, hk, id, person, rung, rungs, strict_plan};
     use core_grant::Reach;
-    use core_rows::scope::Axis;
-    use core_rows::store::{Change, Stamp};
-    use core_store::Store;
-
-    const P: Purpose = Purpose::new("test.opening_settles_ordinary");
-
-    fn tid(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
-
-    fn person(s: &str) -> PersonId {
-        PersonId(tid(s))
-    }
-
-    fn place() -> Place {
-        Place {
-            world: tid("world"),
-            facet: Axis::Whole,
-            relationship: Axis::Whole,
-            project: Axis::Whole,
-        }
-    }
-
-    fn here(ms: u64) -> Here {
-        Here {
-            machine: tid("machine-1"),
-            copy: tid("copy-1"),
-            now: Moment(ms),
-        }
-    }
-
-    fn plan(
-        to: AskTo,
-        answer: Option<&[ProofKind]>,
-        quorum: Option<u32>,
-        window_ms: Option<u64>,
-    ) -> AskPlan {
-        AskPlan {
-            to,
-            proof: ProofWanted {
-                answer: answer.map(|list| list.iter().copied().collect()),
-                quorum,
-                window_ms,
-            },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            bypassed_by: Vec::new(),
-        }
-    }
-
-    fn ladder(rungs: Vec<(RungKind, Vec<PersonId>)>) -> Ladder {
-        Ladder {
-            rungs: rungs
-                .into_iter()
-                .map(|(kind, people)| Rung {
-                    kind,
-                    people,
-                    waits_ms: None,
-                })
-                .collect(),
-            skipped: Vec::new(),
-        }
-    }
-
-    fn settlement(reply: Reply, by: Vec<PersonId>, proof: Option<ProofKind>) -> Settlement {
-        Settlement {
-            reply,
-            by,
-            proof,
-            how: SettledBy::Answer,
-            effect: tid("effect"),
-            at: Moment(100),
-        }
-    }
-
-    /// Runs a real ordinary `open` + `answer` (treating the opening approval as `ApproveOnce`,
-    /// never `StopAsking`) and reports whether it settled immediately as a `Go`.
-    fn real_ordinary_answer_settles_go(
-        p: &AskPlan,
-        l: &Ladder,
-        asker_id: PersonId,
-        never_answers: &BTreeSet<Id>,
-        s: &Settlement,
-        live_holders: &BTreeSet<PersonId>,
-    ) -> bool {
-        if s.how != SettledBy::Answer || !s.reply.is_go() || s.by.len() != 1 {
-            return false;
-        }
-        let Some(proof) = s.proof else {
-            return false;
-        };
-        let (store, mut writer) = Store::open_in_memory();
-        let act = Act {
-            held_act: tid("held"),
-            effect: s.effect,
-            class: classes::REVERSIBLE_WORK,
-            reaches: BTreeSet::new(),
-            undo: Undo::Undoable,
-            reach: Reach::Vault,
-            place: place(),
-            reads_only: false,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
-        };
-        let asker = Asker {
-            person: asker_id,
-            kind: PersonKind::Agent,
-            lineage: never_answers.iter().copied().collect(),
-            run: None,
-            fork: None,
-            pack: None,
-            slot: None,
-            longer_wait_ms: None,
-            cutoff: None,
-        };
-        let (row, batch) = open(&store.snapshot(), p, &act, &asker, l.clone(), &here(10))
-            .expect("ordinary ask opens");
-        let stamp = Stamp {
-            who: tid("gate"),
-            when: Moment(10),
-            basis: tid("basis"),
-            machine: tid("machine-1"),
-        };
-        writer
-            .apply(Change::from_batch(batch, &stamp))
-            .expect("apply open");
-        let given = AnswerGiven {
-            ask: row.id,
-            by: s.by[0],
-            reply: Reply::ApproveOnce,
-            proof,
-            strength: if proof == ProofKind::HolderKey {
-                Strength::Key
-            } else {
-                Strength::HostWord
-            },
-            effect: s.effect,
-        };
-        let now = AnswererNow {
-            may_answer: true,
-            live_holders: live_holders.clone(),
-        };
-        match answer(&store.snapshot(), &given, &now, &here(20)) {
-            Ok(outcome) => outcome.settlement.is_some_and(|st| st.reply.is_go()),
-            Err(_) => false,
-        }
-    }
 
     #[test]
     fn settlement_matches_ordinary_answer_across_plans_rungs_proofs_quorums_and_windows() {
-        let agent = person("agent");
+        use AskTo::*;
+        use ProofKind::*;
         let owner = person("owner");
         let other = person("other");
-        let helper = person("helper");
-        let never: BTreeSet<Id> = [agent.0].into_iter().collect();
-        let owners_live: BTreeSet<PersonId> = [owner].into_iter().collect();
-        let empty_live: BTreeSet<PersonId> = BTreeSet::new();
-
-        let hk: &[ProofKind] = &[ProofKind::ConfirmByHand, ProofKind::HolderKey];
-        let hand_only: &[ProofKind] = &[ProofKind::ConfirmByHand];
-        let key_only: &[ProofKind] = &[ProofKind::HolderKey];
-
+        let agent = person("agent");
+        let by = Asker { lineage: [agent.0].into(), run: None, ..asker("agent") };
+        let never = by.never_answers();
+        let work = Act {
+            reach: Reach::Vault,
+            place: Place::whole_world(id("world")),
+            ..act(classes::REVERSIBLE_WORK, &[], Undo::Undoable)
+        };
+        let hand = || Some([ConfirmByHand].into());
+        let both = || Some(hk());
         let plans = [
-            plan(AskTo::Ladder, Some(hk), None, None),
-            plan(AskTo::Ladder, Some(hand_only), None, None),
-            plan(AskTo::Ladder, Some(key_only), None, None),
-            plan(AskTo::Ladder, None, None, None),
-            plan(AskTo::Ladder, Some(hk), Some(1), None),
-            plan(AskTo::Ladder, Some(hk), Some(2), None),
-            plan(AskTo::Ladder, Some(hk), None, Some(60_000)),
-            plan(AskTo::OwnProof(owner), Some(hk), None, None),
-            plan(AskTo::OwnProof(owner), Some(hand_only), None, None),
-            plan(AskTo::OwnProof(owner), Some(hk), None, Some(60_000)),
-            plan(AskTo::OwnProof(other), Some(hk), None, None),
-            plan(AskTo::Payer(owner), Some(hk), None, None),
-            plan(AskTo::Payer(other), Some(hk), None, None),
-            plan(AskTo::OtherOwners, None, None, Some(60_000)),
+            (Ladder, both(), None, None),
+            (Ladder, hand(), None, None),
+            (Ladder, Some([HolderKey].into()), None, None),
+            (Ladder, None, None, None),
+            (Ladder, both(), Some(1), None),
+            (Ladder, both(), Some(2), None),
+            (Ladder, both(), None, Some(60_000)),
+            (OwnProof(owner), both(), None, None),
+            (OwnProof(owner), hand(), None, None),
+            (OwnProof(owner), both(), None, Some(60_000)),
+            (OwnProof(other), both(), None, None),
+            (Payer(owner), both(), None, None),
+            (Payer(other), both(), None, None),
+            (OtherOwners, None, None, Some(60_000)),
         ];
-
+        let owners = || rung(RungKind::Owners, "owner", None);
+        let helper = || rung(RungKind::Holders, "helper", None);
+        let payer = || rung(RungKind::Payer, "owner", None);
         let ladders = [
-            ladder(vec![]),
-            ladder(vec![(RungKind::Owners, vec![owner])]),
-            ladder(vec![
-                (RungKind::Holders, vec![helper]),
-                (RungKind::Owners, vec![owner]),
-            ]),
-            ladder(vec![(RungKind::Payer, vec![owner])]),
-            ladder(vec![
-                (RungKind::Payer, vec![owner]),
-                (RungKind::Holders, vec![helper]),
-            ]),
-            ladder(vec![
-                (RungKind::Payer, vec![owner]),
-                (RungKind::Holders, vec![helper]),
-                (RungKind::Owners, vec![owner]),
-            ]),
-            ladder(vec![(RungKind::Owners, vec![owner, other])]),
+            rungs(vec![]),
+            rungs(vec![owners()]),
+            rungs(vec![helper(), owners()]),
+            rungs(vec![payer()]),
+            rungs(vec![payer(), helper()]),
+            rungs(vec![payer(), helper(), owners()]),
+            rungs(vec![Rung { people: vec![owner, other], ..owners() }]),
         ];
-
-        let proofs = [
-            None,
-            Some(ProofKind::HolderKey),
-            Some(ProofKind::ConfirmByHand),
-            Some(ProofKind::ModelJudgement),
-            Some(ProofKind::Quorum),
-            Some(ProofKind::DelayWindow),
-        ];
-
-        let replies = [Reply::ApproveOnce, Reply::ApproveAlways, Reply::Deny];
-        let answerers = [owner, agent, other];
-
-        for p in &plans {
-            for l in &ladders {
-                for &by in &answerers {
-                    for &proof in &proofs {
-                        for &reply in &replies {
-                            let s = settlement(reply, vec![by], proof);
-                            for live in [&owners_live, &empty_live] {
+        for (to, answer, quorum, window_ms) in plans {
+            let proof = ProofWanted { answer, quorum, window_ms };
+            let plan = AskPlan { to, proof, ..strict_plan() };
+            for ladder in &ladders {
+                let mut v = Vault::new();
+                let ask = v.open(&plan, &work, &by, ladder.clone(), 10);
+                let view = v.view();
+                for live_holders in [[owner].into(), BTreeSet::new()] {
+                    let now = AnswererNow { may_answer: true, live_holders };
+                    for who in [owner, agent, other] {
+                        for proof in [None, Some(HolderKey), Some(ConfirmByHand), Some(ModelJudgement),
+                            Some(Quorum), Some(DelayWindow)] {
+                            // Ordinary asks have only ApproveOnce. A power opening can
+                            // also carry ApproveAlways, with the same one-act authority.
+                            let allowed = proof.is_some_and(|kind| {
+                                let vote = AnswerGiven {
+                                    ask, by: who, proof: kind, reply: Reply::ApproveOnce,
+                                    strength: if kind == HolderKey { Strength::Key } else { Strength::HostWord },
+                                    effect: work.effect,
+                                };
+                                super::answer(&view, &vote, &now, &here(20))
+                                    .is_ok_and(|out| out.settlement.is_some_and(|s| s.reply.is_go()))
+                            });
+                            for reply in [Reply::ApproveOnce, Reply::ApproveAlways, Reply::Deny] {
+                                let settlement = Settlement {
+                                    reply, by: vec![who], proof, how: SettledBy::Answer,
+                                    effect: work.effect, at: Moment(100),
+                                };
                                 let predicted = settlement_would_settle_ordinary_go(
-                                    p, l, agent, &never, &s, live,
+                                    &plan, ladder, agent, &never, &settlement, &now.live_holders,
                                 );
-                                let actual =
-                                    real_ordinary_answer_settles_go(p, l, agent, &never, &s, live);
-                                assert_eq!(
-                                    predicted, actual,
-                                    "mismatch for plan={p:?} ladder={l:?} by={by:?} proof={proof:?} reply={reply:?} live={live:?}"
-                                );
+                                assert_eq!(predicted, allowed && reply != Reply::Deny,
+                                    "{plan:?} {ladder:?} {settlement:?} {now:?}");
                             }
                         }
                     }
@@ -3246,28 +2949,18 @@ mod opening_settles_ordinary_tests {
 
     #[test]
     fn asker_never_answers_binds_person_run_fork_and_lineage() {
-        let agent = person("run-agent");
         let ancestor = person("ancestor-agent");
-        let human = person("commissioning-human");
-        let run_id = Id::of(Purpose::new("test.ask.run"), &[b"run-1"]);
-        let fork_id = Id::of(Purpose::new("test.ask.run"), &[b"fork-1"]);
-        let asker = Asker {
-            person: agent,
-            kind: PersonKind::Agent,
-            lineage: [ancestor.0].into_iter().collect(),
-            run: Some(run_id),
-            fork: Some(fork_id),
-            pack: None,
-            slot: None,
-            longer_wait_ms: None,
-            cutoff: None,
+        let run = id("run-1");
+        let fork = id("fork-1");
+        let by = Asker {
+            lineage: [ancestor.0].into(),
+            run: Some(run),
+            fork: Some(fork),
+            ..asker("run-agent")
         };
-        let never = asker.never_answers();
-        assert!(never.contains(&agent.0));
-        assert!(never.contains(&ancestor.0));
-        assert!(never.contains(&run_id));
-        assert!(never.contains(&fork_id));
-        assert!(!never.contains(&human.0));
+        let never = by.never_answers();
+        assert_eq!(never, [by.person.0, ancestor.0, run, fork].into());
+        assert!(!never.contains(&person("commissioning-human").0));
     }
 }
 
@@ -3275,484 +2968,145 @@ mod opening_settles_ordinary_tests {
 mod power_ask_unified_tests {
     use super::*;
     use crate::act::{Undo, classes};
+    use crate::tests::{
+        Vault, act, approval, asker, here, here_on, id, live, person, rung, rungs, strict_plan, word,
+    };
     use core_grant::Reach;
-    use core_rows::scope::Axis;
-    use core_rows::store::{Change, Stamp};
-    use core_store::Store;
 
-    const P: Purpose = Purpose::new("test.power_ask_unified");
-
-    fn tid(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
-
-    fn person(s: &str) -> PersonId {
-        PersonId(tid(s))
-    }
-
-    fn place() -> Place {
-        Place {
-            world: tid("world"),
-            facet: Axis::Whole,
-            relationship: Axis::Whole,
-            project: Axis::Whole,
+    fn work(tag: &str) -> Act {
+        let place = Place::whole_world(id("world"));
+        Act {
+            held_act: id(&format!("held-{tag}")),
+            effect: id(&format!("eff-{tag}")),
+            reach: Reach::At(place),
+            place,
+            ..act(classes::REVERSIBLE_WORK, &[], Undo::Undoable)
         }
     }
 
-    fn here(machine: &str, ms: u64) -> Here {
-        Here {
-            machine: tid(machine),
-            copy: tid("copy-1"),
-            now: Moment(ms),
+    fn evidence(requires_owner: bool) -> PowerEvidence {
+        let owner = person("owner");
+        PowerEvidence {
+            verified: Some(owner),
+            live_authorizers: [(owner, PersonKind::Human)].into(),
+            frozen_write: true,
+            grant_decision: true,
+            requires_owner,
         }
     }
 
-    fn apply(writer: &mut core_store::WriteHandle, batch: Batch, ms: u64) {
-        let stamp = Stamp {
-            who: tid("gate"),
-            when: Moment(ms),
-            basis: tid("basis"),
-            machine: tid("machine-1"),
-        };
-        writer
-            .apply(Change::from_batch(batch, &stamp))
-            .expect("commit lands");
-    }
-
-    #[derive(Serialize)]
-    struct LegacyAskRow {
-        id: AskId,
-        state: AskState,
-        act: Act,
-        asker: PersonId,
-        asker_kind: PersonKind,
-        never_answers: BTreeSet<Id>,
-        run: Option<Id>,
-        fork: Option<Id>,
-        pack: Option<Id>,
-        slot: Option<Id>,
-        to: AskTo,
-        proof: ProofWanted,
-        silence: Silence,
-        mode: Mode,
-        rungs: Vec<Rung>,
-        skipped: Vec<RungKind>,
-        rung: u32,
-        rung_ends: Option<Moment>,
-        cutoff: Option<Moment>,
-        window_ends: Option<Moment>,
-        window_passed: bool,
-        objections: BTreeSet<PersonId>,
-        votes: BTreeMap<PersonId, Reply>,
-        settlement: Option<Settlement>,
-        bound_to: Option<Id>,
-        closed: Option<Name>,
-        decides_on: Id,
-        opened_at: Moment,
+    fn confirm(ask: AskId, act: &Act, reply: Reply) -> AnswerGiven {
+        AnswerGiven { reply, proof: ProofKind::HolderKey, ..approval(ask, "owner", act) }
     }
 
     #[test]
     fn legacy_ask_row_bytes_decode_and_settle_through_unified_answer_and_truncated_fails_closed() {
-        let owner = person("owner");
-        let agent = person("agent");
-        let effect = tid("legacy-effect");
-        let mut reaches = BTreeSet::new();
-        reaches.insert(Name::new("checkin.opening"));
-        let act = Act {
-            held_act: tid("legacy-held"),
-            effect,
-            class: classes::REVERSIBLE_WORK,
-            reaches,
-            undo: Undo::Undoable,
-            reach: Reach::Vault,
-            place: place(),
-            reads_only: false,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
-        };
-        let legacy = LegacyAskRow {
-            id: ask_id(&act),
-            state: AskState::Open,
-            act,
-            asker: agent,
-            asker_kind: PersonKind::Agent,
-            never_answers: [agent.0].into_iter().collect(),
-            run: None,
-            fork: None,
-            pack: None,
-            slot: None,
-            to: AskTo::Ladder,
-            proof: ProofWanted {
-                answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
-                quorum: None,
-                window_ms: None,
-            },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            rungs: vec![Rung {
-                kind: RungKind::Owners,
-                people: vec![owner],
-                waits_ms: None,
-            }],
-            skipped: Vec::new(),
-            rung: 0,
-            rung_ends: None,
-            cutoff: None,
-            window_ends: None,
-            window_passed: false,
-            objections: BTreeSet::new(),
-            votes: BTreeMap::new(),
-            settlement: None,
-            bound_to: None,
-            closed: None,
-            decides_on: tid("machine-1"),
-            opened_at: Moment(10),
-        };
-        let old_bytes = postcard::to_allocvec(&legacy).expect("legacy encodes");
-        let decoded: AskRow = postcard::from_bytes(&old_bytes).expect("old AskRow decodes");
-        assert!(decoded.power_ask.is_none());
-        assert!(decoded.is_power_ask());
-        assert!(decoded.is_risky());
-        assert!(!decoded.is_program_power_ask());
-        assert_eq!(decoded.power_cause(), Some(RiskCause::RiskyPower));
+        let mut v = Vault::new();
+        let by = Asker { run: None, ..asker("agent") };
+        let steps = rungs(vec![rung(RungKind::Owners, "owner", None)]);
+        let act = Act { reach: Reach::Vault, ..work("legacy") };
+        let file = |act| open(&v.view(), &strict_plan(), act, &by, steps.clone(), &here(10));
+        let (mut row, _) = file(&act).unwrap();
+        row.act.reaches.insert(Name::new("checkin.opening"));
+        assert_eq!(word(file(&row.act)), words::PROOF_NOT_ACCEPTED);
 
-        // Truncated trailing `Some` payload must fail closed.
-        let mut truncated = old_bytes;
-        truncated.push(1);
+        // wire_golden pins the full prefix. Old rows end before both option tags.
+        let mut old = Draft::of(ask_key(row.id), KIND_ASK, row.act.place, &row);
+        let prefix = old.body.strip_suffix(&[0, 0]).unwrap();
+        assert_eq!(postcard::from_bytes::<AskRow>(prefix).unwrap(), row);
+        let truncated = [prefix, &[1]].concat();
         assert!(postcard::from_bytes::<AskRow>(&truncated).is_err());
+        old.body.truncate(prefix.len());
+        v.apply(Batch::new().put(old)).unwrap();
+        let row = v.ask(row.id);
+        assert!(row.power_ask.is_none());
+        assert!(row.is_power_ask() && row.is_risky() && !row.is_program_power_ask());
+        assert_eq!(row.power_cause(), Some(RiskCause::RiskyPower));
+        let vote = confirm(row.id, &row.act, Reply::ApproveOnce);
+        let out = answer_with(&v.view(), &vote, &live(), Some(&evidence(true)), &here(20)).unwrap();
+        assert!(out.settlement.is_some());
+        v.apply(out.batch).unwrap();
+        assert!(settled_go(&v.ask(row.id)).is_some());
     }
 
     #[test]
     fn unified_power_ask_open_answer_spend_and_off_machine_checks() {
-        let (store, mut writer) = Store::open_in_memory();
+        let mut v = Vault::new();
         let owner = person("owner");
-        let agent = person("agent");
-        let act = Act {
-            held_act: tid("held-power"),
-            effect: tid("eff-power"),
-            class: classes::REVERSIBLE_WORK,
-            reaches: BTreeSet::new(),
-            undo: Undo::Undoable,
-            reach: Reach::At(place()),
-            place: place(),
-            reads_only: false,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
-        };
-        let asker = Asker {
-            person: agent,
-            kind: PersonKind::Agent,
-            lineage: BTreeSet::new(),
-            run: None,
-            fork: None,
-            pack: None,
-            slot: None,
-            longer_wait_ms: None,
-            cutoff: None,
-        };
-        let plan = AskPlan {
-            to: AskTo::Ladder,
-            proof: ProofWanted {
-                answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
-                quorum: None,
-                window_ms: None,
-            },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            bypassed_by: Vec::new(),
-        };
-        let ladder = Ladder {
-            rungs: vec![Rung {
-                kind: RungKind::Owners,
-                people: vec![owner],
-                waits_ms: None,
-            }],
-            skipped: Vec::new(),
-        };
+        let a = work("power");
+        let by = Asker { run: None, ..asker("agent") };
+        let ladder = rungs(vec![rung(RungKind::Owners, "owner", None)]);
         let power = PowerAsk {
             power: Name::new("fed.offer.make"),
             cause: RiskCause::RiskyPower,
             attached: true,
             program: false,
         };
-        let (row, batch) = open_for_power(
-            &store.snapshot(),
-            &plan,
-            &act,
-            &asker,
-            ladder,
-            power.clone(),
-            &here("machine-1", 10),
-        )
-        .expect("power ask opens");
-        assert!(row.act.reaches.is_empty(), "no private reach tag pollution");
+        let filed = open_for_power(&v.view(), &strict_plan(), &a, &by, ladder, power.clone(), &here(10));
+        let (row, batch) = filed.unwrap();
+        assert!(row.act.reaches.is_empty());
         assert_eq!(row.power_ask.as_ref(), Some(&power));
         assert!(row.is_power_ask() && row.is_risky());
-        apply(&mut writer, batch, 10);
-
-        let listed = open_asks(&store.snapshot(), owner);
+        v.apply(batch).unwrap();
+        let listed = open_asks(&v.view(), owner);
         assert_eq!(listed.len(), 1);
         assert!(listed[0].risky);
         assert_eq!(listed[0].power_ask.as_ref(), Some(&power));
 
-        let now_vals = AnswererNow {
-            may_answer: true,
-            live_holders: [owner].into_iter().collect(),
+        let now = AnswererNow { live_holders: [owner].into(), ..live() };
+        let ev = evidence(true);
+        let answer_at = |v: &Vault, reply, here: Here| {
+            let vote = confirm(row.id, &a, reply);
+            answer_with(&v.view(), &vote, &now, Some(&ev), &here)
         };
-        let ev = PowerEvidence {
-            verified: Some(owner),
-            live_authorizers: [(owner, PersonKind::Human)].into_iter().collect(),
-            frozen_write: true,
-            grant_decision: true,
-            requires_owner: true,
-        };
-        let stop = AnswerGiven {
-            ask: row.id,
-            by: owner,
-            reply: Reply::StopAsking,
-            proof: ProofKind::HolderKey,
-            strength: Strength::Key,
-            effect: act.effect,
-        };
-        assert_eq!(
-            answer_with(
-                &store.snapshot(),
-                &stop,
-                &now_vals,
-                Some(&ev),
-                &here("machine-1", 20)
-            )
-            .unwrap_err()
-            .word,
-            words::PROOF_NOT_ACCEPTED
-        );
-        let once = AnswerGiven {
-            reply: Reply::ApproveOnce,
-            ..stop
-        };
-        // Off-machine answer refused.
-        assert_eq!(
-            answer_with(
-                &store.snapshot(),
-                &once,
-                &now_vals,
-                Some(&ev),
-                &here("machine-2", 20)
-            )
-            .unwrap_err()
-            .word,
-            words::WRONG_MACHINE
-        );
-        // Missing Gate evidence refused.
-        assert_eq!(
-            answer(&store.snapshot(), &once, &now_vals, &here("machine-1", 20))
-                .unwrap_err()
-                .word,
-            words::PROOF_NOT_ACCEPTED
-        );
-        let outcome = answer_with(
-            &store.snapshot(),
-            &once,
-            &now_vals,
-            Some(&ev),
-            &here("machine-1", 20),
-        )
-        .expect("unified answer settles");
-        apply(&mut writer, outcome.batch, 20);
-        // Replay succeeds with empty batch.
-        let replay_out = answer_with(
-            &store.snapshot(),
-            &once,
-            &now_vals,
-            Some(&ev),
-            &here("machine-1", 21),
-        )
-        .expect("exact replay");
-        assert!(replay_out.batch.is_empty());
-        // Off-machine spend refused; deciding-machine spend succeeds once.
-        assert_eq!(
-            spend(
-                &store.snapshot(),
-                row.id,
-                act.held_act,
-                act.effect,
-                &here("machine-2", 22),
-            )
-            .unwrap_err()
-            .word,
-            words::WRONG_MACHINE
-        );
-        let spent = spend(
-            &store.snapshot(),
-            row.id,
-            act.held_act,
-            act.effect,
-            &here("machine-1", 22),
-        )
-        .expect("spend once");
-        apply(&mut writer, spent, 22);
-        assert_eq!(
-            spend(
-                &store.snapshot(),
-                row.id,
-                act.held_act,
-                act.effect,
-                &here("machine-1", 23),
-            )
-            .unwrap_err()
-            .word,
-            words::ALREADY_SPENT
-        );
+        let other = |ms| here_on("machine-b", ms);
+        assert_eq!(word(answer_at(&v, Reply::StopAsking, here(20))), words::PROOF_NOT_ACCEPTED);
+        assert_eq!(word(answer_at(&v, Reply::ApproveOnce, other(20))), words::WRONG_MACHINE);
+        let vote = confirm(row.id, &a, Reply::ApproveOnce);
+        assert_eq!(word(answer(&v.view(), &vote, &now, &here(20))), words::PROOF_NOT_ACCEPTED);
+        let out = answer_at(&v, Reply::ApproveOnce, here(20)).unwrap();
+        v.apply(out.batch).unwrap();
+        assert!(answer_at(&v, Reply::ApproveOnce, here(21)).unwrap().batch.is_empty());
+
+        let spend_at = |v: &Vault, here: Here| spend(&v.view(), row.id, a.held_act, a.effect, &here);
+        assert_eq!(word(spend_at(&v, other(22))), words::WRONG_MACHINE);
+        v.apply(spend_at(&v, here(22)).unwrap()).unwrap();
+        assert_eq!(word(spend_at(&v, here(23))), words::ALREADY_SPENT);
     }
 
     #[test]
     fn untimed_missing_power_ask_reaches_owners_beside_holders() {
-        let (store, mut writer) = Store::open_in_memory();
-        let holder = person("holder");
-        let owner = person("owner");
-        let requester = person("requester");
-        let act = Act {
-            held_act: tid("held-untimed"),
-            effect: tid("eff-untimed"),
-            class: classes::REVERSIBLE_WORK,
-            reaches: BTreeSet::new(),
-            undo: Undo::Undoable,
-            reach: Reach::At(place()),
-            place: place(),
-            reads_only: false,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
-        };
-        let asker = Asker {
-            person: requester,
-            kind: PersonKind::Human,
-            lineage: BTreeSet::new(),
-            run: None,
-            fork: None,
-            pack: None,
-            slot: None,
-            longer_wait_ms: None,
-            cutoff: None,
-        };
-        let plan = AskPlan {
-            to: AskTo::Ladder,
-            proof: ProofWanted {
-                answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
-                quorum: None,
-                window_ms: None,
-            },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            bypassed_by: Vec::new(),
-        };
-        let ladder = Ladder {
-            rungs: vec![
-                Rung {
-                    kind: RungKind::Holders,
-                    people: vec![holder],
-                    waits_ms: None,
-                },
-                Rung {
-                    kind: RungKind::Owners,
-                    people: vec![owner],
-                    waits_ms: None,
-                },
-            ],
-            skipped: Vec::new(),
-        };
+        let mut v = Vault::new();
+        let (owner, holder) = (person("owner"), person("holder"));
+        let by = Asker { kind: PersonKind::Human, run: None, ..asker("requester") };
         let power = PowerAsk {
             power: Name::new("shelf.write"),
             cause: RiskCause::MissingPower,
             attached: true,
             program: false,
         };
-        let (row, batch) = open_for_power(
-            &store.snapshot(),
-            &plan,
-            &act,
-            &asker,
-            ladder,
-            power.clone(),
-            &here("machine-1", 10),
-        )
-        .expect("untimed non-risky power ask opens");
-        assert_eq!(row.rung, 0);
-        assert!(row.rung_ends.is_none());
-        assert_eq!(row.reached(), vec![holder, owner]);
-        apply(&mut writer, batch, 10);
-
-        assert_eq!(open_asks(&store.snapshot(), holder).len(), 1);
-        assert_eq!(open_asks(&store.snapshot(), owner).len(), 1);
-        assert_eq!(
-            notice(&store.snapshot(), row.id).expect("notice").to,
-            vec![holder, owner]
-        );
-
-        let now_vals = AnswererNow {
-            may_answer: true,
-            live_holders: [holder, owner].into_iter().collect(),
+        let open_at = |v: &Vault, act, wait, when| {
+            let steps = rungs(vec![
+                rung(RungKind::Holders, "holder", wait),
+                rung(RungKind::Owners, "owner", None),
+            ]);
+            open_for_power(&v.view(), &strict_plan(), act, &by, steps, power.clone(), &here(when)).unwrap()
         };
-        let ev = PowerEvidence {
-            verified: Some(owner),
-            live_authorizers: [(owner, PersonKind::Human)].into_iter().collect(),
-            frozen_write: true,
-            grant_decision: true,
-            requires_owner: false,
-        };
-        let always = AnswerGiven {
-            ask: row.id,
-            by: owner,
-            reply: Reply::ApproveAlways,
-            proof: ProofKind::HolderKey,
-            strength: Strength::Key,
-            effect: act.effect,
-        };
-        let outcome = answer_with(
-            &store.snapshot(),
-            &always,
-            &now_vals,
-            Some(&ev),
-            &here("machine-1", 20),
-        )
-        .expect("Owner on rung 1 settles untimed power ask immediately");
-        apply(&mut writer, outcome.batch, 20);
-        let (settled, _) = read_ask(&store.snapshot(), row.id).expect("settled ask");
-        assert_eq!(receipt_of(&settled).answered_on, vec![RungKind::Owners]);
-
-        // A timed power ask still reaches only its active rung until the wait climbs.
-        let timed_act = Act {
-            held_act: tid("held-timed"),
-            effect: tid("eff-timed"),
-            ..act
-        };
-        let timed_ladder = Ladder {
-            rungs: vec![
-                Rung {
-                    kind: RungKind::Holders,
-                    people: vec![holder],
-                    waits_ms: Some(1_000),
-                },
-                Rung {
-                    kind: RungKind::Owners,
-                    people: vec![owner],
-                    waits_ms: None,
-                },
-            ],
-            skipped: Vec::new(),
-        };
-        let (timed_row, _) = open_for_power(
-            &store.snapshot(),
-            &plan,
-            &timed_act,
-            &asker,
-            timed_ladder,
-            power,
-            &here("machine-1", 30),
-        )
-        .expect("timed power ask opens");
-        assert_eq!(timed_row.reached(), vec![holder]);
+        let a = work("untimed");
+        let (row, batch) = open_at(&v, &a, None, 10);
+        assert_eq!((row.rung, row.rung_ends), (0, None));
+        assert_eq!(row.reached(), [holder, owner]);
+        v.apply(batch).unwrap();
+        for person in [holder, owner] {
+            assert_eq!(open_asks(&v.view(), person).len(), 1);
+        }
+        assert_eq!(notice(&v.view(), row.id).unwrap().to, [holder, owner]);
+        let now = AnswererNow { live_holders: [holder, owner].into(), ..live() };
+        let vote = confirm(row.id, &a, Reply::ApproveAlways);
+        let out = answer_with(&v.view(), &vote, &now, Some(&evidence(false)), &here(20)).unwrap();
+        v.apply(out.batch).unwrap();
+        assert_eq!(receipt_of(&v.ask(row.id)).answered_on, [RungKind::Owners]);
+        let (timed, _) = open_at(&v, &work("timed"), Some(1_000), 30);
+        assert_eq!(timed.reached(), [holder]);
     }
 }

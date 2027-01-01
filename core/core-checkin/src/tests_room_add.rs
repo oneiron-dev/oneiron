@@ -1,13 +1,9 @@
-//! An add of someone else to a room: the two rules Check-in keeps, and the old door's two fixes.
-
 use super::*;
 
 fn add<'a>(adder: &str, kind: PersonKind, full_history: bool, closed_room_owners: Option<&'a [PersonId]>) -> RoomAdd<'a> {
     RoomAdd { adder: person(adder), adder_kind: kind, full_history, closed_room_owners }
 }
 
-/// The old fix ROOM-ADD-FULL-HISTORY-AFFECTED-OK: the earlier history is shown to a newcomer an agent
-/// adds only with the OK of the people it affects while the widening guard holds.
 #[test]
 fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
     assert!(room_add_reaches(&add("agent", PersonKind::Agent, false, None)).is_empty(), "an agent's add from now on");
@@ -25,17 +21,11 @@ fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
     others.off.remove(&widening);
     others.granted.remove(&widening);
     for mode in [Mode::NeverAsk, Mode::AskWhenUnsure, Mode::AlwaysAsk] {
+        let mode = mode_in(mode);
+        let power = yes();
         let input = DecideIn {
-            act: &a,
-            actor: &agent,
-            power: &yes(),
-            mode: &mode_in(mode),
-            class: classes.iter().find(|c| c.class == a.class),
-            standing: None,
             model: Some(port::Sureness::Sure),
-            live_owners: 1,
-            veto_window_ms: 0,
-            quorum_holders: None,
+            ..input(&a, &agent, &power, &mode, &classes)
         };
         let d = decide_with_guards(&input, &others);
         assert!(matches!(d, Decision::Ask(p) if p.to == AskTo::Affected
@@ -47,19 +37,16 @@ fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
     }
 }
 
-/// The old fix CHECK-IN-DOOR-GO-AT-ONCE-IGNORES-NAMED-CHECK-IN: an add that goes at once spends no
-/// ask. A go belongs to the one held add it was asked for: another add, or the same add changed
-/// (the earlier history asked for after all), cannot spend it, and it stays unspent for its own.
 #[test]
 fn an_add_that_was_not_asked_about_spends_no_ask() {
     let mut v = Vault::new();
     let a = act(classes::MEMBER_ADD, &[], Undo::Undoable);
-    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("agent"), two_rungs(), 0);
+    let ask = v.open(&strict_plan(), &a, &asker("agent"), two_rungs(), 0);
     v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
     // A person's add to an open room goes at once: its decision names no ask, so there is nothing of
     // the named ask for it to spend (passing that ask by is the Gate's door).
     let person_adds = actor("member", PersonKind::Human, roles::MEMBER);
-    let at_once = decide_for(&a, &person_adds, &yes(), &mode_in(Mode::NeverAsk), None, 1);
+    let at_once = decide_for(&a, &person_adds, &mode_in(Mode::NeverAsk), None, 1);
     assert!(matches!(at_once, Decision::Go(GoBasis::NeverAsk { .. })), "{at_once:?}");
     assert_eq!(v.ask(ask).state, AskState::Answered);
     assert_eq!(word(spend(&v.view(), ask, id("another-add"), a.effect, &here(2))), words::OTHER_ACT);

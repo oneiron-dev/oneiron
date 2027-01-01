@@ -1,63 +1,48 @@
-//! The standing yes (card T10): a Grant of the Owner's that names a guard. Check-in keeps no row and
-//! no lifetime for it: the Gate hands the guards such a Grant names in `Guards.granted`, call by call.
-
 use super::*;
-
-fn decide_as(a: &Act, who: &Actor, power: &Verdict, owners: usize, guards: &Guards) -> Decision {
-    // The mode handed in is the loosest and the model is sure: nothing but the Grant may open a guarded act.
-    decide_under(a, who, power, &mode_in(Mode::NeverAsk), Some(port::Sureness::Sure), owners, guards)
-}
-fn granted(guards: &[GuardedEffect]) -> Guards {
-    Guards { off: BTreeSet::new(), granted: guards.iter().copied().collect() }
-}
-fn asks_the_ladder(d: &Decision) -> bool {
-    matches!(d, Decision::Ask(p) if p.to == AskTo::Ladder && p.mode == Mode::AlwaysAsk)
-}
 
 #[test]
 fn a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else() {
+    use GuardedEffect::*;
     let deputy = actor("deputy", PersonKind::Human, roles::DEPUTY);
-    let effects = GuardedEffect::ALL.map(GuardedEffect::name);
-    let all = act(classes::REVERSIBLE_WORK, &effects, Undo::OneWay);
-    let switched: Vec<_> = all.guarded(deputy.kind).into_iter().collect();
-    for (n, g) in switched.iter().copied().enumerate() {
-        let other = switched[(n + 1) % switched.len()];
-        let a = act(classes::REVERSIBLE_WORK, &[g.name()], Undo::OneWay);
-        // Nothing makes one by default, and a Grant that names another guard covers nothing here.
-        assert!(asks_the_ladder(&decide_as(&a, &deputy, &yes(), 1, &Guards::default())));
-        assert!(asks_the_ladder(&decide_as(&a, &deputy, &yes(), 1, &granted(&[other]))));
-        // Under the Grant the act goes, and the go names the guard it went under (the receipt's "bypassed").
-        assert_eq!(decide_as(&a, &deputy, &yes(), 1, &granted(&[g])), Decision::Go(GoBasis::GuardGranted(vec![g])));
-        // An act that reaches a second guard needs that one named too.
-        let both = act(classes::REVERSIBLE_WORK, &[g.name(), other.name()], Undo::OneWay);
-        assert!(asks_the_ladder(&decide_as(&both, &deputy, &yes(), 1, &granted(&[g]))));
-        // It supplies no power (CK-7), and it never skips the other Owners' window.
-        let no = Verdict::No(Refusal::new(words::NO_SUCH_ASK, "no Grant gives the power"));
-        assert!(matches!(decide_as(&a, &deputy, &no, 1, &granted(&[g])), Decision::Refuse(_)));
-        if matches!(g, GuardedEffect::VaultDelete | GuardedEffect::Erase) {
-            let with_two = decide_as(&a, &deputy, &yes(), 2, &granted(&[g]));
-            assert!(matches!(with_two, Decision::Ask(p) if p.to == AskTo::OtherOwners && p.proof.answer.is_none() && p.proof.window_ms.is_some()));
-        }
-        // Taken back, the same act asks again at the next call: the lifetime is the Grant's alone.
-        assert!(asks_the_ladder(&decide_as(&a, &deputy, &yes(), 1, &granted(&[]))));
-    }
-    // An agent also reaches the widening guard. Its Grant covers that effect alone.
     let agent = actor("agent", PersonKind::Agent, roles::DEPUTY);
-    let guard = GuardedEffect::WorldWideningByAgent;
-    let widening = act(classes::REVERSIBLE_WORK, &[effects::WORLD_WIDENING], Undo::OneWay);
-    let covered = granted(&[guard]);
-    assert_eq!(
-        decide_as(&widening, &agent, &yes(), 1, &covered),
-        Decision::Go(GoBasis::GuardGranted(vec![guard]))
-    );
+    let decide = |a: &Act, who: &Actor, power: &Verdict, owners, granted: &[GuardedEffect]| {
+        let guards = Guards { granted: granted.iter().copied().collect(), ..Guards::default() };
+        decide_under(a, who, power, &mode_in(Mode::NeverAsk), Some(port::Sureness::Sure), owners, &guards)
+    };
+    let yes = yes();
+    let missing = Refusal::new(words::NO_SUCH_ASK, "no Grant gives the power");
+    let no = Verdict::No(missing.clone());
+    let human_guards = [
+        SignAsVault, VaultDelete, Erase, OwnershipTransfer, KeysOrRecoveryChange,
+        SecurityControlOff, SecretsOutInBulk, ProtectedRefMoveOrDelete,
+    ];
+    let work = |effects: &[Name]| act(classes::REVERSIBLE_WORK, effects, Undo::OneWay);
+    let all = work(&GuardedEffect::ALL.map(GuardedEffect::name));
+    assert_eq!(all.guarded(deputy.kind), human_guards.into());
+    assert_eq!(all.guarded(agent.kind), GuardedEffect::ALL.into());
+    for guard in human_guards {
+        let one = work(&[guard.name()]);
+        asked(decide(&one, &deputy, &yes, 1, &[]), AskTo::Ladder, Mode::AlwaysAsk);
+        for other in human_guards.into_iter().filter(|g| *g != guard) {
+            let both = work(&[guard.name(), other.name()]);
+            asked(decide(&one, &deputy, &yes, 1, &[other]), AskTo::Ladder, Mode::AlwaysAsk);
+            asked(decide(&both, &deputy, &yes, 1, &[guard]), AskTo::Ladder, Mode::AlwaysAsk);
+        }
+        let expected = Decision::Go(GoBasis::GuardGranted(vec![guard]));
+        assert_eq!(decide(&one, &deputy, &yes, 1, &[guard]), expected);
+        assert_eq!(decide(&one, &deputy, &no, 1, &[guard]), Decision::Refuse(missing.clone()));
+        if matches!(guard, VaultDelete | Erase) {
+            let held = decide(&one, &deputy, &yes, 2, &[guard]);
+            let plan = asked(held, AskTo::OtherOwners, Mode::AlwaysAsk);
+            assert_eq!((plan.proof.answer, plan.proof.window_ms), (None, Some(7 * DAY_MS as u64)));
+        }
+        asked(decide(&one, &deputy, &yes, 1, &[]), AskTo::Ladder, Mode::AlwaysAsk);
+    }
+    let grant = [WorldWideningByAgent];
+    let wide = work(&[effects::WORLD_WIDENING]);
+    assert_eq!(decide(&wide, &agent, &yes, 1, &grant), Decision::Go(GoBasis::GuardGranted(grant.to_vec())));
     let both = act(classes::ERASE, &[effects::WORLD_WIDENING, effects::ERASE], Undo::OneWay);
-    assert!(asks_the_ladder(&decide_as(&both, &agent, &yes(), 1, &covered)));
-    let erase_only = granted(&[GuardedEffect::Erase]);
-    assert!(matches!(
-        decide_as(&both, &agent, &yes(), 1, &erase_only),
-        Decision::Ask(p) if p.to == AskTo::Affected
-    ));
-    // Check-in stores nothing for a standing yes: its rows are the ask, an answer passed on, a mode row, and a
-    // person's sudo mode (card T23-FIRST-KEY), and the activity entry of an erase (the ruling ERASE-WAIT).
+    asked(decide(&both, &agent, &yes, 1, &grant), AskTo::Ladder, Mode::AlwaysAsk);
+    asked(decide(&both, &agent, &yes, 1, &[Erase]), AskTo::Affected, Mode::AlwaysAsk);
     assert_eq!(kinds().len(), 6);
 }

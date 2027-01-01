@@ -573,115 +573,48 @@ fn contributor_ask(
 mod proposal_tests {
     use super::*;
     use crate::act::{OwnData, Undo, act_classes, classes, effects};
-    use core_base::fingerprint::{Id, Purpose};
-    use core_base::register::Name;
-    use core_grant::{Allowed, Reach};
+    use crate::tests::{act, asked, id, input, mode_in, person, strict_plan, yes};
+    use core_grant::Reach;
     use core_rows::scope::Place;
-    use std::collections::BTreeMap;
 
-    fn tid(label: &str) -> Id {
-        Id::of(Purpose::new("test.checkin.proposal"), &[label.as_bytes()])
-    }
-
-    fn base_act(reads_only: bool, reaches: &[Name]) -> Act {
+    fn work() -> Act {
         Act {
-            held_act: tid("held"),
-            effect: tid("effect"),
-            class: classes::REVERSIBLE_WORK,
-            reaches: reaches.iter().cloned().collect(),
-            undo: Undo::Undoable,
             reach: Reach::Vault,
-            place: Place::whole_world(tid("world")),
-            reads_only,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
+            place: Place::whole_world(id("world")),
+            ..act(classes::REVERSIBLE_WORK, &[], Undo::Undoable)
         }
     }
 
-    fn base_actor(kind: PersonKind, is_owner: bool) -> Actor {
-        Actor {
-            person: PersonId::of(&[b"agent-p"]),
-            kind,
-            role: None,
-            is_owner,
-        }
+    fn caller(kind: PersonKind, is_owner: bool) -> Actor {
+        Actor { person: person("runner"), kind, role: None, is_owner }
     }
 
     #[test]
     fn require_proposal_ask_blocks_every_automatic_go_and_keeps_reads_and_refusals() {
         let classes = act_classes();
-        let class = classes.iter().find(|c| c.class == classes::REVERSIBLE_WORK);
-        let power_yes = Verdict::Yes(Allowed {
-            under: Vec::new(),
-            line_maxima: BTreeMap::new(),
-        });
-        let mode = ModeInForce {
-            mode: Mode::NeverAsk,
-            start: Start::NoDefault,
-            narrowed_by: Vec::new(),
-            bypassed_by: Vec::new(),
-            floor: false,
-            unreadable: false,
-            without_widening: None,
-        };
+        let work = work();
+        let actor = caller(PersonKind::Agent, false);
+        let power = yes();
+        let mode = ModeInForce { start: Start::NoDefault, ..mode_in(Mode::NeverAsk) };
+        let base = input(&work, &actor, &power, &mode, &classes);
+        let read = Act { reads_only: true, ..work.clone() };
+        let read_in = DecideIn { act: &read, ..base };
+        let allowed = Decision::Go(GoBasis::Read);
+        assert_eq!(require_proposal_ask(&read_in, allowed.clone()), allowed);
 
-        // Reads remain reads.
-        let read_act = base_act(true, &[]);
-        let actor = base_actor(PersonKind::Agent, false);
-        let read_in = DecideIn {
-            act: &read_act,
-            actor: &actor,
-            power: &power_yes,
-            mode: &mode,
-            class,
-            standing: None,
-            model: None,
-            live_owners: 1,
-            veto_window_ms: 0,
-            quorum_holders: None,
-        };
-        assert_eq!(
-            require_proposal_ask(&read_in, Decision::Go(GoBasis::Read)),
-            Decision::Go(GoBasis::Read)
-        );
-
-        // Missing power refusal is preserved verbatim.
-        let write_act = base_act(false, &[]);
         let missing = Refusal::new(core_grant::words::MISSING_POWER, "missing");
-        let power_no = Verdict::No(missing.clone());
-        let no_in = DecideIn {
-            act: &write_act,
-            actor: &actor,
-            power: &power_no,
-            mode: &mode,
-            class,
-            standing: None,
-            model: None,
-            live_owners: 1,
-            veto_window_ms: 0,
-            quorum_holders: None,
-        };
-        assert_eq!(
-            require_proposal_ask(&no_in, Decision::Refuse(missing.clone())),
-            Decision::Refuse(missing)
-        );
+        let denied = DecideIn { power: &Verdict::No(missing.clone()), ..base };
+        let refusal = Decision::Refuse(missing);
+        assert_eq!(require_proposal_ask(&denied, refusal.clone()), refusal);
 
-        // Every GoBasis on a write becomes an explicit AlwaysAsk with Silence::Hold.
-        let write_in = DecideIn {
-            act: &write_act,
-            actor: &actor,
-            power: &power_yes,
-            mode: &mode,
-            class,
+        let write = DecideIn {
             standing: Some(ModeRowId::of(&[b"row"])),
             model: Some(Sureness::Sure),
-            live_owners: 1,
-            veto_window_ms: 0,
-            quorum_holders: None,
+            ..base
         };
-        let bases = [
-            GoBasis::NeverAsk { bypassed_by: vec![ModeRowId::of(&[b"b"])] },
+        let bypass = ModeRowId::of(&[b"b"]);
+        for basis in [
+            GoBasis::NeverAsk { bypassed_by: vec![bypass] },
             GoBasis::NeverAskByRow(vec![ModeRowId::of(&[b"r"])]),
             GoBasis::StandingGrant,
             GoBasis::StandingRow(ModeRowId::of(&[b"s"])),
@@ -691,283 +624,118 @@ mod proposal_tests {
             GoBasis::OwnerOwnAct(OwnerOwnAct::OwnExport),
             GoBasis::GuardOff(vec![GuardedEffect::Erase]),
             GoBasis::GuardGranted(vec![GuardedEffect::Erase]),
-        ];
-        for basis in bases {
-            let Decision::Ask(plan) = require_proposal_ask(&write_in, Decision::Go(basis)) else {
-                panic!("write Go must become explicit Ask");
-            };
-            assert_eq!(plan.to, AskTo::Ladder);
-            assert_eq!(plan.mode, Mode::AlwaysAsk);
-            assert_eq!(plan.silence, Silence::Hold);
-            assert!(plan.bypassed_by.is_empty());
-            assert!(plan.proof.answer.as_ref().is_some_and(|p| !p.is_empty()));
+        ] {
+            assert_eq!(require_proposal_ask(&write, Decision::Go(basis)), Decision::Ask(strict_plan()));
         }
 
-        // Standing yes over another person's own data asks that person explicitly.
-        let other = PersonId::of(&[b"other-person"]);
-        let mut own_act = base_act(false, &[]);
-        own_act.own_data = Some(OwnData {
-            about: other,
-            standing_yes: true,
-        });
-        let own_in = DecideIn {
-            act: &own_act,
-            ..write_in
+        let other = person("other-person");
+        let data = Act {
+            own_data: Some(OwnData { about: other, standing_yes: true }),
+            ..work.clone()
         };
-        let Decision::Ask(plan) = require_proposal_ask(&own_in, Decision::Go(GoBasis::OwnDataYes))
-        else {
-            panic!("standing yes must ask own data owner");
-        };
-        assert_eq!(plan.to, AskTo::OwnData(other));
-        assert_eq!(plan.silence, Silence::Hold);
+        let own = DecideIn { act: &data, ..write };
+        let expected = AskPlan { to: AskTo::OwnData(other), ..strict_plan() };
+        assert_eq!(require_proposal_ask(&own, Decision::Go(GoBasis::OwnDataYes)), Decision::Ask(expected));
 
-        // Window-only OtherOwners upgrades to explicit Ladder and keeps veto window + floor.
-        let guarded_act = base_act(false, &[effects::ERASE]);
-        let guarded_in = DecideIn {
-            act: &guarded_act,
-            live_owners: 2,
-            veto_window_ms: 60_000,
-            ..write_in
+        let erase = Act { reaches: [effects::ERASE].into(), ..work.clone() };
+        let guarded = DecideIn { act: &erase, live_owners: 2, veto_window_ms: 60_000, ..write };
+        let delay = AskPlan {
+            to: AskTo::OtherOwners,
+            proof: ProofWanted { answer: None, quorum: None, window_ms: Some(60_000) },
+            mode: Mode::NeverAsk,
+            bypassed_by: vec![bypass],
+            silence: Silence::Hold,
         };
-        let win_only = window_only(60_000, Mode::NeverAsk, vec![ModeRowId::of(&[b"b"])]);
-        let Decision::Ask(plan) = require_proposal_ask(&guarded_in, win_only) else {
-            panic!("window-only must upgrade to explicit ask");
-        };
-        assert_eq!(plan.to, AskTo::Ladder);
-        assert_eq!(plan.proof.window_ms, Some(60_000));
-        assert_eq!(plan.silence, Silence::Hold);
-        assert_eq!(plan.mode, Mode::AlwaysAsk);
-        assert!(plan.bypassed_by.is_empty());
-        let answers = plan.proof.answer.expect("explicit answer proof required");
-        assert!(floor_answer_proofs().is_subset(&answers));
-
-        // Existing Ask with Silence::GoAheadWithUndo becomes Silence::Hold.
-        let soft_ask = Decision::Ask(AskPlan {
-            to: AskTo::Ladder,
-            proof: ProofWanted {
-                answer: Some(floor_answer_proofs()),
-                quorum: None,
-                window_ms: None,
-            },
-            silence: Silence::GoAheadWithUndo,
+        let mut explicit = strict_plan();
+        explicit.proof.window_ms = Some(60_000);
+        assert_eq!(require_proposal_ask(&guarded, Decision::Ask(delay)), Decision::Ask(explicit));
+        let soft = AskPlan {
             mode: Mode::AskWhenUnsure,
-            bypassed_by: vec![ModeRowId::of(&[b"b"])],
-        });
-        let Decision::Ask(plan) = require_proposal_ask(&write_in, soft_ask) else {
-            panic!("must stay Ask");
+            silence: Silence::GoAheadWithUndo,
+            bypassed_by: vec![bypass],
+            ..strict_plan()
         };
-        assert_eq!(plan.silence, Silence::Hold);
-        assert_eq!(plan.mode, Mode::AlwaysAsk);
-        assert!(plan.bypassed_by.is_empty());
+        assert_eq!(require_proposal_ask(&write, Decision::Ask(soft)), Decision::Ask(strict_plan()));
     }
 
     #[test]
     fn p10_contributors_human_owner_direct_act_not_held_while_agent_still_asks() {
+        use ContributorBasis::{ActingOnly, Contributors};
+        use PersonKind::{Agent, Human};
+
         let classes = act_classes();
-        let class = classes.iter().find(|c| c.class == classes::REVERSIBLE_WORK);
-        let power_yes = Verdict::Yes(Allowed {
-            under: Vec::new(),
-            line_maxima: BTreeMap::new(),
-        });
-        let never_mode = ModeInForce {
-            mode: Mode::NeverAsk,
-            start: Start::NoDefault,
-            narrowed_by: Vec::new(),
-            bypassed_by: Vec::new(),
-            floor: false,
-            unreadable: false,
-            without_widening: None,
-        };
-        let always_mode = ModeInForce {
-            mode: Mode::AlwaysAsk,
-            ..never_mode.clone()
-        };
-        let write_act = base_act(false, &[]);
-        let guards = Guards::default();
-        let guest_p = PersonId::of(&[b"guest-contrib"]);
-        let guest_subject = ContributorSubject {
-            person: guest_p,
+        let work = work();
+        let owner = caller(Human, true);
+        let power = yes();
+        let never = ModeInForce { start: Start::NoDefault, ..mode_in(Mode::NeverAsk) };
+        let base = input(&work, &owner, &power, &never, &classes);
+        let guest = ContributorSubject {
+            person: person("guest-contrib"),
             kind: ContributorKind::Human,
             mode: Mode::AlwaysAsk,
             rate_exceeded: true,
             spend_exceeded: true,
         };
-
-        // 1. Human Owner direct act with base == Go is NOT promoted by a guest contributor,
-        //    while recorded_contributors remains truthful.
-        let human_owner = Actor {
-            person: PersonId::of(&[b"human-owner"]),
-            kind: PersonKind::Human,
-            role: None,
-            is_owner: true,
-        };
-        let owner_in = DecideIn {
-            act: &write_act,
-            actor: &human_owner,
-            power: &power_yes,
-            mode: &never_mode,
-            class,
-            standing: None,
-            model: None,
-            live_owners: 1,
-            veto_window_ms: 0,
-            quorum_holders: None,
-        };
-        let (owner_dec, owner_ev) = decide_with_contributors(
-            &owner_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            std::slice::from_ref(&guest_subject),
-        );
-        assert!(matches!(owner_dec, Decision::Go(_)), "got {owner_dec:?}");
-        assert_eq!(owner_ev.recorded_contributors, vec![guest_p]);
-        assert_eq!(owner_ev.evaluated_subjects, vec![human_owner.person]);
-        assert!(owner_ev.triggering_contributors.is_empty());
-        assert!(!owner_ev.triggered_by_ask);
-        assert!(!owner_ev.triggered_by_rate);
-        assert!(!owner_ev.triggered_by_spend);
-
-        // 2. Non-Owner agent runner AND AI Owner (is_owner: true, kind: Agent) MUST still be
-        //    promoted to AlwaysAsk / Hold by the exact same guest contributor.
-        let guest_ask_only = ContributorSubject {
-            person: guest_p,
-            kind: ContributorKind::Human,
-            mode: Mode::AlwaysAsk,
+        let ask_only = ContributorSubject {
             rate_exceeded: false,
             spend_exceeded: false,
+            ..guest.clone()
         };
-        let non_owner_agent = Actor {
-            person: PersonId::of(&[b"agent-runner"]),
-            kind: PersonKind::Agent,
-            role: None,
-            is_owner: false,
+        let check = |input: &DecideIn<'_>, subjects: &[ContributorSubject]| {
+            decide_with_contributors(input, &Guards::default(), Contributors, false, subjects)
         };
-        let ai_owner = Actor {
-            person: PersonId::of(&[b"ai-owner"]),
-            kind: PersonKind::Agent,
-            role: None,
-            is_owner: true,
-        };
-        let non_owner_human = Actor {
-            person: PersonId::of(&[b"member-human"]),
-            kind: PersonKind::Human,
-            role: None,
-            is_owner: false,
-        };
-        for actor in [&non_owner_agent, &ai_owner, &non_owner_human] {
-            let act_in = DecideIn {
-                act: &write_act,
-                actor,
-                power: &power_yes,
-                mode: &never_mode,
-                class,
-                standing: None,
-                model: None,
-                live_owners: 1,
-                veto_window_ms: 0,
-                quorum_holders: None,
-            };
-            let (dec, ev) = decide_with_contributors(
-                &act_in,
-                &guards,
-                ContributorBasis::Contributors,
-                false,
-                std::slice::from_ref(&guest_ask_only),
+        let guests = std::slice::from_ref(&guest);
+        let (go, evidence) = check(&base, guests);
+        assert!(matches!(go, Decision::Go(_)));
+        assert_eq!(evidence.recorded_contributors, [guest.person]);
+        assert_eq!(evidence.evaluated_subjects, [owner.person]);
+        assert!(evidence.triggering_contributors.is_empty());
+        assert!(!evidence.triggered_by_ask && !evidence.triggered_by_rate && !evidence.triggered_by_spend);
+
+        for (kind, is_owner) in [(Agent, false), (Agent, true), (Human, false)] {
+            let actor = caller(kind, is_owner);
+            let current = DecideIn { actor: &actor, ..base };
+            let subjects = std::slice::from_ref(&ask_only);
+            for requested in [Contributors, ActingOnly] {
+                let (decision, evidence) = decide_with_contributors(
+                    &current, &Guards::default(), requested, false, subjects,
+                );
+                assert_eq!(decision, Decision::Ask(strict_plan()));
+                assert_eq!(evidence.effective_basis, Contributors);
+                assert!(evidence.triggered_by_ask);
+                assert_eq!(evidence.triggering_contributors, [guest.person]);
+            }
+            let (decision, evidence) = decide_with_contributors(
+                &current, &Guards::default(), ActingOnly, true, subjects,
             );
-            let Decision::Ask(plan) = dec else {
-                panic!("actor {actor:?} must still ask on guest contributor, got {dec:?}");
-            };
-            assert_eq!(plan.mode, Mode::AlwaysAsk);
-            assert_eq!(plan.silence, Silence::Hold);
-            assert!(ev.triggered_by_ask);
-            assert_eq!(ev.triggering_contributors, vec![guest_p]);
+            assert!(matches!(decision, Decision::Go(_)));
+            assert_eq!(evidence.effective_basis, ActingOnly);
+            assert_eq!(evidence.recorded_contributors, [guest.person]);
+            assert_eq!(evidence.evaluated_subjects, [actor.person]);
         }
 
-        // 3. Human Owner's own rate_exceeded and spend_exceeded remain enforced.
-        let owner_rate = ContributorSubject {
-            person: human_owner.person,
-            kind: ContributorKind::Human,
-            mode: Mode::NeverAsk,
-            rate_exceeded: true,
-            spend_exceeded: false,
-        };
-        let (rate_dec, rate_ev) = decide_with_contributors(
-            &owner_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            &[guest_subject.clone(), owner_rate],
-        );
-        let Decision::Ask(rate_plan) = rate_dec else {
-            panic!("owner rate_exceeded must hold, got {rate_dec:?}");
-        };
-        assert_eq!(rate_plan.mode, Mode::AlwaysAsk);
-        assert_eq!(rate_plan.silence, Silence::Hold);
-        assert!(rate_ev.triggered_by_rate);
-        assert!(!rate_ev.triggered_by_ask);
-        assert_eq!(rate_ev.triggering_contributors, vec![human_owner.person]);
+        for (rate_exceeded, spend_exceeded) in [(true, false), (false, true)] {
+            let own = ContributorSubject {
+                person: owner.person,
+                kind: ContributorKind::Human,
+                mode: Mode::NeverAsk,
+                rate_exceeded,
+                spend_exceeded,
+            };
+            let (held, evidence) = check(&base, &[guest.clone(), own]);
+            assert_eq!(held, Decision::Ask(strict_plan()));
+            assert!(!evidence.triggered_by_ask);
+            assert_eq!(evidence.triggered_by_rate, rate_exceeded);
+            assert_eq!(evidence.triggered_by_spend, spend_exceeded);
+            assert_eq!(evidence.triggering_contributors, [owner.person]);
+        }
 
-        let owner_spend = ContributorSubject {
-            person: human_owner.person,
-            kind: ContributorKind::Human,
-            mode: Mode::NeverAsk,
-            rate_exceeded: false,
-            spend_exceeded: true,
-        };
-        let (spend_dec, spend_ev) = decide_with_contributors(
-            &owner_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            &[guest_subject.clone(), owner_spend],
-        );
-        let Decision::Ask(spend_plan) = spend_dec else {
-            panic!("owner spend_exceeded must hold, got {spend_dec:?}");
-        };
-        assert_eq!(spend_plan.mode, Mode::AlwaysAsk);
-        assert_eq!(spend_plan.silence, Silence::Hold);
-        assert!(spend_ev.triggered_by_spend);
-        assert!(!spend_ev.triggered_by_ask);
-        assert_eq!(spend_ev.triggering_contributors, vec![human_owner.person]);
-
-        // 4. Human Owner's own base == Decision::Ask (mode row + Owner-level guard / veto window)
-        //    remains 100% enforced.
-        let owner_ask_in = DecideIn {
-            mode: &always_mode,
-            ..owner_in
-        };
-        let (base_ask_dec, _) = decide_with_contributors(
-            &owner_ask_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            std::slice::from_ref(&guest_subject),
-        );
-        let Decision::Ask(base_plan) = base_ask_dec else {
-            panic!("owner base AlwaysAsk must remain enforced, got {base_ask_dec:?}");
-        };
-        assert_eq!(base_plan.mode, Mode::AlwaysAsk);
-        assert_eq!(base_plan.silence, Silence::Hold);
-
-        let guarded_act = base_act(false, &[effects::ERASE]);
-        let guarded_owner_in = DecideIn {
-            act: &guarded_act,
-            live_owners: 2,
-            veto_window_ms: 60_000,
-            ..owner_in
-        };
-        let (guarded_dec, _) = decide_with_contributors(
-            &guarded_owner_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            std::slice::from_ref(&guest_subject),
-        );
-        let Decision::Ask(guarded_plan) = guarded_dec else {
-            panic!("owner guarded effect + veto window must stay Ask, got {guarded_dec:?}");
-        };
-        assert_eq!(guarded_plan.to, AskTo::OwnProof(human_owner.person));
-        assert_eq!(guarded_plan.proof.window_ms, Some(60_000));
+        let always = ModeInForce { mode: Mode::AlwaysAsk, ..never.clone() };
+        let strict = DecideIn { mode: &always, ..base };
+        assert_eq!(check(&strict, guests).0, Decision::Ask(strict_plan()));
+        let erase = Act { reaches: [effects::ERASE].into(), ..work.clone() };
+        let guarded = DecideIn { act: &erase, live_owners: 2, veto_window_ms: 60_000, ..base };
+        let plan = asked(check(&guarded, guests).0, AskTo::OwnProof(owner.person), Mode::AlwaysAsk);
+        assert_eq!(plan.proof.window_ms, Some(60_000));
     }
 }
