@@ -137,9 +137,7 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<(), CanonicalByte
 fn write_map(entries: &[(Value, Value)], out: &mut Vec<u8>) -> Result<(), CanonicalBytesError> {
     let mut keyed = Vec::with_capacity(entries.len());
     for (key, value) in entries {
-        let mut key_bytes = Vec::new();
-        write_canonical(key, &mut key_bytes)?;
-        keyed.push((key_bytes, value));
+        keyed.push((canonical_value_bytes(key)?, value));
     }
     keyed.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     if keyed.windows(2).any(|pair| pair[0].0 == pair[1].0) {

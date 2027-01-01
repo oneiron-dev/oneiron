@@ -1,9 +1,4 @@
-//! Notion 2: **Register** (DESIGN.md 3.17; step 2, 5.1 row 2; step 3, 1.18: no table).
-//!
-//! The one decision it hides: how a name is declared once and kept stable on disk and on the wire.
-//!
-//! Four rules of form (DESIGN.md 3.17): declared once, one door, the engine stamps, a duplicate is
-//! refused. What this crate gives every other notion:
+//! Names and declarations stable on disk and on the wire (DESIGN.md 3.17).
 //!
 //! - [`Name`]: a fixed name (a verb, a kind of row, a setting key, a word a receipt can end in).
 //!   Its spelling is its stored form; a stored name keeps its spelling and its meaning.
@@ -26,10 +21,6 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-
-// ---------------------------------------------------------------------------------------------
-// Name
-// ---------------------------------------------------------------------------------------------
 
 /// A fixed name. Segments of `a-z`, `0-9`, `_`, `-`, joined by `.`; 1 to 96 bytes; no empty segment.
 ///
@@ -55,22 +46,16 @@ const fn name_is_valid(b: &[u8]) -> bool {
         return false;
     }
     let mut i = 0;
-    let mut segment_len = 0usize;
+    let mut in_segment = false;
     while i < b.len() {
-        let c = b[i];
-        if c == b'.' {
-            if segment_len == 0 {
-                return false;
-            }
-            segment_len = 0;
-        } else if c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-' {
-            segment_len += 1;
-        } else {
-            return false;
-        }
+        in_segment = match b[i] {
+            b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => true,
+            b'.' if in_segment => false,
+            _ => return false,
+        };
         i += 1;
     }
-    segment_len > 0
+    in_segment
 }
 
 impl Name {
@@ -82,11 +67,7 @@ impl Name {
 
     /// Reads a name that was stored or sent.
     pub fn parse(text: &str) -> Result<Name, NotAName> {
-        if name_is_valid(text.as_bytes()) {
-            Ok(Name(Cow::Owned(text.to_string())))
-        } else {
-            Err(NotAName(text.to_string()))
-        }
+        Self::try_from(text.to_owned())
     }
 
     pub fn as_str(&self) -> &str {
@@ -95,15 +76,13 @@ impl Name {
 
     /// The first segment: by convention the owner's prefix (`mail` in `mail.message.send`).
     pub fn first_segment(&self) -> &str {
-        self.0.split('.').next().unwrap_or("")
+        self.0.split_once('.').map_or(self.as_str(), |(first, _)| first)
     }
 
     /// True when this name is `prefix` or sits under it (`mail.message` is under `mail`).
     pub fn is_under(&self, prefix: &Name) -> bool {
-        self.0.as_ref() == prefix.0.as_ref()
-            || (self.0.len() > prefix.0.len()
-                && self.0.starts_with(prefix.0.as_ref())
-                && self.0.as_bytes()[prefix.0.len()] == b'.')
+        self.0.strip_prefix(prefix.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     }
 }
 
@@ -128,10 +107,6 @@ impl fmt::Display for Name {
         f.write_str(&self.0)
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Register
-// ---------------------------------------------------------------------------------------------
 
 /// A name that was declared twice in one list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,10 +211,6 @@ impl<T> Register<T> {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Refusal
-// ---------------------------------------------------------------------------------------------
-
 /// A refusal: a judgement that said no. It ends in a declared word, so a receipt can carry it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
@@ -263,10 +234,6 @@ impl std::error::Error for Refusal {}
 
 /// The word of a move that is not in a notion's table.
 pub const WORD_NO_SUCH_MOVE: Name = Name::new("register.no_such_move");
-
-// ---------------------------------------------------------------------------------------------
-// Life: the form of a table of states and moves (step 3)
-// ---------------------------------------------------------------------------------------------
 
 /// One invariant of step 3, by id (`ST-1`, `RN-2`, ...), so that code and tests name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,9 +270,13 @@ where
     S: Copy + PartialEq + fmt::Debug + 'static,
     M: Copy + PartialEq + fmt::Debug + 'static,
 {
+    fn destinations(&self, from: S, by: M) -> impl Iterator<Item = S> {
+        self.rows.iter().filter(move |r| r.from == from && r.by == by).map(|r| r.to)
+    }
+
     /// Checks that `from --by--> to` is a row of the table. Gives back `to`.
     pub fn go(&self, from: S, by: M, to: S) -> Result<S, Refusal> {
-        if self.rows.iter().any(|r| r.from == from && r.by == by && r.to == to) {
+        if self.destinations(from, by).any(|end| end == to) {
             Ok(to)
         } else {
             Err(Refusal::new(
@@ -318,9 +289,9 @@ where
     /// The one state the move `by` leads to from `from`. Refused when the table has no such row,
     /// or more than one (then the outcome decides, and the caller uses [`Life::go`]).
     pub fn only(&self, from: S, by: M) -> Result<S, Refusal> {
-        let mut found = self.rows.iter().filter(|r| r.from == from && r.by == by);
+        let mut found = self.destinations(from, by);
         match (found.next(), found.next()) {
-            (Some(r), None) => Ok(r.to),
+            (Some(end), None) => Ok(end),
             (None, _) => Err(Refusal::new(
                 WORD_NO_SUCH_MOVE,
                 format!("{}: no move {:?} from {:?}", self.of, by, from),
@@ -334,12 +305,12 @@ where
 
     /// True when the move may be made from this state at all.
     pub fn allows(&self, from: S, by: M) -> bool {
-        self.rows.iter().any(|r| r.from == from && r.by == by)
+        self.destinations(from, by).next().is_some()
     }
 
     /// The states a move may end in.
     pub fn ends(&self, from: S, by: M) -> Vec<S> {
-        self.rows.iter().filter(|r| r.from == from && r.by == by).map(|r| r.to).collect()
+        self.destinations(from, by).collect()
     }
 
     /// The moves that may be made from a state, with their ends.
