@@ -56,10 +56,10 @@
 //! - `<program> host init launchd render ...`: writes a per-user job plist without loading it.
 //! - `<program> host init zsh [--to <engine-home>] [--no-shell-changes]`: puts
 //!   `<engine-home>/bin` first on `PATH` in `$ZDOTDIR/.zshrc` (or `$HOME/.zshrc`)
-//!   ([`crate::init_zsh_path`]), or prints the managed line with `--no-shell-changes`.
+//!   ([`crate::host_install`]), or prints the managed line with `--no-shell-changes`.
 //! - `<program> host init fish [--to <engine-home>] [--no-shell-changes]`: writes
 //!   `<engine-home>/bin` first on `PATH` in `fish/conf.d/oneiron.fish`
-//!   ([`crate::init_fish_path`]), or prints the managed snippet with `--no-shell-changes`.
+//!   ([`crate::host_install`]), or prints the managed snippet with `--no-shell-changes`.
 //! - `<program> host init --to <dest-dir> [--from <release-file>]`: installs one user copy.
 //! - `oneiron host init [[--to <engine-home>] --path <vault-folder>] [--no-shell-changes]`: the whole setup in one
 //!   foreground run ([`crate::host_install`]). It installs this program in the engine home, `$HOME/.oneiron`, puts it
@@ -346,8 +346,6 @@ pub fn main_on(
         ["hook", event, rest @ ..] => crate::hook::main(None, event, rest),
         ["--as", folder, "hook", event, rest @ ..] => crate::hook::main(Some(folder), event, rest),
         ["host", "init", "launchd", rest @ ..] => crate::launchd::main(rest),
-        ["host", "init", "zsh", rest @ ..] => crate::init_zsh_path::main(program.name, rest),
-        ["host", "init", "fish", rest @ ..] => crate::init_fish_path::main(program.name, rest),
         ["host", "init", rest @ ..] => {
             crate::host_install::main(program.name, rest, |data, keys| {
                 program.make_new(data, keys)

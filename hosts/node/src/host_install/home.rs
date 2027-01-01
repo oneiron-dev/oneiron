@@ -6,6 +6,7 @@
 //! again keeps the program, the startup files, the vault and its job. Every vault of the user
 //! runs the one program, so the one updater serves them all.
 
+use super::paths::{self, ENGINE_HOME, Home};
 use super::{inspect, publish, shells};
 use crate::door::door_in;
 use crate::launchd;
@@ -19,8 +20,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-/// The engine home in HOME, when none is named.
-const ENGINE_HOME: &str = ".oneiron";
 /// The vault's folder in the engine home, when none is named.
 const DEFAULT_VAULT: &str = "default";
 /// The user's own login jobs, in HOME.
@@ -108,7 +107,7 @@ struct Setup {
 
 impl Setup {
     fn check(request: &Request<'_>) -> Result<Self> {
-        let home = Home::of_this_user()?;
+        let home = Home::read(std::env::var_os("HOME")).map_err(Error::msg)?;
         let engine = match request.engine {
             Some(named) => absolute(named)?,
             None => home.spelled.join(ENGINE_HOME),
@@ -138,7 +137,7 @@ impl Setup {
 }
 
 fn absolute(named: &str) -> Result<PathBuf> {
-    let path = shells::resolve_engine_home(named).map_err(Error::msg)?;
+    let path = paths::resolve_engine_home(named).map_err(Error::msg)?;
     Ok(PathBuf::from(path))
 }
 
@@ -148,24 +147,12 @@ fn text(path: PathBuf) -> Result<String> {
         .map_err(|path| Error::msg(format!("{} is not valid UTF-8", path.display())))
 }
 
-/// HOME as the user spells it, and where that is.
-struct Home {
-    spelled: PathBuf,
-    real: PathBuf,
-}
-
 impl Home {
-    fn of_this_user() -> Result<Self> {
-        let home = std::env::var_os("HOME");
-        let (spelled, real) = shells::validate_home(home).map_err(Error::msg)?;
-        Ok(Self { spelled, real })
-    }
-
     /// The folder that `path` names, spelled under HOME with the links inside HOME followed. It
     /// must lie inside HOME, on HOME's own disk and in no synced folder.
     fn local(&self, path: &Path, what: &str) -> Result<PathBuf> {
-        let clean = shells::clean_absolute_path(path, what).map_err(Error::msg)?;
-        let real = shells::resolve_in_home(&self.real, &clean, what).map_err(Error::msg)?;
+        let clean = paths::clean_absolute_path(path, what).map_err(Error::msg)?;
+        let real = self.resolve(&clean, what).map_err(Error::msg)?;
         let inside = real.strip_prefix(&self.real)?;
         let named = path.display();
         ensure!(
@@ -189,7 +176,7 @@ impl Home {
     /// that folder where it stands.
     fn icloud_syncs(&self, real: &Path) -> Result<bool> {
         let drive = self.real.join(ICLOUD_DRIVE);
-        let resolve = |path: &Path| shells::resolve_in_home(&self.real, path, "folder").ok();
+        let resolve = |path: &Path| self.resolve(path, "folder").ok();
         for name in ["Desktop", "Documents"] {
             let own = resolve(&self.real.join(name));
             if !own.as_ref().is_some_and(|own| real.starts_with(own)) {

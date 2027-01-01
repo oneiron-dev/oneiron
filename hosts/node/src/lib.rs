@@ -39,8 +39,6 @@ mod handover;
 pub mod heap;
 pub mod hook;
 mod host_install;
-mod init_fish_path;
-mod init_zsh_path;
 mod launchd;
 pub mod library_job;
 pub mod local_models;

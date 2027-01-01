@@ -1,6 +1,7 @@
 //! Install one release without ever replacing the user's command. Only the updater replaces it.
 
 mod home;
+mod paths;
 mod shells;
 
 use anyhow::{Context, Result, ensure};
@@ -27,6 +28,11 @@ pub(crate) fn main(
     args: &[&str],
     make: impl FnOnce(&str, &str) -> Result<String, ExitCode>,
 ) -> ExitCode {
+    match args {
+        ["zsh", rest @ ..] => return shells::Shell::Zsh.init(program, rest),
+        ["fish", rest @ ..] => return shells::Shell::Fish.init(program, rest),
+        _ => {}
+    }
     if program == LINKED
         && let Some(request) = home::parse(args)
     {
