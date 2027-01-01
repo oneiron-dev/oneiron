@@ -290,10 +290,13 @@ impl Doc {
         document_key(&self.of)
     }
 
-    /// True when this is the count of the word document `kept` at `key`: that row says the same, of the same commit.
+    /// True when this is the count of the word document `kept` at `key`: that row is the one this makes, its place, its
+    /// stamp and its readers with it, of the same commit.
     fn is_count_of(&self, key: &RowKey, kept: &Kept) -> bool {
-        let same = |(of, length): (Header, ByChannel)| of == self.of && length == self.length;
-        self.document.as_deref() == Some(key) && kept.seq == self.seq && document_read(key, &kept.row).is_some_and(same)
+        self.document.as_deref() == Some(key)
+            && kept.seq == self.seq
+            && kept.row == self.word_document()
+            && document_read(key, &kept.row).is_some()
     }
 
     /// The whole list with the words in it, as Memory writes it.
@@ -397,10 +400,14 @@ fn document_key((row, place, _, level, marks): &Header) -> Vec<u8> {
 }
 
 /// What a word document that is a row of its own says; `None` when it does not read as one Memory writes: another kind,
-/// a key that is not the one of its header, bytes that are not the one form of what they hold.
+/// a place or a key that is not the one of its header, bytes that are not the one form of what they hold.
 fn document_read(key: &RowKey, row: &Row) -> Option<(Header, ByChannel)> {
     let (of, length) = whole::<(Header, ByChannel)>(&row.body)?;
-    (row.kind == TABLE_DOCUMENT && key.table == TABLE_DOCUMENT && key.key == document_key(&of)).then_some((of, length))
+    let fits = row.kind == TABLE_DOCUMENT
+        && row.place == of.1
+        && key.table == TABLE_DOCUMENT
+        && key.key == document_key(&of);
+    fits.then_some((of, length))
 }
 
 /// The encoded key of the row a word document's key ends with.

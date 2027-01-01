@@ -82,7 +82,10 @@ impl Bench {
 
     /// The file of the words is written again in place as `make` leaves it, and the store is opened on it.
     fn rewrite(&mut self, make: impl Fn(&Slot, &mut Entry) -> bool) {
-        let name = self.name();
+        self.rewrite_file(self.name(), make);
+    }
+
+    fn rewrite_file(&mut self, name: FileName, make: impl Fn(&Slot, &mut Entry) -> bool) {
         self.open = None;
         rewritten(self.dir.path(), &self.fk, name, make);
         self.open = Some(open_at(self.dir.path(), &self.fk));
@@ -882,7 +885,16 @@ fn a_write_never_drops_a_kept_row_that_its_document_does_not_count() {
     }
 
     // The key is its own and the row kept there is not the one it counts.
-    for edit in [(|told| told.0.3 += 1) as fn(&mut ToldPlain), |told| told.0.0.2 = Moment(77)] {
+    let edits: [fn(&mut ToldPlain); 4] = [
+        |told| told.0.3 += 1,
+        |told| told.0.0.2 = Moment(77),
+        |told| told.0.1.when = Moment(77),
+        |told| {
+            assert_eq!(told.0.2, None);
+            told.0.2 = Some(Readers::level(1));
+        },
+    ];
+    for edit in edits {
         let mut bench = Bench::compacted(vec![put(&of_5), put(&other)]);
         let number = bench.store().now().rows.words.docs_of(&encoded(&of_row(5)))[0];
         bench.rewrite(|slot, entry| {
@@ -890,7 +902,28 @@ fn a_write_never_drops_a_kept_row_that_its_document_does_not_count() {
             true
         });
         assert_eq!(bench.write(lists(5, 1)).expect_err("another row").word, words::DAMAGED);
-        assert!(bench.store().snapshot().get(&of_5.0).is_some());
+        assert_eq!(bench.store().snapshot().get(&of_5.0).as_ref(), Some(&of_5.1), "it stands");
+    }
+
+    // The kept row lies in another place than its header says, all else of it the same.
+    let kept = Slot { part: PART_ROWS, table: TABLE_DOCUMENT, key: of_5.0.key.clone() };
+    let elsewhere = other_place();
+    assert_ne!(elsewhere, of_5.1.place);
+    for step in [lists(5, 1), vec![put(&of_5)], vec![Op::Delete { key: of_5.0.clone() }]] {
+        let mut bench = Bench::compacted(vec![put(&of_5), put(&other)]);
+        let moved = Cell::new(0);
+        let rows = bench.store().now().stand().unwrap().rows[0].file.name();
+        bench.rewrite_file(rows, |slot, entry| {
+            if let (true, Held::Row(row)) = (*slot == kept, &mut entry.held) {
+                row.place = elsewhere;
+                moved.set(moved.get() + 1);
+            }
+            true
+        });
+        assert_eq!(moved.get(), 1);
+        assert_eq!(bench.write(step).expect_err("in another place").word, words::DAMAGED);
+        let stands = Row { place: elsewhere, ..of_5.1.clone() };
+        assert_eq!(bench.store().snapshot().get(&of_5.0), Some(stands), "it stands");
     }
 
     // Whole, the list takes its own word document out and no other.
