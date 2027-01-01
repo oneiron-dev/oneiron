@@ -45,7 +45,7 @@ pub struct Instance {
 pub struct Volume {
     pub id: String,
     pub holder: String,
-    asked: Fields,
+    pub asked: Fields,
     made_at: u64,
 }
 
@@ -53,6 +53,8 @@ pub struct Account {
     /// The number it answers as the owner of what stands in it.
     pub answers_as: String,
     pub budgets: Value,
+    /// Each thing is shown twice.
+    pub twins: bool,
     pub instances: Vec<Instance>,
     pub volumes: Vec<Volume>,
 }
@@ -63,6 +65,8 @@ pub struct Far {
     pub held: [Account; 2],
     /// How many things one page of a listing holds.
     pub page: usize,
+    /// What was made is not shown yet, in any listing nor by its id.
+    pub hidden: bool,
     /// Actions that came to a host or by a method that is not theirs.
     pub crossed: usize,
     faults: VecDeque<(On, Fault)>,
@@ -79,7 +83,8 @@ pub fn budgets(gross: &str, net: &str) -> Value {
         })
     };
     let net = one("oneiron-net", true, "1.0", net);
-    json!({ "Budgets": [net, one("oneiron-gross", false, "1000.0", gross)] })
+    // No service of Amazon's says the last of these.
+    json!({ "OneironStandIn": true, "Budgets": [net, one("oneiron-gross", false, "1000.0", gross)] })
 }
 
 fn written(at: u64) -> String {
@@ -152,8 +157,8 @@ fn tag_set(tags: &[(String, String)]) -> String {
     )
 }
 
-/// Whether a thing with these tags and this state passes every filter it was asked by.
-fn passes(asked: &Fields, tags: &[(String, String)], status: &str) -> bool {
+/// Whether a thing of this owner with these tags and this state passes every filter it was asked by.
+fn passes(asked: &Fields, owner: &str, tags: &[(String, String)], status: &str) -> bool {
     (1..)
         .map_while(|n| {
             let name = asked.get(&format!("Filter.{n}.Name"))?;
@@ -161,6 +166,7 @@ fn passes(asked: &Fields, tags: &[(String, String)], status: &str) -> bool {
         })
         .all(|(name, wanted)| match name.strip_prefix("tag:") {
             Some(key) => tags.iter().any(|(k, v)| k == key && v == wanted),
+            None if name == "owner-id" => owner == wanted,
             None => name == "status" && status == wanted,
         })
 }
@@ -231,6 +237,8 @@ impl Far {
         (one.state, one.reason) = ("terminated", reason);
         let goes = one.asked["BlockDeviceMapping.1.Ebs.DeleteOnTermination"] == "true";
         held.volumes.retain(|volume| !(goes && volume.holder == id));
+        let left = held.volumes.iter_mut().filter(|volume| volume.holder == id);
+        left.for_each(|volume| volume.holder.clear());
     }
 
     fn run(&mut self, whose: usize, region: &str, asked: Fields) -> Answer {
@@ -278,23 +286,27 @@ impl Far {
         let held = &self.held[whose];
         if asked["Action"] == "DescribeVolumes" {
             let wanted = asked.get("VolumeId.1");
-            let mut all: Vec<&Volume> = held.volumes.iter().collect();
+            let shown = held.volumes.iter().filter(|_| !self.hidden);
+            let mut all: Vec<&Volume> = shown.collect();
             all.retain(|one| wanted.is_none_or(|id| *id == one.id));
             if wanted.is_some() && all.is_empty() {
                 return error(400, "InvalidVolume.NotFound");
             }
-            all.retain(|one| passes(asked, &tags(&one.asked, 2), one.status()));
+            all.retain(|one| passes(asked, &held.answers_as, &tags(&one.asked, 2), one.status()));
+            let all = all.repeat(1 + usize::from(held.twins));
             let (items, next) = self.page(asked, all.iter().map(|one| one.shown()).collect());
             let inside = format!("<volumeSet>{items}</volumeSet>{next}");
             return document("DescribeVolumes", &inside);
         }
         let wanted = asked.get("InstanceId.1");
-        let mut all: Vec<&Instance> = held.instances.iter().collect();
+        let shown = held.instances.iter().filter(|_| !self.hidden);
+        let mut all: Vec<&Instance> = shown.collect();
         all.retain(|one| wanted.is_none_or(|id| *id == one.id));
         if wanted.is_some() && all.is_empty() {
             return error(400, "InvalidInstanceID.NotFound");
         }
-        all.retain(|one| passes(asked, &tags(&one.asked, 1), one.state));
+        all.retain(|one| passes(asked, &held.answers_as, &tags(&one.asked, 1), one.state));
+        let all = all.repeat(1 + usize::from(held.twins));
         let reserved = |one: &&Instance| {
             format!(
                 "<item><ownerId>{}</ownerId><instancesSet>{}</instancesSet></item>",
@@ -394,6 +406,7 @@ impl Aws {
         let account = |owner_id: &str| Account {
             answers_as: owner_id.into(),
             budgets: budgets("18.42", "0.0"),
+            twins: false,
             instances: Vec::new(),
             volumes: Vec::new(),
         };
@@ -401,6 +414,7 @@ impl Aws {
             now: 0,
             held: OWNERS.map(account),
             page: 100,
+            hidden: false,
             crossed: 0,
             faults: VecDeque::new(),
             numbers: 0,

@@ -2,13 +2,14 @@
 
 use crate::aws::{Fault, On};
 use crate::bench::Bench;
+use core_gate::meter::Stage;
 use forms_compute::names::words as said;
 use forms_compute::rent::*;
 use pack_provider_aws::words;
 
-/// A refusal reaches the pack without its status or its code: that nothing was made is proved by EC2's own list, later.
+/// A refusal reaches the pack without its status or its code, and that the list shows nothing proves nothing, however late.
 #[test]
-fn a_create_that_is_refused_is_a_doubt_until_the_list_settles_it() {
+fn a_create_that_is_refused_stays_a_doubt() {
     for (status, code) in [
         (500, "InsufficientInstanceCapacity"),
         (400, "SpotMaxPriceTooLow"),
@@ -19,23 +20,77 @@ fn a_create_that_is_refused_is_a_doubt_until_the_list_settles_it() {
         let ask = b.up_ask("a box");
         b.far.far().lay(On::Create, Fault::Error(status, code));
         assert_eq!(b.up(&ask), RentState::Requested);
-        b.later(120_000);
-        b.ticks();
-        let word = said::IN_DOUBT;
-        assert_eq!(
-            b.look_up("a box").state,
-            RentState::CannotTell { word },
-            "{code}"
-        );
+        for ms in [700_000, 3_600_000, 24 * 3_600_000] {
+            b.later(ms);
+            b.ticks();
+            let word = said::IN_DOUBT;
+            let state = b.look_up("a box").state;
+            assert_eq!(state, RentState::CannotTell { word }, "{code} {ms}");
+        }
         b.up(&ask);
         assert_eq!(b.far.creates().len(), 1, "{code}");
-        assert!(b.far.far().first().instances.is_empty());
+        assert_ne!(b.stage("a box"), Stage::Accepted, "{code}");
         if status == 400 {
             assert_eq!(b.told().outcome, UpOutcome::NotConfirmed, "{code}");
-            b.later(600_000);
-            assert_eq!(b.look_up("a box").state, RentState::NeverCreated, "{code}");
         }
     }
+}
+
+#[test]
+fn a_create_that_never_arrived_is_not_sent_again_and_stays_in_doubt() {
+    let mut b = Bench::new();
+    b.a_box("another box");
+    let ask = b.up_ask("a box");
+    b.far.far().lay(On::Create, Fault::Dropped);
+    b.up(&ask);
+    b.later(700_000);
+    b.ticks();
+    let word = said::IN_DOUBT;
+    let in_doubt = RentState::CannotTell { word };
+    assert_eq!(b.up(&ask), in_doubt);
+    assert_eq!(b.look_up("a box").state, in_doubt);
+    assert_eq!(b.stage("a box"), Stage::Unknown);
+    assert_eq!((b.far.creates().len(), b.heard().ups.len()), (2, 1));
+}
+
+/// EC2 took the create, its reply was lost, and it shows nothing of it for a while: a doubt until it does, and then the one
+/// that was made.
+#[test]
+fn a_create_that_is_shown_late_stays_in_doubt_until_it_is_shown() {
+    let mut b = Bench::new();
+    let ask = b.up_ask("a box");
+    b.far.far().lay(On::Create, Fault::ReplyLost);
+    b.far.far().hidden = true;
+    b.up(&ask);
+    assert_eq!(b.look_up("a box").state, RentState::Requested);
+    let word = said::IN_DOUBT;
+    for ms in [700_000, 3_600_000] {
+        b.later(ms);
+        b.ticks();
+        let in_doubt = RentState::CannotTell { word: word.clone() };
+        assert_eq!(b.look_up("a box").state, in_doubt);
+        assert_eq!(b.up(&ask), in_doubt);
+        assert_eq!(b.stage("a box"), Stage::Unknown);
+        assert!(b.heard().ups.is_empty());
+    }
+    b.far.far().hidden = false;
+    assert!(matches!(b.look_up("a box").state, RentState::Up { .. }));
+    assert_eq!(b.far.creates().len(), 1);
+}
+
+/// EC2 may not know a new instance yet, by its own id neither: that is no end of it. What ended it shows for an hour.
+#[test]
+fn a_new_instance_that_is_not_found_is_not_gone() {
+    let mut b = Bench::new();
+    let resource = b.a_box("a box");
+    b.far.far().hidden = true;
+    let word = said::IN_DOUBT;
+    let in_doubt = RentState::CannotTell { word };
+    assert_eq!(b.look_up("a box").state, in_doubt);
+    let end = b.down_ask(&resource, DownAction::DeleteBox, "an end");
+    assert_eq!(b.down(&end), in_doubt);
+    b.later(3_600_000);
+    assert!(matches!(b.look_up("a box").state, RentState::Gone { .. }));
 }
 
 #[test]
@@ -50,6 +105,7 @@ fn a_create_whose_reply_is_lost_is_found_by_its_tag_and_not_made_again() {
     let told = b.told();
     assert_eq!(told.create_key, ask.create_key);
     assert_eq!(told.outcome, UpOutcome::Sent);
+    assert_eq!(b.stage("a box"), Stage::Accepted);
     let found = b.look_up("a box").state;
     assert!(
         matches!(found, RentState::Up { resource, .. } if Some(&resource) == told.resource.as_ref())
@@ -75,7 +131,7 @@ fn an_instance_that_somebody_else_tagged_so_is_left_alone() {
     let vault = "TagSpecification.1.Tag.1.Value".to_owned();
     let theirs = "vanother".to_owned();
     b.far.far().first().instances[0].asked.insert(vault, theirs);
-    assert_eq!(b.look_up("a box").state, RentState::Refused { word });
+    assert_eq!(b.look_up("a box").state, RentState::CannotTell { word });
     assert_eq!((b.far.creates().len(), b.far.ended().len()), (1, 0));
 }
 

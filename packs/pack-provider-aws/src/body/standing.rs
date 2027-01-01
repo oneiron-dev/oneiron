@@ -29,6 +29,10 @@ impl Entry<'_> {
     pub(super) fn standing(&self, bound: &Kept) -> Result<Standing, Refusal> {
         let far = self.get(bound.with_login(wire::budgets(&bound.row.owner_id)))?;
         let budgets = wire::budgets_seen(&far).ok_or_else(|| unreadable("the budgets"))?;
+        if !wire::is_stand_in(&far) {
+            let why = "AWS itself needs signed requests: only a stand-in may answer (need G5)";
+            return Err(Refusal::new(words::NOT_SIGNED, why));
+        }
         let why = match (budgets.net, budgets.gross) {
             (Some(net), _) if net.actual > 0 => Some(said::UNCOVERED_COST),
             (Some(_), Some(_)) => None,

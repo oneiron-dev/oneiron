@@ -53,10 +53,19 @@ pub struct RequestRow {
     /// The act it left under and its number in it.
     pub request: Id,
     pub about: About,
-    /// When it was asked for; it leaves after that act.
-    pub asked_at: Moment,
+    /// It may leave for the first time before this moment alone: the core cannot be told so yet (COMPUTE-N4).
+    pub not_after: Moment,
     /// What the core said of it; `None`: nothing yet.
     pub told: Option<UpOutcome>,
+    /// The instance this very create made, once AWS named it.
+    pub made: Option<Made>,
+}
+
+/// An instance, and when AWS named it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub id: String,
+    pub at: Moment,
 }
 
 /// What a request was for, as its outcome is told by it.

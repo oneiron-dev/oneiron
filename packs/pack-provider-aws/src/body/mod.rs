@@ -12,18 +12,24 @@ mod up;
 
 pub use account::account_id;
 
-use crate::forms::{About, RequestRow};
+use crate::forms::{About, Made, RequestRow};
 use crate::{PACK, guard, kinds, ports, purposes, verbs, wire, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint,
     LookUpVerdict, Pin, PortCall, RequestFrame, RequestKey, read_input,
 };
+use forms_compute::kit::moment;
+use forms_compute::names::words as said;
 use forms_compute::rent::{BoxPhase, RentState, ResourceKind, ResourceRef};
 use forms_compute::{Versioned, encode, read_whole};
 use serde::Serialize;
+
+/// For so long EC2 shows an instance that ended.
+const SHOWN_MS: u64 = 3_600_000;
 
 pub struct ProviderBody {
     pub(crate) declaration: Declaration,
@@ -70,21 +76,21 @@ impl CompiledBody for ProviderBody {
         }
     }
 
-    /// The question after a change is a listing at the change's own host. After a create it shows the instance, which its
-    /// outcome compares (`outcome`); one that shows nothing yet proves nothing. After an end it shows that the thing is going
-    /// or gone.
+    /// The question after a change is a listing at the change's own host. After a create it names the key, the vault's tag and
+    /// the account: a whole listing of exactly one proves it, and nothing else does. After an end it shows that the one thing
+    /// is going or gone.
     fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
         let taken = || LookUpVerdict::Taken(answer.clone());
+        if operation != &ports::END {
+            let one = wire::the_one(answer).filter(|_| operation == &ports::CREATE);
+            return one.map_or(LookUpVerdict::CannotTell, |_| taken());
+        }
         let instances = wire::instances_seen(answer).map(|listed| listed.items);
         let volumes = wire::volumes_seen(answer).map(|listed| listed.items);
-        let going = |one: &wire::Instance| one.seen.phase == BoxPhase::Deleting;
-        match (instances, volumes) {
-            (Some(all), _) if operation == &ports::CREATE && !all.is_empty() => taken(),
-            _ if operation != &ports::END => LookUpVerdict::CannotTell,
+        match (instances.as_deref(), volumes.as_deref()) {
             _ if wire::is_gone(answer) => taken(),
-            (Some(all), _) if all.iter().all(going) => taken(),
-            (_, Some(all)) if all.is_empty() => taken(),
-            (Some(_), _) | (_, Some(_)) => LookUpVerdict::NotThere,
+            (Some([one]), _) if one.seen.phase == BoxPhase::Deleting => taken(),
+            (Some([_]), _) | (_, Some([_])) => LookUpVerdict::NotThere,
             _ => LookUpVerdict::CannotTell,
         }
     }
@@ -163,13 +169,35 @@ impl Entry<'_> {
         ours.then_some((row, form))
     }
 
-    /// Journals one request and writes the row by which its outcome is told, in the same commit.
+    /// The row of the create a thing is said to come from, when it is that create's: its account, its effect, and an
+    /// instance's id where AWS named it.
+    fn create_of(&self, held: &ResourceRef, tag: &str) -> Option<RequestRow> {
+        let (_, row) = self.request(&held.create_key)?;
+        let made = row.made.as_ref().filter(|_| held.kind == ResourceKind::Box);
+        let known = made.is_none_or(|made| made.id == held.id);
+        let same = held.owner_tag == tag && held.incarnation == held.id;
+        (known && same && effect_of(&row) == Some(&held.original_effect)).then_some(row)
+    }
+
+    /// What it says of an instance that AWS says it has not. It may not show a new one yet, but one that ended it shows for
+    /// about an hour: so within the first hour that is no end.
+    fn not_found(&self, create: &RequestRow) -> RentState {
+        let shown_until = |made: &Made| moment::after(made.at, SHOWN_MS);
+        let young = create.made.as_ref().and_then(shown_until);
+        let (at, billed_ms) = (self.cx.at, None);
+        match young.is_some_and(|until| at < until) {
+            true => cannot(said::IN_DOUBT),
+            false => RentState::Gone { at, billed_ms },
+        }
+    }
+
+    /// Journals one request and writes, in the same commit, the row that holds its last moment and by which it is told.
     fn send(
         &self,
         operation: Name,
         request: RequestFrame,
         subject: Id,
-        about: About,
+        (about, not_after): (About, Moment),
     ) -> Result<Batch, Refusal> {
         let call = PortCall::new(ports::API, operation);
         let request = request.encode();
@@ -177,8 +205,9 @@ impl Entry<'_> {
         let row = RequestRow {
             request: request_id(&sent.act, sent.number),
             about,
-            asked_at: self.cx.at,
+            not_after,
             told: None,
+            made: None,
         };
         let before = self.request(&subject).map(|(row, _)| row);
         let key = RowKey::by_id(kinds::REQUEST, subject);
@@ -196,6 +225,14 @@ impl Entry<'_> {
         let draft = Draft::in_form(key.clone(), key.table.clone(), self.cx.place, form);
         let draft = draft.map_err(|_| unreadable("a row"))?;
         Ok(Batch::new().expect(key, before).put(draft))
+    }
+}
+
+/// The effect a create was paid under.
+fn effect_of(row: &RequestRow) -> Option<&Id> {
+    match &row.about {
+        About::Create(create) => Some(&create.effect),
+        About::End(_) => None,
     }
 }
 

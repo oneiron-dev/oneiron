@@ -41,6 +41,7 @@ fn never(ask: &QuoteAsk) -> Vec<Blocked> {
         (warm || !res.tools.is_empty(), said::UNSUPPORTED),
         (other_system, said::ARCH),
         (!ext.image.is_empty(), said::IMAGE),
+        (guard::is_cash(&ask.funding), said::UNSUPPORTED),
         (!ext.volume_mounts.is_empty(), said::MOUNT),
         (!guard::RUN_MS.contains(&ext.run_ms), said::DEADLINE),
     ];
@@ -68,13 +69,14 @@ impl Entry<'_> {
         if !["", region].contains(&ask.region.as_str()) {
             denials.push(no(said::REGION));
         }
-        if self.boot_image().is_none() {
+        let image = self.boot_image();
+        if image.is_none() {
             denials.push(Blocked {
                 key: Some(keys::BOOT_IMAGE),
                 ..no(words::NO_BOOT_IMAGE)
             });
         }
-        let mut listed = self.listed();
+        let (image, mut listed) = (image.unwrap_or_default(), self.listed());
         listed.retain(|one| one.region == region);
         let mut offers: Vec<ComputeOffer> = Vec::new();
         // What is denied whatever AWS says asks AWS nothing.
@@ -85,7 +87,7 @@ impl Entry<'_> {
                 denials.push(no(word.clone()));
             } else {
                 for one in listed.iter().filter(asked_for) {
-                    match offer(&ask, one, self.cx.at) {
+                    match offer(&ask, one, &image, self.cx.at) {
                         Ok(offer) => offers.push(offer),
                         Err(why) => denials.push(why),
                     }
@@ -109,7 +111,7 @@ impl Entry<'_> {
 }
 
 /// The exact offer of one class, or what it lacks. The maximum holds the start, the run and the end, each in full.
-fn offer(ask: &QuoteAsk, one: &Listed, now: Moment) -> Result<ComputeOffer, Blocked> {
+fn offer(ask: &QuoteAsk, one: &Listed, image: &str, now: Moment) -> Result<ComputeOffer, Blocked> {
     let (ext, res) = (&ask.spec.ext, &ask.spec.resources);
     let unwanted = match one.spot() {
         true => Preemptible::Forbidden,
@@ -164,7 +166,7 @@ fn offer(ask: &QuoteAsk, one: &Listed, now: Moment) -> Result<ComputeOffer, Bloc
         isolation: guard::ISOLATION,
         preemptible: one.spot(),
         egress: NetworkEgress::Direct,
-        image: String::new(),
+        image: image.to_owned(),
         capacity: capacity(one),
         unit: ask.unit.clone(),
         maximum,

@@ -11,25 +11,31 @@ use core_pack_api::rows::scope::Moment;
 use forms_compute::rent::{FundReading, MeterAsk, MeterPage};
 use forms_compute::{BillUnit, BillUnitClass, CashRisk, Switch, V1, encode};
 
-/// Where a reading stands: its number, which listing, and the token of EC2's next page.
-fn read_cursor(cursor: &str) -> Option<(u64, &str, &str)> {
-    let mut parts = cursor.splitn(3, '.');
-    let (sequence, what, token) = (parts.next()?, parts.next()?, parts.next()?);
+/// Where a reading stands: its number, what it was begun on, which listing, and the token of EC2's next page.
+fn read_cursor(cursor: &str) -> Option<(u64, &str, &str, &str)> {
+    let [sequence, of, what, token] = cursor.splitn(4, '.').collect::<Vec<_>>().try_into().ok()?;
     let known = matches!(what, "instances" | "volumes");
-    known.then_some((sequence.parse().ok()?, what, token))
+    known.then_some((sequence.parse().ok()?, of, what, token))
 }
 
 impl Entry<'_> {
     pub(super) fn meter(&self, ask: MeterAsk) -> Result<Answer, Refusal> {
         let (bound, _) = self.bound(&ask.ctx)?;
         let first = self.cx.at.0.max(ask.after_sequence.saturating_add(1));
-        let (sequence, what, token) = match ask.cursor.as_str() {
-            "" => (first, "instances", ""),
+        let (standing, region) = (self.standing(&bound)?, &bound.row.region);
+        // The pages of one reading are of one account, one period and one state of its budgets.
+        let of = encode(&(ask.period, ask.period_start, &standing.budgets));
+        let of = evidence(&[bound.account.as_bytes(), of.as_slice()].concat()).to_hex();
+        let (sequence, began, what, token) = match ask.cursor.as_str() {
+            "" => (first, of.as_str(), "instances", ""),
             cursor => read_cursor(cursor).ok_or_else(|| unreadable("the cursor"))?,
         };
-        let (standing, region) = (self.standing(&bound)?, &bound.row.region);
+        let same = began == of;
         let (mut boxes, mut volumes) = (Vec::new(), Vec::new());
-        let (next, proof) = if what == "instances" {
+        let (next, proof) = if !same {
+            // What holds now is told, and this reading never becomes whole: the next one begins anew.
+            (None, evidence(of.as_bytes()))
+        } else if what == "instances" {
             let listed = self.instances(&bound, wire::instances(region, token))?;
             // One that ended is shown for a while, and costs nothing any more.
             let stand = listed.items.into_iter().filter(|one| !one.ended);
@@ -43,8 +49,8 @@ impl Entry<'_> {
         };
         // After the last instances come the first volumes.
         let next = match next {
-            Some(token) => Some(format!("{sequence}.{what}.{token}")),
-            None => (what == "instances").then(|| format!("{sequence}.volumes.")),
+            Some(token) => Some(format!("{sequence}.{of}.{what}.{token}")),
+            None => (same && what == "instances").then(|| format!("{sequence}.{of}.volumes.")),
         };
         // The credit as its budget shows it: the limit the Owner gave it, less what was used before any credit.
         let fund = |gross: wire::Spent| FundReading {
@@ -77,7 +83,7 @@ impl Entry<'_> {
             // Amazon has no such switch: an account pays as it goes, which `cash` says.
             auto_top_up: Switch::Off,
             tariff: Id::of(purposes::TARIFF, &[&encode(&self.listed())]),
-            whole: true,
+            whole: same,
             next,
             evidence: proof,
         })

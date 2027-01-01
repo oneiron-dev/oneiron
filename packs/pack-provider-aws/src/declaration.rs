@@ -92,9 +92,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // It costs money from its create on. NOT PASSED G103/MW-1: a filler's frame carries no amount, so the loss and the
     // amount stand on the scheduler's verb that calls it, whose hold this request leaves under.
     let up = write(verbs::UP, form::UP, OUTBOUND_SEND);
-    let mut up = filling(up, op::UP, &[ports::GET, ports::CREATE]);
-    // The pairing link goes with it, and nothing takes it back.
-    up.losses = vec![Loss::SecretLeaving];
+    let up = filling(up, op::UP, &[ports::GET, ports::CREATE]);
     // What stood on the box or the volume and nowhere else is gone.
     let down = write(verbs::DOWN, form::DOWN, DELETE_ITEMS);
     let mut down = filling(down, op::DOWN, &[ports::GET, ports::END]);

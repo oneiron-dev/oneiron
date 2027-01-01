@@ -1,18 +1,15 @@
 //! `compute.rent.up`: one machine for one key. The create leaves after the act, once, and never again.
 
-use super::{Entry, answer, cannot, refused, say, unreadable};
+use super::{Entry, answer, cannot, refused, say};
 use crate::forms::{About, Create};
 use crate::price::{self, Listed};
-use crate::{PACK, guard, ports, wire, words};
+use crate::{PACK, declaration, guard, ports, wire, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::{Name, Refusal};
+use forms_compute::NetworkEgress;
 use forms_compute::kit::{idem, label};
 use forms_compute::names::words as said;
 use forms_compute::rent::{RentState, Up, UpOutcome};
-use forms_compute::NetworkEgress;
-
-/// The longest pairing link, in bytes.
-const LINK_MAX: usize = 4_096;
 
 impl Entry<'_> {
     pub(super) fn up(&self, ask: Up) -> Result<Answer, Refusal> {
@@ -21,9 +18,21 @@ impl Entry<'_> {
             let why = "the key of the create does not follow from its effect";
             return Err(Refusal::new(words::WRONG_KEYS, why));
         }
+        let about = About::Create(Box::new(Create {
+            ctx: ask.ctx.clone(),
+            create_key: ask.create_key,
+            effect: ask.effect,
+            offer_digest: idem::offer_digest(&ask.offer),
+        }));
         // A create of this key left, or is about to: what is known of it, and never a second one.
         if let Some((_, row)) = self.request(&ask.create_key) {
+            if row.about != about {
+                let why = "a create of this key stands for another offer or enrolment";
+                return Err(Refusal::new(words::WRONG_KEYS, why));
+            }
             let state = match row.told {
+                // It should not leave any more, and nobody can say that it did not.
+                None if self.cx.at >= row.not_after => cannot(said::IN_DOUBT),
                 None | Some(UpOutcome::Sent) => RentState::Requested,
                 Some(UpOutcome::NotConfirmed) => cannot(said::NOT_CONFIRMED),
                 Some(UpOutcome::DefinitelyUnsent) => RentState::NeverCreated,
@@ -33,16 +42,17 @@ impl Entry<'_> {
             };
             return say(&state);
         }
-        let one = match self.still_offered(&ask, &bound.row.region) {
-            Ok(one) => one,
-            Err(word) => return refused(word),
-        };
+        // The row of a request would keep a live link: none is taken before the host places it from a handle.
+        if !ask.link.is_empty() || guard::is_cash(&ask.offer.funding) {
+            return refused(said::UNSUPPORTED);
+        }
         let Some(image) = self.boot_image() else {
             return refused(words::NO_BOOT_IMAGE);
         };
-        if ask.link.len() > LINK_MAX {
-            return Err(unreadable("the pairing link"));
-        }
+        let one = match self.still_offered(&ask, &bound.row.region, &image) {
+            Ok(one) => one,
+            Err(word) => return refused(word),
+        };
         if let Some(word) = self.standing(&bound)?.flags.first() {
             return refused(word.clone());
         }
@@ -50,7 +60,7 @@ impl Entry<'_> {
         let region = &bound.row.region;
         // One under this key stands and no row here knows it: nobody can say who made it, so it is not taken up.
         let there = self.instances(&bound, wire::instances_of(region, &name))?;
-        if !there.items.is_empty() {
+        if there.next.is_some() || !there.items.is_empty() {
             return refused(words::NOT_ITS_OWN);
         }
         let create = wire::run(&wire::Run {
@@ -59,15 +69,9 @@ impl Entry<'_> {
             lease: &name,
             vault_tag: &tag,
             create_key: &ask.create_key,
-            link: &ask.link,
+            owner_id: &bound.row.owner_id,
         });
-        let about = Create {
-            ctx: ask.ctx.clone(),
-            create_key: ask.create_key,
-            effect: ask.effect,
-            offer_digest: idem::offer_digest(&ask.offer),
-        };
-        let about = About::Create(Box::new(about));
+        let about = (about, ask.offer.expires.min(ask.offer.latest_accept));
         let request = bound.with_login(create);
         let batch = self.send(ports::CREATE, request, ask.create_key, about)?;
         answer(&RentState::Requested, batch)
@@ -75,9 +79,11 @@ impl Entry<'_> {
 
     /// The class of this exact offer as it is listed now, or why the offer makes no machine: it is not one of this
     /// pack's, its time is over, or the Owner's price list says something else by now.
-    fn still_offered(&self, ask: &Up, region: &str) -> Result<Listed, Name> {
+    fn still_offered(&self, ask: &Up, region: &str, image: &str) -> Result<Listed, Name> {
         let (offer, ext, now) = (&ask.offer, &ask.spec.ext, self.cx.at);
         let ours = offer.provider == PACK
+            && offer.provider_pin == idem::provider_pin(&declaration().pin())
+            && offer.image == image
             && (offer.account, offer.workspace, offer.project)
                 == (ask.ctx.account, ask.ctx.workspace, ask.ctx.project)
             && offer.isolation == guard::ISOLATION

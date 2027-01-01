@@ -4,8 +4,10 @@ use crate::aws::budgets;
 use crate::bench::Bench;
 use core_pack_api::rows::scope::Moment;
 use forms_compute::CashRisk;
-use forms_compute::names::{unit, words as said};
-use forms_compute::rent::RentState;
+use forms_compute::names::{op, unit, words as said};
+use forms_compute::rent::{MeterPage, QuoteReply, RentState};
+use pack_provider_aws::words;
+use proofs_host::models::id;
 use serde_json::{Value, json};
 
 /// What stands after the credits is a cost nobody meant: it stops what is new, at the quote and at the create.
@@ -82,4 +84,53 @@ fn the_meter_is_read_to_its_last_page() {
     let counts: Vec<_> = counts.collect();
     assert_eq!(counts, [(2, 0), (1, 0), (0, 2), (0, 1)]);
     assert!(pages.iter().all(|p| p.sequence == pages[0].sequence));
+}
+
+/// A reading whose budgets changed between two of its pages is none: the page tells what holds now, and no page follows. Nor
+/// does a page of one account or one period go on in another.
+#[test]
+fn a_reading_of_two_states_of_the_budgets_is_not_whole() {
+    let mut b = Bench::new();
+    b.a_box("a box");
+    b.far.far().first().volumes[0].holder.clear();
+    let cursor = b.meter("").next.expect("the volumes");
+    b.far.far().first().budgets = budgets("18.42", "0.5");
+    let page = b.meter(&cursor);
+    assert_eq!(page.flags, [said::UNCOVERED_COST, said::STOP_NEW]);
+    assert_eq!(
+        (page.whole, page.volumes.len(), page.next),
+        (false, 0, None)
+    );
+    let all = b.whole_meter();
+    assert_eq!(
+        (all.whole, all.boxes.len(), all.volumes.len()),
+        (true, 1, 1)
+    );
+    assert_eq!(all.flags, [said::UNCOVERED_COST, said::STOP_NEW]);
+
+    let cursor = b.meter("").next.expect("the volumes");
+    let mut another = b.meter_ask(&cursor);
+    another.period = id("another period");
+    let page: MeterPage = b.ask(op::METER, &another).unwrap();
+    assert_eq!((page.whole, page.next), (false, None));
+    b.turn_to(1);
+    let page = b.meter(&cursor);
+    assert_eq!(
+        (page.whole, page.volumes.len(), page.next),
+        (false, 0, None)
+    );
+}
+
+/// What does not say that it is a stand-in is taken for AWS itself, which needs signed requests: nothing is offered or made.
+#[test]
+fn nothing_is_made_where_no_stand_in_answers() {
+    let mut b = Bench::new();
+    let ask = b.up_ask("a box");
+    let silent = json!({ "Budgets": budgets("18.42", "0.0")["Budgets"] });
+    b.far.far().first().budgets = silent;
+    let quote = b.quote_ask();
+    let refused = Err(words::NOT_SIGNED);
+    assert_eq!(b.ask::<QuoteReply>(op::QUOTE, &quote), refused);
+    assert_eq!(b.ask::<RentState>(op::UP, &ask), Err(words::NOT_SIGNED));
+    assert_eq!(b.far.creates().len(), 0);
 }

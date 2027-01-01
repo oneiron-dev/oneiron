@@ -2,8 +2,8 @@
 //! answers are XML, and the JSON of Budgets and of EventBridge Scheduler.
 //!
 //! EC2 names its action in the query or the body, and its path is always `/`. A row of the request table sees neither (need
-//! COMPUTE-N3), so the classes are kept apart by host and method: what asks is a GET, what makes is a POST to
-//! `ec2.<region>.amazonaws.com`, and what deletes is a POST to the same service's second host, `ec2.<region>.api.aws`.
+//! COMPUTE-N3), so the classes are kept apart by host and method: what makes is a POST to `ec2.<region>.amazonaws.com`, what
+//! deletes is a POST to the same service's second host, `ec2.<region>.api.aws`, and what asks is a GET to that one.
 //! [`ec2_request`] is the one place where an action meets its host and its method.
 
 use crate::price::Listed;
@@ -16,20 +16,24 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, LookUpFrame, RequestFrame};
 use forms_compute::kit::{label, moment, money};
 use forms_compute::names::unit;
-use forms_compute::rent::{BoxObs, BoxPhase, VolumeObs};
+use forms_compute::rent::{BoxObs, BoxPhase, ResourceRef, VolumeObs};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 pub const BUDGETS: &str = "budgets.amazonaws.com";
 
 /// The regions whose hosts stand in the table. A request to any other does not leave.
-pub const REGIONS: [&str; 4] = ["us-east-1", "us-west-2", "eu-central-1", "ap-northeast-1"];
+#[rustfmt::skip]
+pub const REGIONS: [&str; 6] = [
+    "us-east-1", "us-east-2", "us-west-2", "eu-west-1", "eu-central-1", "ap-northeast-1",
+];
 
-/// The host of a region that is asked and that makes.
+/// The host of a region that makes, and is asked what became of a create.
 pub fn ec2(region: &str) -> String {
     format!("ec2.{region}.amazonaws.com")
 }
 
-/// The same service at its second host: only what stops or deletes is sent there, and the question what became of it.
+/// The same service at its second host: it is asked, and what stops or deletes is sent there.
 pub fn ec2_end(region: &str) -> String {
     format!("ec2.{region}.api.aws")
 }
@@ -76,14 +80,6 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 5] = [
-        Action::DescribeInstances,
-        Action::DescribeVolumes,
-        Action::RunInstances,
-        Action::TerminateInstances,
-        Action::DeleteVolume,
-    ];
-
     pub fn name(self) -> &'static str {
         match self {
             Action::DescribeInstances => "DescribeInstances",
@@ -91,14 +87,6 @@ impl Action {
             Action::RunInstances => "RunInstances",
             Action::TerminateInstances => "TerminateInstances",
             Action::DeleteVolume => "DeleteVolume",
-        }
-    }
-
-    pub fn class(self) -> RequestClass {
-        match self {
-            Action::DescribeInstances | Action::DescribeVolumes => RequestClass::Read,
-            Action::RunInstances => RequestClass::Pay,
-            Action::TerminateInstances | Action::DeleteVolume => RequestClass::Destructive,
         }
     }
 }
@@ -128,10 +116,10 @@ fn form(fields: &Fields) -> Vec<u8> {
 }
 
 fn ec2_request(region: &str, action: Action, fields: Fields) -> RequestFrame {
-    let (host, method) = match action.class() {
-        RequestClass::Read => (ec2(region), "GET"),
-        RequestClass::Pay => (ec2(region), "POST"),
-        _ => (ec2_end(region), "POST"),
+    let (host, method) = match action {
+        Action::DescribeInstances | Action::DescribeVolumes => (ec2_end(region), "GET"),
+        Action::RunInstances => (ec2(region), "POST"),
+        Action::TerminateInstances | Action::DeleteVolume => (ec2_end(region), "POST"),
     };
     let mut frame = request(host, method, "/".into());
     if method == "GET" {
@@ -171,12 +159,30 @@ pub fn instances(region: &str, page: &str) -> RequestFrame {
     ec2_request(region, action, fields(action, next))
 }
 
-/// The instances one create made.
+/// The instances that carry this lease's tag, whoever made them.
 pub fn instances_of(region: &str, lease: &str) -> RequestFrame {
     let action = Action::DescribeInstances;
     let tag = format!("tag:{}", label::LEASE);
     let asked = [("Filter.1.Name", tag.as_str()), ("Filter.1.Value.1", lease)];
     ec2_request(region, action, fields(action, &asked))
+}
+
+/// The instances one create made: EC2 itself compares the key, the vault's tag and the account.
+fn made_by(ask: &Run) -> RequestFrame {
+    let action = Action::DescribeInstances;
+    let (lease, vault) = (
+        format!("tag:{}", label::LEASE),
+        format!("tag:{}", label::VAULT),
+    );
+    let asked = [
+        ("Filter.1.Name", lease.as_str()),
+        ("Filter.1.Value.1", ask.lease),
+        ("Filter.2.Name", &vault),
+        ("Filter.2.Value.1", ask.vault_tag),
+        ("Filter.3.Name", "owner-id"),
+        ("Filter.3.Value.1", ask.owner_id),
+    ];
+    ec2_request(&ask.listed.region, action, fields(action, &asked))
 }
 
 pub fn instance(region: &str, id: &str) -> RequestFrame {
@@ -210,8 +216,12 @@ pub struct Run<'a> {
     pub lease: &'a str,
     pub vault_tag: &'a str,
     pub create_key: &'a Id,
-    pub link: &'a [u8],
+    /// The number of the account it is made in.
+    pub owner_id: &'a str,
 }
+
+/// The tag of a volume that was made with one instance, to be thrown away with it. A lease's tag alone says no such thing.
+pub const SCRATCH: &str = "oneiron-scratch";
 
 /// The token EC2 knows one create by: 64 characters at the most.
 pub fn client_token(create_key: &Id) -> String {
@@ -238,10 +248,14 @@ pub fn run(ask: &Run) -> RequestFrame {
         ],
     );
     let mut add = |name: String, value: &str| asked.push((name, value.to_owned()));
-    for (at, kind) in [(1, "instance"), (2, "volume")] {
+    for (at, kind) in [(1usize, "instance"), (2, "volume")] {
         add(format!("TagSpecification.{at}.ResourceType"), kind);
-        let tags = [(label::VAULT, ask.vault_tag), (label::LEASE, ask.lease)];
-        for (tag, (key, value)) in tags.into_iter().enumerate() {
+        let tags = [
+            (label::VAULT, ask.vault_tag),
+            (label::LEASE, ask.lease),
+            (SCRATCH, "true"),
+        ];
+        for (tag, (key, value)) in tags.into_iter().take(at + 1).enumerate() {
             let tag = format!("TagSpecification.{at}.Tag.{}", tag + 1);
             add(format!("{tag}.Key"), key);
             add(format!("{tag}.Value"), value);
@@ -254,12 +268,8 @@ pub fn run(ask: &Run) -> RequestFrame {
         add(format!("{spot}.SpotInstanceType"), "one-time");
         add(format!("{spot}.InstanceInterruptionBehavior"), "terminate");
     }
-    if !ask.link.is_empty() {
-        add("UserData".into(), &base64(ask.link));
-    }
-    let question = instances_of(&one.region, ask.lease);
     RequestFrame {
-        look_up: seen_by(question),
+        look_up: seen_by(made_by(ask)),
         ..ec2_request(&one.region, action, asked)
     }
 }
@@ -326,18 +336,6 @@ pub fn end_schedule(
 
 pub fn delete_schedule(region: &str, name: &str) -> RequestFrame {
     request(scheduler(region), "DELETE", format!("/schedules/{name}"))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let group = |three: &[u8]| {
-        let byte = |at: usize| u32::from(three.get(at).copied().unwrap_or(0));
-        let held = (byte(0) << 16) | (byte(1) << 8) | byte(2);
-        let digit = move |at: usize| DIGITS[(held >> (18 - 6 * at)) as usize & 63];
-        let used = three.len() + 1;
-        (0..4).map(move |at| char::from(if at < used { digit(at) } else { b'=' }))
-    };
-    bytes.chunks(3).flat_map(group).collect()
 }
 
 // ---- The answers. What does not read whole says nothing. ----
@@ -446,6 +444,14 @@ pub fn instances_seen(far: &FarAnswer) -> Option<Listing<Instance>> {
     })
 }
 
+/// The one instance a whole listing shows, when its own tags name a vault and a lease.
+pub fn the_one(far: &FarAnswer) -> Option<Instance> {
+    let listed = instances_seen(far).filter(|listed| listed.next.is_none())?;
+    let [one] = <[Instance; 1]>::try_from(listed.items).ok()?;
+    let tagged = !one.seen.vault_tag.is_empty() && !one.seen.lease_tag.is_empty();
+    tagged.then_some(one)
+}
+
 /// What a create answers: its own reservation, or the listing in which a question about it looks.
 pub fn made(far: &FarAnswer) -> Option<Vec<Instance>> {
     let own = document(far, "RunInstancesResponse");
@@ -462,7 +468,6 @@ pub fn volumes_seen(far: &FarAnswer) -> Option<Listing<VolumeObs>> {
         let id = element.text(&["volumeId"]).filter(|id| is_id(id, "vol-"))?;
         let gib: u64 = element.text(&["size"])?.parse().ok()?;
         let bytes = gib.checked_mul(1 << 30)?;
-        let lease_tag = tag_of(element, label::LEASE);
         Some(VolumeObs {
             id: id.to_owned(),
             incarnation: id.to_owned(),
@@ -470,9 +475,8 @@ pub fn volumes_seen(far: &FarAnswer) -> Option<Listing<VolumeObs>> {
             bytes,
             bytes_max: Some(bytes),
             mounted: Some(element.text(&["status"])? != "available"),
-            // Each volume of ours was made with one instance, for that instance alone.
-            scratch: !lease_tag.is_empty(),
-            lease_tag,
+            scratch: tag_of(element, SCRATCH) == "true",
+            lease_tag: tag_of(element, label::LEASE),
             created_at: element.text(&["createTime"]).and_then(moment::read),
             last_used_at: None,
         })
@@ -484,8 +488,14 @@ pub fn volumes_seen(far: &FarAnswer) -> Option<Listing<VolumeObs>> {
     })
 }
 
+/// Whether this volume is the very one that is held: its id and both its tags.
+pub fn is_it(one: &VolumeObs, held: &ResourceRef) -> bool {
+    let lease = label::key_label(&held.create_key);
+    one.id == held.id && one.vault_tag == held.owner_tag && one.lease_tag == lease
+}
+
 /// What a budget of the Owner's counted this month, in millionths of a dollar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Spent {
     pub limit: u64,
     pub actual: u64,
@@ -493,13 +503,19 @@ pub struct Spent {
 
 /// The two budgets, by their names: before credits and after them. One that is missing, in another currency, or set to count
 /// credits the other way is not known.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Budgets {
     pub gross: Option<Spent>,
     pub net: Option<Spent>,
 }
 
 pub const UNIT: Name = unit::USD_MICRO;
+
+/// The far side says that it is a stand-in of AWS, in a field Amazon's Budgets has not.
+pub fn is_stand_in(far: &FarAnswer) -> bool {
+    let said: Option<Value> = serde_json::from_slice(&far.body).ok();
+    said.is_some_and(|said| said["OneironStandIn"] == true)
+}
 
 pub fn budgets_seen(far: &FarAnswer) -> Option<Budgets> {
     let said: Value = serde_json::from_slice(&far.body).ok()?;

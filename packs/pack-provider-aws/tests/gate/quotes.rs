@@ -7,8 +7,8 @@ use core_pack_api::rows::scope::Moment;
 use forms_compute::names::{unit, words as said};
 use forms_compute::rent::QuoteAsk;
 use forms_compute::{
-    BillUnitClass, CashRisk, DeviceClaim, IsolationTier, NetworkEgress, Preemptible, Sharing,
-    TerminationMode,
+    BillUnitClass, CashRisk, DeviceClaim, FundingTier, IsolationTier, NetworkEgress, Preemptible,
+    Sharing, TerminationMode,
 };
 use pack_provider_aws::{keys, words};
 
@@ -76,6 +76,14 @@ fn what_it_has_not_is_said() {
             said::EGRESS,
         ),
         (|ask| ask.region = "us-west-2".into(), said::REGION),
+        (
+            |ask| {
+                ask.funding = FundingTier::OnDemandCash {
+                    billing_stop_proved: true,
+                }
+            },
+            said::UNSUPPORTED,
+        ),
         (|ask| ask.spec.ext.run_ms = 0, said::DEADLINE),
     ] {
         let mut ask = good.clone();

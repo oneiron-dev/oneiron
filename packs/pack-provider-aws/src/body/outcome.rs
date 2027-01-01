@@ -2,7 +2,7 @@
 //! it is only written down, so that no second request follows.
 
 use super::{Entry, answer, box_ref, evidence, request_id, say, unreadable};
-use crate::forms::{About, Create, RequestRow};
+use crate::forms::{About, Create, Made, RequestRow};
 use crate::kinds;
 use crate::wire;
 use core_pack_api::base::fingerprint::Id;
@@ -11,7 +11,7 @@ use core_pack_api::rows::store::RowKey;
 use core_pack_api::{Answer, FarAnswer, OutcomeTold, OutsideOutcome, PortCall};
 use forms_compute::kit::label;
 use forms_compute::names::{PACK_COMPUTE, RENT, op, words as said};
-use forms_compute::rent::{Ack, UpOutcome, UpTold};
+use forms_compute::rent::{Ack, ResourceRef, UpOutcome, UpTold};
 use forms_compute::{V1, encode, read_whole};
 
 /// The core's word for a request that was answered with a 4xx, and for one that found no connection. It carries neither
@@ -40,7 +40,10 @@ impl Entry<'_> {
         row.told = Some(match &row.about {
             About::Create(create) => {
                 let proof = evidence(&encode(&told.outcome));
-                self.tell_create(create, id, far.as_ref(), (outcome, why), proof)?
+                let told = self.tell_create(create, id, far.as_ref(), (outcome, why), proof)?;
+                let at = self.cx.at;
+                row.made = told.1.map(|one| Made { id: one.id, at });
+                told.0
             }
             About::End(_) => outcome,
         });
@@ -55,7 +58,7 @@ impl Entry<'_> {
         far: Option<&FarAnswer>,
         (outcome, why): (UpOutcome, Name),
         evidence: Id,
-    ) -> Result<UpOutcome, Refusal> {
+    ) -> Result<(UpOutcome, Option<ResourceRef>), Refusal> {
         let (ctx, key) = (&create.ctx, &create.create_key);
         let name = label::key_label(key);
         let tag = label::vault_tag(&ctx.scope, &ctx.account);
@@ -85,7 +88,7 @@ impl Entry<'_> {
             intent_id,
             outcome,
             word,
-            resource,
+            resource: resource.clone(),
             as_of: self.cx.at,
             evidence,
         };
@@ -94,7 +97,7 @@ impl Entry<'_> {
         let told = encode(&told);
         let bytes = self.core.call_port(&call, &told, None).answered()?;
         let ack: Option<Ack> = read_whole(&bytes);
-        ack.map(|_| outcome)
+        ack.map(|_| (outcome, resource))
             .ok_or_else(|| unreadable("the scheduler's answer"))
     }
 }

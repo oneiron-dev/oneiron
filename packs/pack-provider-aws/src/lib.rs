@@ -25,7 +25,7 @@ pub use declaration::declaration;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = forms_compute::names::provider::AWS;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
