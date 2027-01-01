@@ -8,7 +8,6 @@ use crate::{
         pages,
     },
 };
-use host_node::forms::Forms;
 use proofs_host::seats::shows;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -74,14 +73,22 @@ fn setup(server: &Server, r: &Replies) -> String {
     frame["result"]["instructions"].as_str().unwrap().to_owned()
 }
 
-fn text(answer: &Value) -> (bool, String) {
+fn text(answer: &Value) -> (bool, &str) {
     let result = &answer["result"];
-    let content = result["content"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{answer}"));
-    assert_eq!(content.len(), 1, "{answer}");
-    let text = content[0]["text"].as_str().unwrap().to_owned();
-    (result["isError"].as_bool().unwrap(), text)
+    let [item] = result["content"].as_array().unwrap().as_slice() else {
+        panic!("{answer}");
+    };
+    (
+        result["isError"].as_bool().unwrap(),
+        item["text"].as_str().unwrap(),
+    )
+}
+
+fn direct_copy(answer: &Value) -> &Value {
+    let copy = &answer["result"]["structuredContent"];
+    let rendered: Value = serde_json::from_str(text(answer).1).unwrap();
+    assert_eq!(&rendered, copy);
+    copy
 }
 
 fn listed(server: &Server, replies: &Replies, wire: Wire) -> Vec<Value> {
@@ -243,7 +250,7 @@ fn cm1_mcp_surface_finished_empty_output_hints_finish_and_omits_python_language(
                 let copy = &answer["result"]["structuredContent"];
                 assert_eq!(copy["output"]["output"], shown, "{tool}: {answer}");
                 assert_eq!(copy["output"]["state"], "Finished");
-                assert_eq!(text(&answer), (false, told.to_owned()), "{tool}: {answer}");
+                assert_eq!(text(&answer), (false, told), "{tool}: {answer}");
             }
             for (verb, arguments) in [
                 ("codemode.execute", program(bytes.clone())),
@@ -251,11 +258,8 @@ fn cm1_mcp_surface_finished_empty_output_hints_finish_and_omits_python_language(
             ] {
                 for tool in [verb.to_owned(), verb.replace('.', "_")] {
                     let answer = call(&server, speak, &tool, json!({"args": arguments}));
-                    let copy = &answer["result"]["structuredContent"]["output"];
-                    assert_eq!(copy["output"], json!(output), "{tool}: {answer}");
-                    let text: Value = serde_json::from_str(&text(&answer).1).unwrap();
-                    let copy = &answer["result"]["structuredContent"];
-                    assert_eq!(text, *copy, "both copies say the same");
+                    let copy = direct_copy(&answer);
+                    assert_eq!(copy["output"]["output"], json!(output), "{tool}: {answer}");
                 }
             }
         }
@@ -315,15 +319,11 @@ fn cm1_mcp_surface_failed_and_expired_set_is_error_and_include_output_text() {
             for wire in BOTH {
                 let whole = call(&s, wire, "codemode.resume", json!({"args":{"run":"01ab"}}));
                 copy["output"]["output"] = json!(output.as_bytes());
-                assert_eq!(whole["result"]["structuredContent"], copy);
-                assert_eq!(
-                    serde_json::from_str::<Value>(&text(&whole).1).unwrap(),
-                    copy
-                );
+                assert_eq!(direct_copy(&whole), &copy);
                 copy["output"]["output"] = json!(output);
                 for (tool, args) in short_calls() {
                     let answer = call(&s, wire, tool, args);
-                    assert_eq!(text(&answer), (failed, expected.clone()), "{tool}");
+                    assert_eq!(text(&answer), (failed, expected.as_str()), "{tool}");
                     assert_eq!(answer["result"]["structuredContent"], copy, "{tool}");
                 }
             }
@@ -332,50 +332,36 @@ fn cm1_mcp_surface_failed_and_expired_set_is_error_and_include_output_text() {
 }
 
 #[test]
-fn a_call_held_or_refused_says_so_and_a_resume_names_its_run() {
-    let held = json!({"answer": "held", "held": "02cd", "receipt": {"id": "r1", "end": "Held"}});
+fn a_resume_keeps_its_run_when_a_call_is_held_refused_or_unanswered() {
+    let held = json!({"answer":"held","held":"02cd","receipt":{"id":"r1","end":"Held"}});
     let why = "refused (codemode.run_ended): the run has ended";
-    let error = json!({"code": 1, "message": why, "data": {"word": "codemode.run_ended"}});
-    let refused = json!({"error": error});
-    for (answer, copy, failed, told) in [
-        (
-            json!({"result": held}),
-            &held,
-            false,
-            "state: held\nheld: 02cd".to_owned(),
-        ),
-        (
-            refused.clone(),
-            &refused,
-            true,
-            format!("state: refused\nerror: {why}"),
-        ),
-    ] {
-        let door = Door::answering(verbs(), answer);
-        let server = door.server();
-        for speak in BOTH {
-            for (tool, arguments) in short_calls() {
-                let run = if tool == "resume" { "\nrun: 01ab" } else { "" };
-                let answer = call(&server, speak, tool, arguments);
-                assert_eq!(text(&answer), (failed, format!("{told}{run}")), "{tool}");
-                assert_eq!(answer["result"]["structuredContent"], *copy, "{tool}");
-            }
-        }
-    }
-}
-
-#[test]
-fn a_call_the_door_did_not_answer_leaves_its_run_unknown() {
+    let refused = json!({"error":{"code":1,"message":why,"data":{"word":"codemode.run_ended"}}});
+    let pending = Door::answering(verbs(), json!({"result":held}));
+    let denied = Door::answering(verbs(), refused.clone());
+    let held_server = pending.server();
+    let refused_server = denied.server();
     let gone = crate::door_tests::server();
-    for speak in BOTH {
-        for (tool, arguments) in short_calls() {
+    for wire in BOTH {
+        for (tool, args) in short_calls() {
             let run = if tool == "resume" { "\nrun: 01ab" } else { "" };
-            let answer = call(&gone, speak, tool, arguments);
-            let why = answer["result"]["structuredContent"]["error"]["message"].as_str();
-            let why = why.unwrap_or_else(|| panic!("{answer}"));
-            assert!(why.starts_with("host.door: "), "{why}");
-            let told = format!("state: unknown\nerror: {why}{run}");
-            assert_eq!(text(&answer), (true, told), "{tool}");
+            let ask = |server: &Server| call(server, wire, tool, args.clone());
+            let reply = ask(&held_server);
+            assert_eq!(reply["result"]["structuredContent"], held);
+            let held_text = format!("state: held\nheld: 02cd{run}");
+            assert_eq!(text(&reply), (false, held_text.as_str()));
+
+            let reply = ask(&refused_server);
+            assert_eq!(reply["result"]["structuredContent"], refused);
+            let refusal = format!("state: refused\nerror: {why}{run}");
+            assert_eq!(text(&reply), (true, refusal.as_str()));
+
+            let reply = ask(&gone);
+            let message = reply["result"]["structuredContent"]["error"]["message"]
+                .as_str()
+                .unwrap();
+            assert!(message.starts_with("host.door: "), "{message}");
+            let unknown = format!("state: unknown\nerror: {message}{run}");
+            assert_eq!(text(&reply), (true, unknown.as_str()));
         }
     }
 }
@@ -425,12 +411,7 @@ fn a_board_not_delivered_with_run_text_is_still_due_on_the_next_structured_reply
                 "codemode_resume",
                 json!({"args":{"run":"01"}}),
             );
-            let copy = &dotted["result"]["structuredContent"];
-            assert_eq!(copy["board"]["keyframe"], "one task");
-            assert_eq!(
-                &serde_json::from_str::<Value>(&text(&dotted).1).unwrap(),
-                copy
-            );
+            assert_eq!(direct_copy(&dotted)["board"]["keyframe"], "one task");
         }
     }
 }
@@ -458,6 +439,7 @@ fn tools_and_help_follow_granted_code_mode_and_selected_packs() {
     let neither = disabled(false);
     let resume = disabled(true);
     let short = Replies::new(0);
+    let s = ready.server();
     for wire in BOTH {
         for (selection, flat) in [
             (&[][..], &[][..]),
@@ -473,7 +455,6 @@ fn tools_and_help_follow_granted_code_mode_and_selected_packs() {
             ),
         ] {
             let r = Replies::new(0).with_exposed_tools(selection.iter().copied());
-            let s = ready.server();
             let tools = listed(&s, &r, wire);
             let mut expected = flat.to_vec();
             expected.extend(["execute", "help", "reply_more", "resume"]);
@@ -502,7 +483,8 @@ fn tools_and_help_follow_granted_code_mode_and_selected_packs() {
                 }}}),
             );
             assert!(help["inputSchema"].get("required").is_none());
-            let (failed, guide) = text(&wire.tool(&s, &r, 1, "help", json!({})));
+            let reply = wire.tool(&s, &r, 1, "help", json!({}));
+            let (failed, guide) = text(&reply);
             assert!(
                 !failed && guide.contains("notes.find") && !guide.contains("notes.archive"),
                 "{guide}"
@@ -589,7 +571,8 @@ fn unknown_names(s: &Server, r: &Replies, wire: Wire) {
     );
 }
 
-fn bare_reader() -> (proofs_host::seats::Served, Server) {
+#[test]
+fn a_reader_gets_call_examples_and_the_same_answers_as_direct_calls() {
     let home = proofs_host::seats::Served::opening_bare(|_| {});
     home.never_ask();
     let seat = home.seat("reader");
@@ -597,78 +580,60 @@ fn bare_reader() -> (proofs_host::seats::Served, Server) {
     let server = Server {
         door: home.seats.clone(),
         key: Some(seat.key()),
-        folder: None,
         place: Some(home.place.to_string()),
-        forms: Forms::walked(&[]),
+        ..crate::door_tests::server()
     };
-    (home, server)
-}
-
-#[test]
-fn call_help_single_verb_includes_parseable_schema_example() {
-    let (_home, server) = bare_reader();
-    for (name, args) in [
-        ("memory.search", json!({"tables": ["<text>"], "limit": 0})),
-        (
-            "scope.read_roster",
-            json!({"of": "<id>", "within": {}, "labels": false}),
-        ),
-        ("grant.badges", json!({"kind": "Person", "id": "<id>"})),
-        ("setting.list", Value::Null),
-    ] {
-        for speak in BOTH {
-            let (failed, help) = text(&call(&server, speak, "help", json!({"path": name})));
-            assert!(!failed, "{help}");
-            let (input, example) = help.split_once("\ncall: ").unwrap();
+    let key = "pack.hold_code_until_its_tests_pass";
+    let query = json!({"words":"quince", "tables":["memory.record"], "limit":1});
+    for wire in BOTH {
+        let output = |tool: &str, arguments| {
+            let mut reply = call(&server, wire, tool, arguments);
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            let done = &mut reply["result"]["structuredContent"];
+            assert_eq!(done["answer"], "done", "{done}");
+            done["output"].take()
+        };
+        let checked = |verb: &str, tool: &str, args: Value| {
+            let indirect = output("call", json!({"verb":verb,"args":args}));
+            assert_eq!(indirect, output(tool, json!({"args":args})), "{verb}");
+            indirect
+        };
+        let example = |name: &str, args: Value| {
+            let guide = help(&server, wire, json!({"path":name})).unwrap();
+            let (input, call) = guide.split_once("\ncall: ").unwrap();
             assert!(input.contains(&format!("{name} input: ")), "{input}");
-            let envelope: Value = serde_json::from_str(example).unwrap();
+            let envelope: Value = serde_json::from_str(call).unwrap();
             assert_eq!(envelope["verb"], name);
             assert_eq!(envelope["view"], "model");
             assert_eq!(envelope.get("args"), Some(&args), "{input}");
-        }
-    }
-}
-
-#[test]
-fn indirect_calls_preserve_the_same_argument_shapes_as_direct_calls() {
-    let key = "pack.hold_code_until_its_tests_pass";
-    let query = json!({"words":"quince", "tables":["memory.record"], "limit":1});
-    let (_home, server) = bare_reader();
-    for speak in BOTH {
-        for (tool, args) in [
-            ("call", json!({"verb":"scope.make_room"})),
-            ("scope_make_room", json!({})),
-        ] {
-            let denied = call(&server, speak, tool, args);
-            assert_eq!(denied["result"]["isError"], true);
-            assert_eq!(
-                proofs_host::program::word(&denied["result"]["structuredContent"]),
-                "grant.missing_power"
-            );
-        }
-        let checked = |verb: &str, tool: &str, args: Value| {
-            let indirect = call(&server, speak, "call", json!({"verb":verb,"args":args}));
-            let direct = call(&server, speak, tool, json!({"args":args}));
-            for reply in [&indirect, &direct] {
-                let result = &reply["result"];
-                assert_eq!(result["isError"], false, "{reply}");
-                assert_eq!(result["structuredContent"]["answer"], "done", "{reply}");
-            }
-            let output = &direct["result"]["structuredContent"]["output"];
-            assert_eq!(
-                output, &indirect["result"]["structuredContent"]["output"],
-                "{verb}"
-            );
-            output.clone()
+            envelope
         };
+        example("memory.search", json!({"tables": ["<text>"], "limit": 0}));
+        example(
+            "scope.read_roster",
+            json!({"of": "<id>", "within": {}, "labels": false}),
+        );
+        example("grant.badges", json!({"kind": "Person", "id": "<id>"}));
+        let listed = output("call", example("setting.list", Value::Null));
+        assert!(listed.as_array().is_some_and(|rows| !rows.is_empty()));
+        assert_eq!(listed, checked("setting.list", "setting_list", Value::Null));
         assert_eq!(
             checked("setting.read", "setting_read", json!(key))["key"],
             key
         );
         assert!(checked("memory.search", "memory_search", json!(query.to_string())).is_array());
         assert!(checked("memory.search", "memory_search", query.clone()).is_array());
-        let list = checked("setting.list", "setting_list", Value::Null);
-        assert!(list.as_array().is_some_and(|rows| !rows.is_empty()));
+        for (tool, args) in [
+            ("call", json!({"verb":"scope.make_room"})),
+            ("scope_make_room", json!({})),
+        ] {
+            let denied = call(&server, wire, tool, args);
+            assert_eq!(denied["result"]["isError"], true);
+            assert_eq!(
+                proofs_host::program::word(&denied["result"]["structuredContent"]),
+                "grant.missing_power"
+            );
+        }
     }
 }
 
@@ -701,9 +666,9 @@ fn help(server: &Server, wire: Wire, arguments: Value) -> Result<String, String>
     if failed {
         let expected = json!({"word":"help.refused","message":text});
         assert_eq!(reply["result"]["structuredContent"]["error"], expected);
-        Err(text)
+        Err(text.to_owned())
     } else {
-        Ok(text)
+        Ok(text.to_owned())
     }
 }
 

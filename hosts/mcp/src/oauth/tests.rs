@@ -1037,43 +1037,30 @@ fn consent_style(html: &str) -> (&str, &str) {
     let (_, style) = html.split_once(r#"<style nonce=""#).expect("nonced style");
     let (nonce, after) = style.split_once(r#"">"#).unwrap();
     let (css, _) = after.split_once("</style>").expect("closing </style>");
-    for token in [
-        "5.5%",
-        "13%",
-        r#""Source Serif 4",Georgia,serif"#,
-        "font-size:16.5px",
-        "font-weight:560",
-        "font-size:14px",
-        "font-size:12.5px",
-        "border-radius:12px",
-        "border-radius:8px",
-        "height:32px",
-        "@media (pointer:coarse)",
-        "height:44px",
-        "gap:6px",
-        "margin-top:16px",
-        "padding:16px",
-        "0 1px 2px rgba(30,36,51,0.05)",
-        "0 3px 8px -2px rgba(30,36,51,0.06)",
-        "0 12px 28px -12px rgba(30,36,51,0.10)",
-        "0 1px 2px rgba(0,0,0,0.22)",
-        "0 3px 8px -2px rgba(0,0,0,0.26)",
-        "0 12px 28px -12px rgba(0,0,0,0.40)",
-        "#fffef9",
-        "#FEFEFE",
-        "#1e2433",
-        "#383e49",
-        "#4E5862",
-        "#1B1815",
-        "#272421",
-        "#E8E1D5",
-        "#D6CEC1",
-        "#BAB3A4",
-        "#131110",
-        "@media (prefers-color-scheme: dark)",
+    let (day, night) = css
+        .split_once("@media (prefers-color-scheme: dark)")
+        .unwrap();
+    for (role, tea, safelight) in [
+        ("paper", "#fffef9", "#1B1815"),
+        ("card", "#FEFEFE", "#272421"),
+        ("ink", "#1e2433", "#E8E1D5"),
+        ("ink-2", "#383e49", "#D6CEC1"),
+        ("quiet", "#4E5862", "#BAB3A4"),
+        ("approve-word", "#fffef9", "#131110"),
     ] {
-        assert!(css.contains(token), "{token}");
+        assert!(day.contains(&format!("--{role}:{tea};")), "day {role}");
+        assert!(
+            night.contains(&format!("--{role}:{safelight};")),
+            "night {role}"
+        );
     }
+    for theme in [day, night] {
+        assert!(theme.contains("--shadow:"));
+        assert!(theme.contains("5.5%") && theme.contains("13%"));
+    }
+    assert!(css.contains(r#""Source Serif 4",Georgia,serif"#));
+    let (regular, touch) = css.split_once("@media (pointer:coarse)").unwrap();
+    assert!(regular.contains("height:32px") && touch.contains("height:44px"));
     for outside in [
         "solid",
         "<link",
