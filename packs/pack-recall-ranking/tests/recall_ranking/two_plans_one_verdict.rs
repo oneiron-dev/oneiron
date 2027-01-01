@@ -11,14 +11,12 @@ use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_experiment_loop::forms::{self as xp, AxisKind, VerdictWord};
 use pack_experiment_loop::{keys as loop_keys, verbs as loop_verbs};
-use pack_recall_ranking::forms::{
-    ArmRows, AskArgs, Clock, QuestionKept, QuestionPutArgs, TimeWindow, VersionNamed, axes,
-};
+use pack_recall_ranking::forms::{ArmRows, QuestionKept, QuestionPutArgs, VersionNamed, axes};
 use pack_recall_ranking::plan::Plan;
-use pack_recall_ranking::{PACK, body, declaration, keys, kinds, verbs, words};
+use pack_recall_ranking::{PACK, keys, kinds, verbs, words};
 use proofs_host::linking_pack::{WALK, link, linking, node};
 use proofs_host::openings::overlaid;
-use proofs_host::{Build, LetIn, Reach, Vault, decode, done, refused};
+use proofs_host::{LetIn, Reach, Vault, decode, done, refused};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -38,16 +36,7 @@ fn opened_for_campaigns() -> Vault {
             })
         })
     });
-    let packs = [
-        declaration(),
-        pack_experiment_loop::declaration(),
-        pack_tasks::declaration(),
-        proofs_test_client::declaration(),
-        pack_code_mode::declaration(),
-        links.clone(),
-    ];
-    let build = Build::default()
-        .with_pack(declaration(), body())
+    let build = recall_build()
         .with_pack(
             pack_experiment_loop::declaration(),
             pack_experiment_loop::body(),
@@ -59,13 +48,9 @@ fn opened_for_campaigns() -> Vault {
         )
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
         .with_pack(links, finds_nothing);
-    let mut vault = program_vault(build, &packs);
+    let mut vault = program_vault(build);
     vault.never_ask_for_reversible_work();
     vault
-}
-
-fn by_words() -> Value {
-    json!({ "read": "recall.arm.words" })
 }
 
 fn cut(rows: Value) -> Value {
@@ -147,10 +132,10 @@ impl Bed {
         let one = keep(&mut vault, "where was the kestrel", &of_open, home());
 
         vault.machine.at(TODAY);
-        let words = plan("words alone", json!([by_words()]), cut(json!(3)));
+        let words = plan("words alone", json!([read_words()]), cut(json!(3)));
         let first = save(&mut vault, None, words);
         let walk = json!({ "read": "recall.arm.walk" });
-        let links = plan("links too", json!([by_words(), walk]), cut(json!(3)));
+        let links = plan("links too", json!([read_words(), walk]), cut(json!(3)));
         let second = save(&mut vault, Some(first.plan), links);
 
         vault.put_setting(loop_keys::CONFIRM_MIN_FAMILIES, Set::Int(2));
@@ -273,7 +258,7 @@ fn both_versions_answer_the_same_sealed_questions_and_one_verdict_says_which_is_
     );
     let choose = |bed: &mut Bed, version: &VersionNamed| {
         let pinned = format!("{}/{}", version.plan.to_hex(), version.version.to_hex());
-        let plans = Set::Map([("medium".into(), Set::Text(pinned))].into());
+        let plans = effort_plan("medium", pinned);
         bed.vault.put_setting(keys::EFFORT_PLANS, plans);
     };
     let otter = |bed: &mut Bed| {
@@ -312,7 +297,7 @@ fn a_version_whose_program_fails_on_one_question_has_no_verdict() {
         if (question.includes('wagtail') || input.includes('ledger')) throw new Error('no');
         finish(JSON.stringify({ operations: [{ Cut: { rows: 3 } }], next: 'Return' }));";
     let program = json!({ "Program": { "code": code } });
-    let program = plan("by a program", json!([by_words()]), program);
+    let program = plan("by a program", json!([read_words()]), program);
     let third = save(&mut bed.vault, Some(first.plan), program);
     let goal = [
         (axes::FOUND, AxisKind::Primary),
@@ -343,7 +328,7 @@ fn a_leg_of_another_packs_read_is_measured_once_the_owner_gave_that_read() {
     let mut bed = Bed::new();
     let first = bed.first.clone();
     let their_read = json!({ "read": WALK, "named": "theirs" });
-    let legs = json!([by_words(), their_read]);
+    let legs = json!([read_words(), their_read]);
     let third = save(
         &mut bed.vault,
         Some(first.plan),
@@ -370,7 +355,7 @@ fn a_leg_of_another_packs_read_is_measured_once_the_owner_gave_that_read() {
 fn only_a_saved_version_of_the_plan_becomes_a_candidate() {
     let mut bed = Bed::new();
     let first = bed.first.clone();
-    let another = plan("another", json!([by_words()]), cut(json!(1)));
+    let another = plan("another", json!([read_words()]), cut(json!(1)));
     let another = save(&mut bed.vault, None, another);
     let campaign = bed.campaign(&first, &[(axes::FOUND, AxisKind::Primary)]);
     for change in [None, Some(another.row), Some(bed.goal.clone())] {
@@ -404,7 +389,7 @@ fn a_question_kept_in_a_project_is_asked_under_the_settings_in_force_there() {
     bed.vault.done_or_confirmed(set, &SET);
 
     let first = bed.first.clone();
-    let as_many = plan("as many as set", json!([by_words()]), cut(Value::Null));
+    let as_many = plan("as many as set", json!([read_words()]), cut(Value::Null));
     let third = save(&mut bed.vault, Some(first.plan), as_many);
     let development = xp::CasePurpose::Development;
     let cohort = cases(&mut bed.vault, &first.row, development, &[question]);
@@ -419,26 +404,12 @@ fn a_kept_question_and_what_was_served_for_it_are_served_by_no_ask_and_go_with_a
     let (first, second) = (bed.first.clone(), bed.second.clone());
     let candidate = bed.against(&first, &second);
     let ours = [kinds::QUESTION, kinds::QUESTION_ANSWER];
-    let window = Some(TimeWindow {
-        from_ms: Some(TODAY - 31 * DAY),
-        until_ms: Some(TODAY + DAY),
-        clock: Clock::Learned,
-    });
-    let kestrel = || AskArgs {
-        rows: Some(100),
-        ..light("where was the kestrel")
-    };
-    let asks = [
-        kestrel(),
-        AskArgs {
-            window,
-            ..kestrel()
-        },
-        AskArgs {
-            kinds: ours.to_vec(),
-            ..kestrel()
-        },
-    ];
+    let asks = candidate_probes(
+        "where was the kestrel",
+        100,
+        TODAY - 31 * DAY,
+        ours.to_vec(),
+    );
     let served = |bed: &mut Bed| {
         let replies = asks.each_ref().map(|args| ask(&mut bed.vault, args));
         replies.map(|reply| {

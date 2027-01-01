@@ -12,11 +12,9 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::ByClocks;
-use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::memory::{
-    EntityBody, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf,
-    TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WordCorpusStats, WriteContext,
+    ByClocks, EntityBody, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen,
+    SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WordCorpusStats, WriteContext, WriterClass,
 };
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
@@ -25,7 +23,7 @@ use core_pack_api::{
 };
 use core_pack_api::{ActInput, ViewRead};
 use proofs_host::{decode, models::Rows, openings::at};
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
@@ -55,17 +53,16 @@ pub(super) fn wire(
     Ok(answer.output)
 }
 
-pub(super) fn read(
-    verb: Name,
-    cx: &ActContext,
+pub(super) fn try_ask(
+    ctx: &ActContext,
     core: &dyn CoreCalls,
-    input: &impl serde::Serialize,
+    args: &AskArgs,
 ) -> Result<Reply, Refusal> {
-    wire(verb, cx, core, input).map(|out| decode(&out))
+    wire(verbs::ASK, ctx, core, args).map(|out| decode(&out))
 }
 
 pub(super) fn ask(ctx: &ActContext, core: &dyn CoreCalls, args: &AskArgs) -> Reply {
-    read(verbs::ASK, ctx, core, args).unwrap()
+    try_ask(ctx, core, args).unwrap()
 }
 
 pub(super) fn step(
@@ -74,7 +71,8 @@ pub(super) fn step(
     handle: Option<Vec<u8>>,
     step: Step,
 ) -> Reply {
-    read(verbs::STEP, ctx, core, &StepArgs { handle, step }).unwrap()
+    let bytes = wire(verbs::STEP, ctx, core, &StepArgs { handle, step }).unwrap();
+    decode(&bytes)
 }
 
 fn keys(reply: &Reply) -> Vec<&RowKey> {
@@ -326,7 +324,7 @@ pub(super) fn cx() -> ActContext {
     }
 }
 
-fn light(question: &str) -> AskArgs {
+pub(super) fn light(question: &str) -> AskArgs {
     AskArgs {
         question: question.into(),
         effort: Some("light".into()),
@@ -341,10 +339,10 @@ fn rows_of(name: &str, count: u32, words: &str) -> Vec<(RowKey, Row)> {
         .collect()
 }
 
-fn passage_settings() -> ActContext {
+fn passage_settings(tokens: i64) -> ActContext {
     let mut act = cx();
     act.settings
-        .insert(crate::keys::PASSAGE_TOKENS, Value::Int(256));
+        .insert(crate::keys::PASSAGE_TOKENS, Value::Int(tokens));
     act
 }
 
@@ -372,15 +370,19 @@ fn learned_window() -> AskArgs {
     }
 }
 
-fn plan(rounds: serde_json::Value) -> PlanAsked {
+fn plan(rounds: Json) -> PlanAsked {
     serde_json::from_value(json!({"Written":{"name":"mine","rounds":rounds}})).unwrap()
 }
 
-fn once(leg: serde_json::Value) -> PlanAsked {
-    plan(json!([round(json!([leg]), json!("Return"))]))
+fn once(leg: Json) -> PlanAsked {
+    plan(single_round(json!([leg])))
 }
 
-fn round(legs: serde_json::Value, next: serde_json::Value) -> serde_json::Value {
+fn single_round(legs: Json) -> Json {
+    json!([round(legs, json!("Return"))])
+}
+
+fn round(legs: Json, next: Json) -> Json {
     json!({"gather":legs,"process":{"Fixed":{"operations":[],"next":next}}})
 }
 
@@ -534,11 +536,11 @@ fn an_ask_its_budget_cuts_reads_and_packs_no_further_than_fills_it() {
         assert_eq!(core.made_ready.get(), prepared);
         reply
     };
-    let act = passage_settings();
+    let act = passage_settings(256);
     for (fit, searches, prepared) in [(40, &[80][..], 41), (100, &[80, 320], 80 + 101)] {
         let budget = fit as u64 * tokens(&words);
         let entry = ("default".into(), Value::Int(budget as i64));
-        let mut limited = passage_settings();
+        let mut limited = act.clone();
         limited
             .settings
             .insert(crate::keys::READER_BUDGET, Value::Map([entry].into()));
@@ -577,7 +579,7 @@ fn matches_leave_room_only_for_deeper_time_reads() {
         (17, "a heron", far_deeper.clone(), 1_000),
         (3, "a heron", far_deeper, 1_000),
     ] {
-        let act = passage_settings();
+        let act = passage_settings(256);
         let core = Records {
             unmatched: rows_of("no match", 1_500, "a mill"),
             ..Records::new(rows_of("a match", matches, words))
@@ -592,11 +594,11 @@ fn matches_leave_room_only_for_deeper_time_reads() {
     }
 }
 
-fn key(name: &[u8]) -> RowKey {
+pub(super) fn key(name: &[u8]) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, id(name))
 }
 
-fn message(turn: &RowKey, text: &str) -> Row {
+pub(super) fn message(turn: &RowKey, text: &str) -> Row {
     entity(
         MESSAGE,
         text,
@@ -634,38 +636,32 @@ fn a_message_folds_only_when_its_turn_is_eligible() {
             writer_classes: by.map(|c| vec![c]),
             ..light("heron")
         };
-        let reply = core.ask(&args);
-        assert_eq!(keys(&reply), [expected]);
-        let matching = |r: &Reply| {
-            r.rows[0]
-                .parts
-                .iter()
-                .any(|p| p.signal == Signal::Words && p.value == 1.)
+        let check = |query: &AskArgs, served: Option<&RowKey>| {
+            let reply = core.ask(query);
+            assert!(keys(&reply).into_iter().eq(served), "{query:?}: {reply:?}");
+            if served.is_some() {
+                let parts = &reply.rows[0].parts;
+                assert!(
+                    parts
+                        .iter()
+                        .any(|p| p.signal == Signal::Words && p.value == 1.)
+                );
+            }
         };
-        assert!(matching(&reply));
-        let turns = core.ask(&AskArgs {
+        check(&args, Some(expected));
+        let turns = AskArgs {
             kinds: vec![Name::new(TURN)],
             ..args.clone()
-        });
-        assert!(
-            keys(&turns)
-                .into_iter()
-                .eq((expected == &turn).then_some(&turn))
-        );
-        if expected == &turn {
-            assert!(matching(&turns));
-        }
+        };
+        check(&turns, (expected == &turn).then_some(&turn));
         if given {
             let seeded = core.ask(&AskArgs {
                 plan: Some(seed.clone()),
                 rows: Some(20),
                 ..args
             });
-            assert!(
-                keys(&seeded)
-                    .into_iter()
-                    .eq((expected == &msg).then_some(&msg))
-            );
+            let remaining = (expected == &msg).then_some(&msg);
+            assert!(keys(&seeded).into_iter().eq(remaining));
         }
     }
 
@@ -687,20 +683,21 @@ fn a_message_folds_only_when_its_turn_is_eligible() {
     assert_eq!(keys(&core.ask(&args)), [&note]);
 }
 
+fn messages(turn: &RowKey, text: &str) -> Records {
+    let row = message(turn, text);
+    let hits = (0..100_u32)
+        .map(|n| (key(&n.to_be_bytes()), row.clone()))
+        .collect();
+    Records::new(hits)
+}
+
 #[test]
 fn messages_of_one_turn_do_not_fill_the_word_read() {
     let turn = key(b"turn");
-    let mut hits: Vec<_> = (0..100_u32)
-        .map(|n| (key(&n.to_be_bytes()), message(&turn, "a heron")))
-        .collect();
+    let mut core = messages(&turn, "a heron");
     let record = Records::of(1).hits.pop().unwrap();
-    hits.push(record.clone());
-    let given = [(turn, entity(TURN, "the turn", &[]))].into();
-    let core = Records {
-        given,
-        hits,
-        ..Default::default()
-    };
+    core.hits.push(record.clone());
+    core.given.insert(turn, entity(TURN, "the turn", &[]));
     let reply = core.ask(&light("heron"));
     assert_eq!(core.searches.into_inner(), [80, 160]);
     assert!(keys(&reply).contains(&&record.0));
@@ -838,7 +835,7 @@ fn words_stopped_at(at_most: u32) -> Why {
     Why::ReadCeiling { read, at_most }
 }
 
-fn by_rounds(rounds: serde_json::Value, deadline_ms: Option<u64>) -> crate::forms::Reply {
+fn by_rounds(rounds: Json, deadline_ms: Option<u64>) -> Reply {
     let mut rows = rows_of("hit", 330, "a heron");
     for (_, row) in &mut rows[..3] {
         *row = entity("memory.entity", "a heron", &[("speaker", "user".into())]);
@@ -857,7 +854,7 @@ fn by_rounds(rounds: serde_json::Value, deadline_ms: Option<u64>) -> crate::form
     core.ask(&asked)
 }
 
-fn finds(reply: &crate::forms::Reply) -> Vec<(&str, u32)> {
+fn finds(reply: &Reply) -> Vec<(&str, u32)> {
     let ran = reply.plan.as_ref().expect("the plan handed in");
     let finds = ran.legs.iter().map(|made| (made.leg.as_str(), made.hits));
     finds.collect()
@@ -869,7 +866,6 @@ fn only_the_leg_that_retries_can_clear_its_read_ceiling() {
     let ranked = "recall.arm.ranked";
     let constrained = json!({"read": words, "fields": {"speaker": "user"}});
     let other = json!({"read": words});
-    let single = |legs| json!([round(legs, json!("Return"))]);
     let named = json!([
         {"read": words, "rows": 5, "named": "a", "fields": {"speaker": "user"}},
         {"read": words, "named": "b"}
@@ -880,9 +876,9 @@ fn only_the_leg_that_retries_can_clear_its_read_ceiling() {
     ]);
     let both = json!([{"read": ranked, "fields": {"speaker": "user"}}, other]);
     for (rounds, first, second) in [
-        (single(named), "a", "b"),
+        (single_round(named), "a", "b"),
         (across, words, words),
-        (single(both), ranked, words),
+        (single_round(both), ranked, words),
     ] {
         let reply = by_rounds(rounds, None);
         assert_eq!(
@@ -898,7 +894,7 @@ fn only_the_leg_that_retries_can_clear_its_read_ceiling() {
         "read": ranked, "fields": {"speaker": "user"}, "with": {"tokens": "1"}
     });
     for leg in [constrained, retried] {
-        let reply = by_rounds(single(json!([leg])), None);
+        let reply = by_rounds(single_round(json!([leg])), None);
         assert!(finds(&reply).len() > 1);
         assert_eq!((reply.mark, reply.why), (Mark::Full, vec![]));
     }
@@ -911,7 +907,7 @@ fn a_leg_the_deadline_keeps_from_being_made_again_keeps_its_ceiling() {
         { "read": "recall.arm.words", "named": "b", "fields": { "speaker": "user" } }
     ]);
 
-    let reply = by_rounds(json!([round(legs, json!("Return"))]), Some(5));
+    let reply = by_rounds(single_round(legs), Some(5));
     assert_eq!(finds(&reply), [("a", 80), ("b", 3), ("a", 320)]);
     let why = vec![words_stopped_at(320), Why::Deadline { deadline_ms: 5 }];
     assert_eq!((reply.mark, reply.why), (Mark::Partial, why));
@@ -967,22 +963,10 @@ fn a_plan_past_its_deadline_makes_no_more_reads_and_is_partial() {
 fn late_reads_never_retry_and_limit_passages_by_bytes() {
     let field = "Water stood in the lower field. ".repeat(60);
     let said = format!("{field}We saw a heron. {field}");
-    let turn = key(b"turn");
-    let hits = (0..100_u32)
-        .map(|n| (key(&n.to_be_bytes()), message(&turn, &said)))
-        .collect();
-    let core = Records::new(hits).timed(5_000, 0);
-    let mut act = cx();
-    act.settings
-        .insert(crate::keys::PASSAGE_TOKENS, Value::Int(64));
-    let reply = ask(
-        &act,
-        &core,
-        &AskArgs {
-            deadline_ms: Some(1),
-            ..light("heron")
-        },
-    );
+    let core = messages(&key(b"turn"), &said).timed(5_000, 0);
+    let mut args = light("heron");
+    args.deadline_ms = Some(1);
+    let reply = ask(&passage_settings(64), &core, &args);
     assert_eq!(core.searches.into_inner(), [80]);
     assert!(reply.mark == Mark::Partial && !reply.rows.is_empty());
     for row in reply.rows {
@@ -1085,7 +1069,7 @@ fn a_vector_is_read_of_each_row_served_and_of_no_other() {
     }
 }
 
-fn run_plan(rounds: serde_json::Value, args: AskArgs) -> (Result<Reply, Refusal>, Records) {
+fn run_plan(rounds: Json, args: AskArgs) -> (Result<Reply, Refusal>, Records) {
     let mut core = Records::of(3);
     core.embedded = Some(RefCell::default());
     core.clock = Some(Box::new(|v| v.memory_calls.get() * 1_000));
@@ -1094,28 +1078,25 @@ fn run_plan(rounds: serde_json::Value, args: AskArgs) -> (Result<Reply, Refusal>
         plan: Some(plan(rounds)),
         ..args
     };
-    (read(verbs::ASK, &cx(), &core, &args), core)
+    (try_ask(&cx(), &core, &args), core)
 }
 
 #[test]
 fn a_plan_that_does_not_hold_together_is_refused_with_its_round_and_its_reason_and_nothing_is_read()
 {
-    let words = || json!({ "read": "recall.arm.words" });
-    let walk = |links: &str| json!({ "read": "recall.arm.walk", "with": { "links": links } });
-    let (again, ends) = (|| json!({ "Again": {} }), || json!("Return"));
-    let twice = [
-        round(json!([words()]), again()),
-        round(json!([words(), words()]), ends()),
-    ];
+    let words = json!({ "read": "recall.arm.words" });
+    let bad_walk = json!({ "read": "recall.arm.walk", "with": { "links": "three" } });
+    let first = round(json!([words]), json!({ "Again": {} }));
+    let duplicate = round(json!([words, words]), json!("Return"));
     for (rounds, said) in [
-        (json!(twice), "round 2: two legs are named recall.arm.words"),
         (
-            json!([round(json!([words()]), again())]),
-            "round 1: the last round goes again",
+            json!([first, duplicate]),
+            "round 2: two legs are named recall.arm.words",
         ),
+        (json!([first]), "round 1: the last round goes again"),
         (json!([]), "at least one round"),
         (
-            json!([round(json!([walk("three")]), ends())]),
+            single_round(json!([bad_walk])),
             "round 1: the leg recall.arm.walk: links",
         ),
     ] {
@@ -1169,14 +1150,11 @@ fn past_the_deadline_no_leg_and_no_program_starts_and_the_efforts_own_operations
 
 #[test]
 fn a_leg_reads_by_the_vector_the_vaults_embedder_makes_of_its_words() {
-    let leg = |named: &str, question: serde_json::Value| {
-        let read = "recall.arm.vector";
-        json!({ "read": read, "named": named, "question": question })
-    };
+    let read = "recall.arm.vector";
     let legs = json!([
-        leg("the ask's", json!(null)),
-        leg("own", json!("otter")),
-        leg("again", json!("otter"))
+        { "read": read, "named": "the ask's", "question": null },
+        { "read": read, "named": "own", "question": "otter" },
+        { "read": read, "named": "again", "question": "otter" }
     ]);
     let given = AskArgs {
         vector: Some(vec![0.5]),
@@ -1190,12 +1168,9 @@ fn a_leg_reads_by_the_vector_the_vaults_embedder_makes_of_its_words() {
         ),
         (given, vec![], vec!["the ask's"]),
     ] {
-        let (reply, core) = run_plan(json!([round(legs.clone(), json!("Return"))]), args);
+        let (reply, core) = run_plan(single_round(legs.clone()), args);
         let ran = reply.expect("a reply").plan.expect("the plan handed in");
-        let legs: Vec<&str> = ran.legs.iter().map(|made| made.leg.as_str()).collect();
-        assert_eq!(
-            (core.embedded.unwrap().into_inner(), legs),
-            (embedded.into_iter().map(String::from).collect(), made)
-        );
+        assert_eq!(core.embedded.unwrap().into_inner(), embedded);
+        assert!(ran.legs.iter().map(|leg| leg.leg.as_str()).eq(made));
     }
 }

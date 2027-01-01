@@ -17,9 +17,9 @@ use pack_recall_ranking::forms::{
 };
 use pack_recall_ranking::plan::{NotRun, Span};
 use pack_recall_ranking::turn_fold::{MESSAGE, TURN};
-use pack_recall_ranking::{arms, body, declaration, words};
+use pack_recall_ranking::{arms, words};
 use proofs_host::linking_pack::{WALK, linking};
-use proofs_host::{Build, Reach, Steered, Steps, Vault, holds};
+use proofs_host::{Reach, Steered, Steps, Vault, holds};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -66,15 +66,10 @@ fn talk() -> Declaration {
 fn opened_with_talk() -> (Vault, Steps) {
     let steps = Steps::default();
     let (links, their_body) = linking();
-    let build = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(links.clone(), Steered::new(their_body, steps.clone()))
+    let build = recall_build()
+        .with_pack(links, Steered::new(their_body, steps.clone()))
         .with_declaration(talk());
-    let mut vault = Vault::open(build);
-    for pack in [declaration(), links, talk()] {
-        vault.install(&pack);
-    }
-    (vault, steps)
+    (installed(build), steps)
 }
 
 fn says(vault: &mut Vault, origin: &str, words: &str, of: Option<&RowKey>, place: Place) -> RowKey {
@@ -398,6 +393,14 @@ fn recall_ask_renders_all_five_formats_and_preserves_critical_rows() {
     }
 }
 
+fn ordered_walk(order: &Value, reader_tokens: u64) -> AskArgs {
+    let process = json!([{ "Order": { "rows": order } }]);
+    AskArgs {
+        reader_tokens: Some(reader_tokens),
+        ..by("", once(json!([{ "read": WALK }]), process))
+    }
+}
+
 #[test]
 fn the_part_an_arm_found_and_the_part_an_order_says_are_served_and_counted() {
     let (mut vault, steps) = opened_with_an_arm();
@@ -410,16 +413,9 @@ fn the_part_an_arm_found_and_the_part_an_order_says_are_served_and_counted() {
         { "row": 0, "score": 1 },
         { "row": 1, "score": 0.5, "span": span_of(&text, gate) }
     ]);
-    let process = json!([{ "Order": { "rows": order } }]);
-    let asked = by("", once(json!([{ "read": WALK }]), process));
     let mut asks = |reader_tokens: usize| {
         hands_in(&steps, &[(&one, found), (&other, found)]);
-        let reader_tokens = Some(reader_tokens as u64);
-        let asked = AskArgs {
-            reader_tokens,
-            ..asked.clone()
-        };
-        ask(&mut vault, &asked)
+        ask(&mut vault, &ordered_walk(&order, reader_tokens as u64))
     };
     let tokens = |text: &str| tiktoken_rs::o200k_base_singleton().count_ordinary(text);
     let of_both = tokens(weir) + tokens(gate);
@@ -473,12 +469,7 @@ fn a_row_with_a_span_that_is_no_part_of_its_text_is_served_by_the_passage_rule()
     let mut asks = |of_the_arm: Option<Span>, of_an_order: Option<Span>| {
         hands_in(&steps, &[(&row, of_the_arm)]);
         let order = json!([{ "row": 0, "score": 1, "span": of_an_order }]);
-        let process = json!([{ "Order": { "rows": order } }]);
-        let asked = AskArgs {
-            reader_tokens: Some(60),
-            ..by("", once(json!([{ "read": WALK }]), process))
-        };
-        ask(&mut vault, &asked)
+        ask(&mut vault, &ordered_walk(&order, 60))
     };
     let by_the_rule = asks(None, None);
     let [passage] = texts(&by_the_rule)[..] else {
@@ -708,14 +699,10 @@ fn an_arm_is_asked_on_past_every_message_of_the_turn_it_is_asked_from() {
 fn a_program_makes_the_span_of_the_part_it_means_whatever_the_text() {
     let steps = Steps::default();
     let (links, their_body) = linking();
-    let build = Build::default()
-        .with_pack(declaration(), body())
+    let build = recall_build()
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
-        .with_pack(links.clone(), Steered::new(their_body, steps.clone()));
-    let mut vault = program_vault(
-        build,
-        &[declaration(), pack_code_mode::declaration(), links],
-    );
+        .with_pack(links, Steered::new(their_body, steps.clone()));
+    let mut vault = program_vault(build);
     vault.machine.at(TODAY);
     let seen = "a heron at noon, by the weir";
     let rows = [

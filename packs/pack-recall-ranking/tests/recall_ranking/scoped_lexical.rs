@@ -3,7 +3,6 @@ use crate::memory::record_input;
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::base::{Id, Purpose};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::{memory::Source, scope::Place, store::RowKey};
 use core_secret::KeyHandle;
 use pack_recall_ranking::forms::{AskArgs, Clock, Mark, Read, Reply, ServedText, TimeWindow, Why};
@@ -593,10 +592,9 @@ fn v2_gathers_but_does_not_serve_zero_evidence_neighbors() {
         }
         doc(&mut v, 2, mate, body, &fields);
         let args = if setting {
-            let entry = Value::Text(format!("shipped:{V2}"));
             v.put_setting(
                 keys::EFFORT_PLANS,
-                Value::Map([("light".into(), entry)].into()),
+                effort_plan("light", format!("shipped:{V2}")),
             );
             light(query_text)
         } else {

@@ -1,11 +1,13 @@
 //! The old engine's 490 replies pin the compiled wire bytes and every read in order.
 //! These fixtures predate the new defaults for rows (then 20) and evidence floors.
 
-use super::stand_in_tests::{Records, cx, entity, id, place, read_limit, stamp, wire};
+use super::stand_in_tests::{
+    Records, cx, entity, id, key, message, place, read_limit, stamp, wire,
+};
 use crate::forms::{AskArgs, Clock, Read, Step, StepArgs, TimeWindow, Why};
+use crate::turn_fold::MESSAGE;
 use crate::{FLOOR_STRONG, FLOOR_WEAK, floor_pair, keys, verbs};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::document::{DocumentId, DocumentRead, Version};
@@ -97,42 +99,33 @@ pub(super) struct Vault {
 }
 
 impl Vault {
-    fn of(rows: Vec<(String, RowKey, Row)>) -> Vault {
-        let mut vault = Self::default();
-        for (name, key, row) in rows {
-            vault.names.insert(key.clone(), name);
-            vault.core.given.insert(key, row);
-        }
-        vault
+    fn insert(&mut self, (name, key, row): (String, RowKey, Row)) {
+        self.names.insert(key.clone(), name);
+        self.core.given.insert(key, row);
     }
 
     pub(super) fn small() -> Vault {
-        let mut rows = Vec::new();
+        let mut vault = Self::default();
         for line in RECORDS.lines() {
             let [name, hours, text] = parts(line);
-            rows.push(record(name, "memory.record", hours, text));
+            vault.insert(record(name, "memory.record", hours.parse().unwrap(), text));
         }
-        // One of another world: the rows nearest now are those of the worlds the matches stand in.
-        rows[6].2.place = Place::whole_world(id(b"another world"));
+        // Rows nearest now come only from the worlds that hold matches.
+        let away = vault.key("r6");
+        vault.core.given.get_mut(&away).unwrap().place = Place::whole_world(id(b"another world"));
         for line in ENTITIES.lines() {
             let [name, kind, hours, turn, label] = parts(line);
-            let turn = [("turn", hex::encode(&id(turn.as_bytes()).to_stored()))];
-            let fields = if kind == "talk.message" {
-                &turn[..]
+            let mut row = if kind == MESSAGE {
+                message(&key(turn.as_bytes()), label)
             } else {
-                &[]
+                entity(kind, label, &[])
             };
-            let mut row = entity(kind, label, fields);
-            row.stamp.when = hours_ago(hours);
-            rows.push((
-                name.into(),
-                RowKey::by_id(TABLE_ENTITY, id(name.as_bytes())),
-                row,
-            ));
+            row.stamp.when = hours_ago(hours.parse().unwrap());
+            vault.insert((name.into(), key(name.as_bytes()), row));
         }
-        rows.extend(CLAIMS.lines().map(claim));
-
-        let mut vault = Vault::of(rows);
+        for line in CLAIMS.lines() {
+            vault.insert(claim(line));
+        }
         vault.words = vault.hits(WORDS);
         vault.near = vault.hits(NEAR);
         vault.faint = vault.hits(FAINT);
@@ -156,25 +149,14 @@ impl Vault {
     }
 
     fn crowd() -> Vault {
-        let kind = |n: u64| if n % 100 == 99 { "x.rare" } else { "x.other" };
-        let row = |n: u64| {
-            record(
-                &format!("n{n}"),
-                kind(n),
-                &(40 * 24 + n).to_string(),
-                "a heron",
-            )
-        };
-        let rows: Vec<_> = (0..1_300).map(row).collect();
-        let words = rows
-            .iter()
-            .enumerate()
-            .map(|(n, (_, key, _))| (key.clone(), (2_000 - n) as f32))
-            .collect();
-        Vault {
-            words,
-            ..Vault::of(rows)
+        let mut vault = Self::default();
+        for n in 0..1_300 {
+            let kind = if n % 100 == 99 { "x.rare" } else { "x.other" };
+            let row = record(&format!("n{n}"), kind, 40 * 24 + n, "a heron");
+            vault.words.push((row.1.clone(), (2_000 - n) as f32));
+            vault.insert(row);
         }
+        vault
     }
 
     pub(super) fn key(&self, name: &str) -> RowKey {
@@ -205,42 +187,34 @@ impl Vault {
     }
 
     fn selected(&self, table: &Name, filter: &Filter) -> Vec<Seen> {
-        let of_table = self
-            .core
+        self.core
             .given
             .iter()
-            .filter(|(key, _)| key.table == *table);
-        let seen = |(key, row): (&RowKey, &Row)| Seen {
-            key: key.clone(),
-            row: row.clone(),
-        };
-        of_table
-            .filter(|(_, row)| filter.selects(row))
-            .map(seen)
+            .filter(|(key, row)| key.table == *table && filter.selects(row))
+            .map(|(key, row)| Seen {
+                key: key.clone(),
+                row: row.clone(),
+            })
             .collect()
     }
 
     fn reads(&self) -> String {
         let asked = self.asked.borrow();
-        let mut kinds: Vec<(&str, Vec<&str>)> = Vec::new();
-        for (read, of) in asked.iter() {
-            match (kinds.last_mut(), of) {
-                (Some((last, rows)), Some(of)) if last == read => rows.push(of),
-                _ => kinds.push((read.as_str(), of.iter().map(String::as_str).collect())),
-            }
-        }
-        let written = |(read, rows): &(&str, Vec<&str>)| {
+        let groups = asked.chunk_by(|a, b| a.0 == b.0 && b.1.is_some());
+        let mut reads = Vec::new();
+        for group in groups {
+            let mut text = group[0].0.clone();
+            let rows: Vec<_> = group.iter().filter_map(|(_, row)| row.as_deref()).collect();
             let index = |name: &str| name[1..].parse::<u32>().unwrap();
-            let mut text = (*read).to_owned();
             for run in rows.chunk_by(|a, b| a[..1] == b[..1] && index(a) + 1 == index(b)) {
                 text.push_str(&format!(" {}", run[0]));
                 if let [_, .., last] = run {
                     text.push_str(&format!("-{}", &last[1..]));
                 }
             }
-            text
-        };
-        kinds.iter().map(written).collect::<Vec<_>>().join("; ")
+            reads.push(text);
+        }
+        reads.join("; ")
     }
 }
 
@@ -249,11 +223,11 @@ fn parts<const N: usize>(line: &'static str) -> [&'static str; N] {
     parts.try_into().expect("a line of the vault")
 }
 
-fn hours_ago(hours: &str) -> Moment {
-    Moment(NOW - hours.parse::<u64>().expect("hours") * HOUR)
+fn hours_ago(hours: u64) -> Moment {
+    Moment(NOW - hours * HOUR)
 }
 
-fn row(kind: &'static str, hours: &str, body: &impl serde::Serialize) -> Row {
+fn row(kind: &'static str, hours: u64, body: &impl serde::Serialize) -> Row {
     Row::new(
         Name::new(kind),
         place(),
@@ -262,14 +236,18 @@ fn row(kind: &'static str, hours: &str, body: &impl serde::Serialize) -> Row {
     )
 }
 
-fn record(name: &str, kind: &'static str, hours: &str, text: &str) -> (String, RowKey, Row) {
+fn writer() -> Writer {
+    Writer {
+        id: id(b"member-a"),
+        class: WriterClass::Human,
+    }
+}
+
+fn record(name: &str, kind: &'static str, hours: u64, text: &str) -> (String, RowKey, Row) {
     let body = RecordBody {
         text: text.into(),
         fields: BTreeMap::new(),
-        writer: Writer {
-            id: id(b"member-a"),
-            class: WriterClass::Human,
-        },
+        writer: writer(),
         source: Source::Observed,
         level: 0,
         occurred: None,
@@ -301,10 +279,7 @@ fn claim(line: &'static str) -> (String, RowKey, Row) {
             until: day(until),
         },
         believed: Window::ALWAYS,
-        writer: Writer {
-            id: id(b"member-a"),
-            class: WriterClass::Human,
-        },
+        writer: writer(),
         source: Source::UserStated,
         level: 0,
         belief,
@@ -312,7 +287,7 @@ fn claim(line: &'static str) -> (String, RowKey, Row) {
         supersedes: None,
         replaced_by: None,
     };
-    let mut row = row("memory.claim", hours, &body);
+    let mut row = row("memory.claim", hours.parse().unwrap(), &body);
     if state == "unreadable" {
         row.body.clear();
     }

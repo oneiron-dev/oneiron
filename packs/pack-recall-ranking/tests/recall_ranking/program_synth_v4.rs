@@ -1,19 +1,18 @@
 //! Exercise opt-in fusion through the same Gate and reader grants as a normal ask.
 
 use crate::set_up::{
-    ask, ask_answer, ask_by, by_leg, elsewhere, home, indexed_records, light, medium, opened, ran,
-    record, record_at,
+    ask, ask_answer, ask_by, by_leg, effort_plan, elsewhere, home, indexed_records, installed,
+    light, medium, opened, ran, recall_build, record, record_at,
 };
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::CompiledBody;
-use core_pack_api::decls::setting::Value;
 use pack_recall_graph as graph;
 use pack_recall_physics as physics;
 use pack_recall_ranking::forms::{AskArgs, Reply};
 use pack_recall_ranking::plan::{PlanAsked, PlanRan};
-use pack_recall_ranking::{body, declaration, keys, words};
+use pack_recall_ranking::{keys, words};
 use proofs_host::openings::overlaid;
-use proofs_host::{Build, Vault, refused};
+use proofs_host::{Vault, refused};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -25,15 +24,10 @@ fn with_arms() -> Vault {
 }
 
 fn with_physics(physics_body: impl CompiledBody + Send + Sync + 'static) -> Vault {
-    let build = Build::default()
-        .with_pack(declaration(), body())
+    let build = recall_build()
         .with_pack(physics::declaration(), physics_body)
         .with_pack(graph::declaration(), graph::body());
-    let mut vault = Vault::open(build);
-    for pack in [declaration(), physics::declaration(), graph::declaration()] {
-        vault.install(&pack);
-    }
-    vault
+    installed(build)
 }
 
 fn query(question: &str) -> AskArgs {
@@ -93,11 +87,8 @@ fn without_optional_packs_words_rank_the_match_and_the_missing_reads_are_named()
                 .any(|missing| missing.step == name && missing.round == 1)
         );
     }
-    let entry = Value::Text(format!("shipped:{PLAN}"));
-    vault.put_setting(
-        keys::EFFORT_PLANS,
-        Value::Map([("medium".into(), entry)].into()),
-    );
+    let plans = effort_plan("medium", format!("shipped:{PLAN}"));
+    vault.put_setting(keys::EFFORT_PLANS, plans);
     let enabled = ask(&mut vault, &args);
     assert_eq!(enabled.plan.unwrap().name, PLAN);
     assert_eq!(enabled.rows[0].key, best);

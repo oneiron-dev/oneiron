@@ -1,14 +1,17 @@
 use crate::memory::{claim_input, entity, record_input};
 use core_gate::core_body::part_a::memory::{PUT_ENTITY, PUT_RECORD};
 use core_gate::types::CallAnswer;
+use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::memory::{EntityId, Source};
 use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{Answer, Declaration};
 use core_secret::KeyHandle;
 use pack_recall_ranking::forms::{
-    AskArgs, PlanSaveArgs, PlanSaved, Reply, Step, StepArgs, StoredVector, VersionNamed,
+    AskArgs, Clock, PlanSaveArgs, PlanSaved, Reply, Step, StepArgs, StoredVector, TimeWindow,
+    VersionNamed,
 };
 use pack_recall_ranking::plan::{LegMade, Plan, PlanRan};
 use pack_recall_ranking::{body, declaration, verbs};
@@ -27,28 +30,32 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
-pub fn opened() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
-    vault.install(&declaration());
+pub fn recall_build() -> Build {
+    Build::default().with_pack(declaration(), body())
+}
+
+pub fn installed(build: Build) -> Vault {
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
     vault
 }
 
+pub fn opened() -> Vault {
+    installed(recall_build())
+}
+
 pub fn timed_vault() -> Vault {
-    let build = Build::default().with_pack(declaration(), body());
-    let mut v = Vault::open(build.opening_with(|o| {
+    installed(recall_build().opening_with(|o| {
         o.ports.steady = Some(std::sync::Arc::new(proofs_host::MillisecondALook::default()));
-    }));
-    v.install(&declaration());
-    v
+    }))
 }
 
 pub fn opened_with_links() -> Vault {
     let (links, their_body) = proofs_host::linking_pack::linking();
-    let build = Build::default().with_pack(declaration(), body());
-    let mut vault = Vault::open(build.with_pack(links.clone(), their_body));
-    vault.install(&declaration());
-    vault.install(&links);
-    vault
+    installed(recall_build().with_pack(links, their_body))
 }
 
 pub fn return_walk(steps: &Steps, found: &impl serde::Serialize) {
@@ -74,11 +81,8 @@ pub fn opened_with_links_behind(steps: &Steps) -> Vault {
     let (links, their_body) = proofs_host::linking_pack::linking();
     let build = Build::default()
         .with_pack(declaration(), Steered::new(body(), steps.clone()))
-        .with_pack(links.clone(), Steered::new(their_body, steps.clone()));
-    let mut vault = Vault::open(build);
-    vault.install(&declaration());
-    vault.install(&links);
-    vault
+        .with_pack(links, Steered::new(their_body, steps.clone()));
+    installed(build)
 }
 
 // Fingerprint order fixes the tail positions. Every row needs real word postings.
@@ -173,7 +177,7 @@ pub fn ask_answer(
 pub fn at_home<T: serde::Serialize, O: serde::de::DeserializeOwned>(
     v: &mut Vault,
     who: Option<KeyHandle>,
-    verb: core_pack_api::base::register::Name,
+    verb: Name,
     args: &T,
 ) -> O {
     let answer = v.call(who, verb.clone(), at(home(), args), home());
@@ -338,11 +342,7 @@ pub fn withdraw(vault: &mut Vault, key: &RowKey) {
     );
 }
 
-pub fn set(
-    vault: &mut Vault,
-    key: core_pack_api::base::register::Name,
-    value: core_pack_api::decls::setting::Value,
-) {
+pub fn set(vault: &mut Vault, key: Name, value: Setting) {
     use core_gate::core_body::part_a::setting::SET;
     done(vault.set(None, key, value), &SET);
 }
@@ -372,9 +372,34 @@ pub fn ran(reply: &Reply) -> &PlanRan {
     reply.plan.as_ref().expect("expected plan details")
 }
 
+pub fn effort_plan(effort: &str, entry: impl Into<String>) -> Setting {
+    Setting::Map([(effort.into(), Setting::Text(entry.into()))].into())
+}
+
+// A saved plan or a measured question must stay out of every route into a result.
+pub fn candidate_probes(question: &str, rows: u32, since: u64, kinds: Vec<Name>) -> [AskArgs; 3] {
+    let mut plain = light(question);
+    plain.rows = Some(rows);
+    let mut by_time = plain.clone();
+    by_time.window = Some(TimeWindow {
+        from_ms: Some(since),
+        until_ms: Some(TODAY + DAY),
+        clock: Clock::Learned,
+    });
+    let by_kind = AskArgs {
+        kinds,
+        ..plain.clone()
+    };
+    [plain, by_time, by_kind]
+}
+
+pub fn read_words() -> Value {
+    json!({ "read": "recall.arm.words" })
+}
+
 pub fn words_plan(name: &str, rows: u32) -> Plan {
     let operation = json!({"Cut":{"rows":rows}});
-    let rounds = once(json!([{"read":"recall.arm.words"}]), json!([operation]));
+    let rounds = once(json!([read_words()]), json!([operation]));
     serde_json::from_value(json!({"name":name,"rounds":rounds})).unwrap()
 }
 
@@ -390,9 +415,9 @@ pub fn save_plan(
     decode::<PlanSaved>(&done(result, &verbs::PLAN_SAVE).0).saved
 }
 
-pub fn program_vault(build: Build, packs: &[Declaration]) -> Vault {
+pub fn program_vault(build: Build) -> Vault {
     use host_node::{forms::Forms, program::fenced_runner_with_forms};
-    let mut v = Vault::open(build.opening_with(|opening| {
+    installed(build.opening_with(|opening| {
         let core = core_gate::tables::core_decl().unwrap();
         let forms = Forms::of(
             &core,
@@ -400,11 +425,7 @@ pub fn program_vault(build: Build, packs: &[Declaration]) -> Vault {
             &[pack_recall_ranking::forms, pack_code_mode::forms],
         );
         opening.ports.runner = fenced_runner_with_forms(std::sync::Arc::new(forms));
-    }));
-    for pack in packs {
-        v.install(pack);
-    }
-    v
+    }))
 }
 
 pub fn put_turn(
@@ -453,12 +474,8 @@ pub fn single(question: &str, leg: Value, process: Value) -> AskArgs {
 }
 
 pub fn task() -> (Vault, RowKey, EntityId) {
-    let build = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(pack_tasks::declaration(), pack_tasks::body());
-    let mut vault = Vault::open(build);
-    vault.install(&declaration());
-    vault.install(&pack_tasks::declaration());
+    let build = recall_build().with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let mut vault = installed(build);
     let task = entity(pack_tasks::kinds::TASK, "survey", "Survey");
     let key: RowKey = vault.owner_at(PUT_ENTITY, &task, home());
     let entity = EntityId(Id::from_stored(&key.key).unwrap());

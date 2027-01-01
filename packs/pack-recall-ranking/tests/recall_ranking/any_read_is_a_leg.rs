@@ -118,18 +118,12 @@ fn opened_with_programs() -> (Vault, Planted) {
 fn opened_with_programs_behind(steps: &Steps) -> (Vault, Planted) {
     let planted = Planted::default();
     let (caller, calls) = calling_any([verbs::ASK, powers::READ]);
-    let packs = [
-        declaration(),
-        pack_code_mode::declaration(),
-        quotes(),
-        caller.clone(),
-    ];
     let build = Build::default()
         .with_pack(declaration(), Steered::new(body(), steps.clone()))
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
         .with_pack(quotes(), Quotes(planted.clone()))
         .with_pack(caller, calls);
-    let vault = program_vault(build, &packs);
+    let vault = program_vault(build);
     vault.machine.at(TODAY);
     (vault, planted)
 }
@@ -150,10 +144,6 @@ fn by_its_own_plan(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) ->
     }
 }
 
-fn read_words() -> Value {
-    json!({ "read": "recall.arm.words" })
-}
-
 fn quoting(verb: &Name) -> Value {
     json!({ "read": verb, "with": { "phrase": SIGNS } })
 }
@@ -170,12 +160,9 @@ fn not_run(step: &str, word: Name) -> NotRun {
     }
 }
 
-fn member(vault: &mut Vault, label: &str, may_find: bool) -> LetIn {
-    let who = vault.let_in(label, Some(home()));
-    if may_find {
-        let holder = Holder::person(who.person);
-        vault.give(holder, None, &[FIND], Reach::At(home()));
-    }
+fn finder(vault: &mut Vault) -> LetIn {
+    let who = vault.let_in("ida", Some(home()));
+    vault.give(Holder::person(who.person), None, &[FIND], Reach::At(home()));
     who
 }
 
@@ -189,8 +176,8 @@ fn a_read_of_another_pack_is_a_leg_for_whoever_may_ask_it() {
         &format!("the gate says {SIGNS}, and no more"),
     );
     record(&mut vault, "r3", "the barn says % and <~>");
-    let may = member(&mut vault, "ida", true);
-    let may_not = member(&mut vault, "olga", false);
+    let may = finder(&mut vault);
+    let may_not = vault.let_in("olga", Some(home()));
     let legs = json!([read_words(), quoting(&FIND)]);
     let args = by("heron", once(legs, json!([{ "Blend": {} }])));
 
@@ -224,7 +211,7 @@ fn a_key_an_arm_hands_in_gives_nobody_its_row() {
     let of_nothing = RowKey::new(TABLE_RECORD, vec![7; 16]);
     let handed_in = [&hidden, &withdrawn, &of_nothing].map(RowKey::clone);
     planted.lock().expect("no body runs").extend(handed_in);
-    let who = member(&mut vault, "ida", true);
+    let who = finder(&mut vault);
     let args = by("", once(json!([quoting(&FIND)]), json!([])));
 
     let asked = ask_by(&mut vault, Some(who.key), &args);
@@ -301,29 +288,18 @@ fn each_arm_of_the_pack_is_asked_by_itself() {
         ..ArmAsked::default()
     };
     let miller = RowKey::by_id(TABLE_ENTITY, somebody);
-    let served = ranked.rows.iter().map(|row| row.key.clone()).collect();
     for (arm, asked, found, stopped) in [
-        (
-            arms::WORDS,
-            of_heron.clone(),
-            vec![heron.clone(), note.clone()],
-            false,
-        ),
+        (arms::WORDS, of_heron.clone(), vec![&heron, &note], false),
         // No embedder is bound here, and nobody handed in a vector.
         (arms::VECTOR, of_heron.clone(), vec![], false),
-        (
-            arms::TIME,
-            in_window,
-            vec![barn.clone(), note.clone(), heron.clone()],
-            false,
-        ),
-        (arms::TIME, first, vec![heron.clone(), note.clone()], true),
-        (arms::WALK, from(&seen), vec![miller], false),
-        (arms::SOURCES, from(&note), vec![heron.clone()], false),
-        (arms::RANKED, of_heron, served, false),
+        (arms::TIME, in_window, vec![&barn, &note, &heron], false),
+        (arms::TIME, first, vec![&heron, &note], true),
+        (arms::WALK, from(&seen), vec![&miller], false),
+        (arms::SOURCES, from(&note), vec![&heron], false),
+        (arms::RANKED, of_heron, served(&ranked), false),
     ] {
         let rows: ArmRows = at_home(&mut vault, Some(ida.key), arm.clone(), &asked);
-        let keys: Vec<RowKey> = rows.rows.into_iter().map(|row| row.key).collect();
+        let keys: Vec<_> = rows.rows.iter().map(|row| &row.key).collect();
         assert_eq!((keys, rows.stopped_at_limit), (found, stopped), "{arm}");
     }
 
@@ -523,10 +499,6 @@ fn a_program_is_told_the_readers_budget_its_caller_said() {
     }
 }
 
-fn exactly(question: &str) -> AskArgs {
-    by_shipped("exact", question)
-}
-
 #[test]
 fn a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words() {
     let (mut vault, _) = opened_with_programs();
@@ -555,13 +527,13 @@ fn a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words() {
     vault.machine.at(TODAY);
 
     let quoted = format!("where is \"{path}\"?");
-    let reply = ask(&mut vault, &exactly(&quoted));
+    let reply = ask(&mut vault, &by_shipped("exact", &quoted));
     assert_eq!(served(&reply)[0], &exact, "{reply:?}");
     assert_eq!((reply.mark, &ran(&reply).not_run), (Mark::Full, &vec![]));
     let nowhere = "where is \"packs/pack-recall-ranking/src/body/legs.rs\"?";
     let own = by_its_own_plan(&mut vault, None, &medium(nowhere));
     assert!(!own.rows.is_empty(), "{own:?}");
-    let reply = ask(&mut vault, &exactly(nowhere));
+    let reply = ask(&mut vault, &by_shipped("exact", nowhere));
     let no_hit = [not_run("process", words::NO_EXACT_HIT)];
     assert_eq!(ran(&reply).not_run, no_hit);
     let own_plan_said = Reply {
@@ -588,7 +560,7 @@ fn text_without_spaces_is_found_to_the_letter_and_the_plan_says_which_comes_firs
     vault.machine.at(TODAY);
     let [oldest, other, newest] = &rows;
     let question = "「水車小屋の裏」には何がある?";
-    let reply = ask(&mut vault, &exactly(question));
+    let reply = ask(&mut vault, &by_shipped("exact", question));
     assert_eq!(served(&reply), [newest, oldest, other], "{reply:?}");
 
     let mut plan: Value =
@@ -749,7 +721,7 @@ fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
     let steps = Steps::default();
     let (mut vault, _) = opened_with_programs_behind(&steps);
     let heron = record(&mut vault, "r1", "a heron by the weir");
-    let words = json!({ "read": "recall.arm.words" });
+    let words = read_words();
     let vector = json!({ "read": "recall.arm.vector" });
     let ends = |legs: Value, next: &str| json!([round(legs, json!([]), json!(next))]);
     let goes_again = json!([
@@ -785,17 +757,17 @@ fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
     }
 }
 
+fn herons(vault: &mut Vault, count: usize) {
+    for n in 0..count {
+        record(vault, &format!("r{n}"), &format!("heron {n} by the weir"));
+    }
+}
+
 #[test]
 fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as_before() {
     let steps = Steps::default();
     let (mut vault, _) = opened_with_programs_behind(&steps);
-    for n in 0..5 {
-        record(
-            &mut vault,
-            &format!("r{n}"),
-            &format!("heron {n} by the weir"),
-        );
-    }
+    herons(&mut vault, 5);
     let plain = medium("heron 3");
     let named = ask(&mut vault, &by_shipped("unicode_v3", "heron 3"));
     assert_eq!((&*ran(&named).name, named.mark), ("unicode_v3", Mark::Full));
@@ -833,13 +805,7 @@ fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as
 #[test]
 fn the_steps_after_a_search_by_the_default_stay_on_it_and_the_setting_stands_before_it() {
     let (mut vault, _) = opened_with_programs();
-    for n in 0..6 {
-        record(
-            &mut vault,
-            &format!("r{n}"),
-            &format!("heron {n} by the weir"),
-        );
-    }
+    herons(&mut vault, 6);
     let args = AskArgs {
         rows: Some(2),
         ..medium("heron")
@@ -851,11 +817,8 @@ fn the_steps_after_a_search_by_the_default_stay_on_it_and_the_setting_stands_bef
         ..of_effort(Effort::Medium).clone()
     };
     let saved = save_plan(&mut vault, None, None, plan, home());
-    let entry = Set::Text(saved.plan.to_hex());
-    vault.put_setting(
-        keys::EFFORT_PLANS,
-        Set::Map([("medium".into(), entry)].into()),
-    );
+    let plans = effort_plan("medium", saved.plan.to_hex());
+    vault.put_setting(keys::EFFORT_PLANS, plans);
     assert_eq!(ran(&ask(&mut vault, &args)).name, "mine");
 
     let next = step(&mut vault, first.handle.clone(), Step::Continue);

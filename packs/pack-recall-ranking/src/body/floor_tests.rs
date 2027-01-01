@@ -1,8 +1,8 @@
 use super::replies_of_today::{EMBEDDER, NOW, Vault};
-use super::stand_in_tests::{ask, cx, id, place, read, step};
+use super::stand_in_tests::{ask, cx, id, light, place, step, try_ask};
 use crate::evidence_floors::ANOMALOUS_REPEAT_RUN;
 use crate::forms::{AskArgs, Mark, Read, Reply, Step, Why};
-use crate::{FLOOR_STRONG, FLOOR_WEAK, declaration, floor_pair, keys, verbs, words};
+use crate::{FLOOR_STRONG, FLOOR_WEAK, declaration, floor_pair, keys, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{ActContext, SettingsInForce};
@@ -29,12 +29,7 @@ fn asked(question: &str, near: &str, entries: &[(&str, (i64, i64))]) -> Reply {
         settings,
         ..cx()
     };
-    let args = AskArgs {
-        question: question.into(),
-        effort: Some("light".into()),
-        ..AskArgs::default()
-    };
-    ask(&cx, &vault, &args)
+    ask(&cx, &vault, &light(question))
 }
 
 fn served<'n>(reply: &Reply, rows: &[&'n str]) -> Vec<&'n str> {
@@ -55,7 +50,7 @@ fn with_floors(entries: impl IntoIterator<Item = (String, Value)>) -> ActContext
 fn malformed_floors_refuse_the_whole_map_and_name_only_bad_entries() {
     let vault = Vault::small();
     let query = AskArgs::default();
-    let check = |act: &ActContext| read(verbs::ASK, act, &vault, &query);
+    let check = |act: &ActContext| try_ask(act, &vault, &query);
     let pair = || floor_pair(20, 60);
     let valid = [
         ("default".into(), pair()),
@@ -205,7 +200,7 @@ fn floor_case_colliding_hex_space_keys_are_refused() {
             (upper, floor_pair(FLOOR_WEAK, FLOOR_STRONG)),
         ];
         let act = with_floors(entries);
-        let refusal = read(verbs::ASK, &act, &Vault::small(), &AskArgs::default()).unwrap_err();
+        let refusal = try_ask(&act, &Vault::small(), &AskArgs::default()).unwrap_err();
         assert_eq!(refusal.word, words::INPUT_REFUSED);
 
         assert!(refusal.why.contains(&format!("{lower:?}")), "{refusal:?}");

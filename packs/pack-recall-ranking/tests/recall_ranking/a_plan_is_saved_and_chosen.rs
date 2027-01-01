@@ -4,17 +4,17 @@ use core_gate::words::NOT_AVAILABLE_HERE;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::decls::setting::{SettingPlace, Value};
+use core_pack_api::decls::setting::SettingPlace;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::{Declaration, Version};
 use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::forms::{
-    AskArgs, Clock, Kept, Mark, PlanGetArgs, PlanSaveArgs, PlanSaved, PlanSeen, Plans, Reply, Step,
-    TimeWindow, VersionNamed,
+    AskArgs, Kept, Mark, PlanGetArgs, PlanSaveArgs, PlanSaved, PlanSeen, Plans, Reply, Step,
+    VersionNamed,
 };
 use pack_recall_ranking::plan::{NotRun, Plan, PlanAsked, PlanRan, PlanVersion, Price, of_effort};
-use pack_recall_ranking::{EFFECT_RUN_ROWS, body, declaration, keys, kinds, verbs, words};
-use proofs_host::{Build, LetIn, Reach, Vault, decode, done, refused};
+use pack_recall_ranking::{EFFECT_RUN_ROWS, declaration, keys, kinds, verbs, words};
+use proofs_host::{LetIn, Reach, Vault, decode, done, refused};
 use serde::Serialize;
 
 fn heron_by(id: Id) -> AskArgs {
@@ -55,8 +55,18 @@ fn the_one(mut plans: Vec<PlanSeen>) -> PlanSeen {
     plans.remove(0)
 }
 
-fn at_medium(entry: String) -> Value {
-    Value::Map([("medium".to_owned(), Value::Text(entry))].into())
+fn missing_plan(entry: &str) -> PlanRan {
+    let why = NotRun {
+        round: 0,
+        step: keys::EFFORT_PLANS.as_str().into(),
+        word: words::NO_SUCH_PLAN,
+    };
+    PlanRan {
+        name: entry.into(),
+        version: None,
+        legs: Vec::new(),
+        not_run: vec![why],
+    }
 }
 
 #[track_caller]
@@ -101,7 +111,7 @@ fn a_plan_saved_and_named_at_one_project_answers_everybody_there_until_it_is_tak
         panic!("a project's place names it")
     };
     let (key, place) = (keys::EFFORT_PLANS, SettingPlace::Project(project));
-    let value = at_medium(first.plan.to_hex());
+    let value = effort_plan("medium", first.plan.to_hex());
     let named = SlotValue { key, place, value };
     done(vault.call_signed(&agent.key, SET, &named, here), &SET);
 
@@ -137,12 +147,12 @@ fn the_version_a_caller_names_answers_whatever_the_setting_says() {
     let first = save_plan(&mut vault, None, None, words_plan("one", 1), home());
     let id = first.plan;
     let second = save_plan(&mut vault, None, Some(id), words_plan("two", 1), home());
-    vault.put_setting(keys::EFFORT_PLANS, at_medium(id.to_hex()));
+    vault.put_setting(keys::EFFORT_PLANS, effort_plan("medium", id.to_hex()));
     made_by(&ask(&mut vault, &medium("heron")), "two", &second);
     made_by(&ask(&mut vault, &heron_by(first.version)), "one", &first);
 
     let exactly = format!("{}/{}", id.to_hex(), first.version.to_hex());
-    vault.put_setting(keys::EFFORT_PLANS, at_medium(exactly));
+    vault.put_setting(keys::EFFORT_PLANS, effort_plan("medium", exactly));
     made_by(&ask(&mut vault, &medium("heron")), "one", &first);
     made_by(&ask(&mut vault, &heron_by(id)), "two", &second);
 
@@ -176,21 +186,11 @@ fn a_setting_that_names_a_plan_its_asker_is_not_given_stops_nobody_and_the_reply
     vault.machine.at(TODAY);
     let own = asked(&mut vault, Some(member), &medium("heron"), home());
     let entry = kept.plan.to_hex();
-    vault.put_setting(keys::EFFORT_PLANS, at_medium(entry.clone()));
+    vault.put_setting(keys::EFFORT_PLANS, effort_plan("medium", &entry));
 
-    let why = NotRun {
-        round: 0,
-        step: keys::EFFORT_PLANS.as_str().into(),
-        word: words::NO_SUCH_PLAN,
-    };
     let instead = Reply {
         mark: Mark::Degraded,
-        plan: Some(PlanRan {
-            name: entry,
-            version: None,
-            legs: Vec::new(),
-            not_run: vec![why],
-        }),
+        plan: Some(missing_plan(&entry)),
         ..own
     };
     let not_shown = asked(&mut vault, Some(member), &medium("heron"), home());
@@ -217,30 +217,20 @@ fn versions_saved_apart_on_two_machines_both_stand_and_the_same_one_answers_on_b
     let member = Some(here.let_in("a member", Some(home())));
     let first = save_plan(&mut here, None, None, words_plan("first", 1), home());
     let id = first.plan;
-    here.put_setting(keys::EFFORT_PLANS, at_medium(id.to_hex()));
+    here.put_setting(keys::EFFORT_PLANS, effort_plan("medium", id.to_hex()));
     let mut there = here.pair_a_second_machine();
     here.give_a_full_copy(&mut there);
 
     for in_one_moment in [false, true] {
         let names = ["ours", "theirs"].map(|name| format!("{name} {in_one_moment}"));
         let before = here.now();
-        let ours = save_plan(
-            &mut here,
-            member,
-            Some(id),
-            words_plan(&names[0], 1),
-            home(),
-        );
+        let save =
+            |v: &mut Vault, name: &str| save_plan(v, member, Some(id), words_plan(name, 1), home());
+        let ours = save(&mut here, &names[0]);
         if in_one_moment {
             there.machine.at(before);
         }
-        let theirs = save_plan(
-            &mut there,
-            member,
-            Some(id),
-            words_plan(&names[1], 1),
-            home(),
-        );
+        let theirs = save(&mut there, &names[1]);
         assert_eq!(ours.number, theirs.number);
         assert_ne!(ours.version, theirs.version);
 
@@ -268,28 +258,12 @@ fn a_saved_plan_is_a_candidate_of_no_ask() {
     record(&mut vault, "r1", "a heron by the weir");
     record(&mut vault, "r2", "the old mill");
     vault.machine.at(TODAY);
-    let window = Some(TimeWindow {
-        from_ms: Some(TODAY - 2 * DAY),
-        until_ms: Some(TODAY + DAY),
-        clock: Clock::Learned,
-    });
-    let kinds = vec![kinds::PLAN];
-    let of = |question: &str| AskArgs {
-        rows: Some(3),
-        ..light(question)
+    let [plain, window, kinds] = candidate_probes("heron", 3, TODAY - 2 * DAY, vec![kinds::PLAN]);
+    let other = AskArgs {
+        question: "zebrafinch".into(),
+        ..plain.clone()
     };
-    let asks = [
-        of("heron"),
-        of("zebrafinch"),
-        AskArgs {
-            window,
-            ..of("heron")
-        },
-        AskArgs {
-            kinds,
-            ..of("heron")
-        },
-    ];
+    let asks = [plain, other, window, kinds];
     let answers = |vault: &mut Vault| {
         let all = asks.each_ref();
         all.map(|args| raw(vault, None, verbs::ASK, args, home()))
@@ -320,8 +294,7 @@ fn effort_plans_setting_activates_shipped_block_plan_without_codemode() {
     let seen = the_one(got(&mut vault, None, requested, home()));
     assert_eq!(Some(&seen.plan), pack_recall_ranking::plan::shipped(name));
     assert_eq!((seen.price.programs, seen.price.model_calls), (0, 0));
-    let entry = Value::Text(format!("shipped:{name}"));
-    let plans = Value::Map([("light".into(), entry)].into());
+    let plans = effort_plan("light", format!("shipped:{name}"));
     vault.put_setting(keys::EFFORT_PLANS, plans);
 
     let reply = ask(&mut vault, &light("heron"));
@@ -340,20 +313,13 @@ fn effort_plans_unknown_shipped_name_degrades_cleanly_to_effort_default() {
     let key = record(&mut vault, "r1", "a heron by the weir");
     let own = ask(&mut vault, &medium("heron"));
     let entry = "shipped:no_such";
-    vault.put_setting(keys::EFFORT_PLANS, at_medium(entry.into()));
+    vault.put_setting(keys::EFFORT_PLANS, effort_plan("medium", entry));
 
     let reply = ask(&mut vault, &medium("heron"));
     assert_eq!(reply.mark, Mark::Degraded);
     assert_eq!(reply.rows[0].key, key);
     assert_eq!(reply.reads, own.reads);
-    let ran = reply.plan.expect("the reply says why the plan did not run");
-    assert_eq!(ran.name, entry);
-    let why = NotRun {
-        round: 0,
-        step: keys::EFFORT_PLANS.as_str().into(),
-        word: words::NO_SUCH_PLAN,
-    };
-    assert_eq!(ran.not_run, [why]);
+    assert_eq!(reply.plan, Some(missing_plan(entry)));
 }
 
 #[test]
@@ -367,11 +333,14 @@ fn recall_step_continue_and_widen_stay_on_shipped_setting_plan() {
         inside: vec![home()],
         ..medium("heron")
     };
-    let plans = at_medium("shipped:scoped_lexical_v1".into());
+    let plans = effort_plan("medium", "shipped:scoped_lexical_v1");
     vault.put_setting(keys::EFFORT_PLANS, plans);
     let first = step(&mut vault, None, Step::Search(args.clone()));
 
-    vault.put_setting(keys::EFFORT_PLANS, at_medium("shipped:unicode_v3".into()));
+    vault.put_setting(
+        keys::EFFORT_PLANS,
+        effort_plan("medium", "shipped:unicode_v3"),
+    );
     let next = step(&mut vault, first.handle.clone(), Step::Continue);
     let wider = step(&mut vault, next.handle.clone(), Step::Widen);
     for (reply, rows) in [(&first, 1), (&next, 1), (&wider, 2)] {
@@ -399,7 +368,7 @@ fn the_steps_of_a_loop_stay_on_the_version_its_search_ran_by() {
     let by_its_own = step(&mut vault, None, one);
     let first = save_plan(&mut vault, None, None, words_plan("first", 1), home());
     let id = first.plan;
-    vault.put_setting(keys::EFFORT_PLANS, at_medium(id.to_hex()));
+    vault.put_setting(keys::EFFORT_PLANS, effort_plan("medium", id.to_hex()));
     let searches =
         [medium("heron"), heron_by(id)].map(|args| step(&mut vault, None, Step::Search(args)));
     let second = save_plan(&mut vault, None, Some(id), words_plan("second", 3), home());
@@ -494,10 +463,9 @@ fn a_plan_that_does_not_hold_together_or_is_kept_elsewhere_is_not_saved() {
 
 #[test]
 fn a_vault_from_before_keeps_plans_from_its_owners_yes_on_and_answers_as_it_did() {
-    let now = Build::default().with_pack(declaration(), body());
+    let now = recall_build();
     let before = now.linked_before(keeps_no_plan);
-    let mut vault = Vault::open(before.clone());
-    vault.install(&before.compiled[0]);
+    let mut vault = installed(before.clone());
     record(&mut vault, "r1", "a heron by the weir");
     vault.machine.at(TODAY);
     let of = |vault: &mut Vault| raw(vault, None, verbs::ASK, &medium("heron"), home());
