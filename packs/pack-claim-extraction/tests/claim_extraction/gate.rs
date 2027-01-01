@@ -1,7 +1,7 @@
 //! Extraction through installed verbs, including the index and pending work.
 
 use super::memory;
-use super::stand_ins::{self, STATE};
+use super::stand_ins;
 use core_gate::core_body::part_a::memory as memory_verbs;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value as SettingValue;
@@ -27,15 +27,20 @@ fn elsewhere() -> Place {
 const WORDS: &str = "Ingrid moved the heron survey to Tuesday because the marsh flooded near Kettleby.";
 
 pub fn vault() -> Vault {
-    let (fact, fact_body) = stand_ins::fact();
     let build = Build::default()
         .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
-        .with_pack(fact, fact_body)
         .with_pack(declaration(), pack_claim_extraction::body());
     super::support::installed(build)
 }
 
-/// A note the Owner writes at home, and its key.
+pub(super) fn fact(v: &mut Vault, label: &str, value: &str, place: Place) -> (RowKey, RowKey) {
+    let contact = memory::entity(core_pack_api::base::register::Name::new("memory.contact"), "", label);
+    let entity: RowKey = v.owner_at(memory_verbs::PUT_ENTITY, &contact, place);
+    let id = Id::from_stored(&entity.key).unwrap();
+    let claim = memory::claim_input(id, "fact.says", value, "");
+    (entity, v.owner_at(memory_verbs::STATE_CLAIM, &claim, place))
+}
+
 pub(super) fn note(vault: &mut Vault, text: &str) -> RowKey {
     let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.into() }, home());
     record_key(RecordId(put.note))
@@ -145,19 +150,25 @@ fn drop_hint(vault: &mut Vault, named: &HintNamed) -> Option<core_pack_api::base
 
 #[test]
 fn hint_put_enforces_distinct_hint_ceiling_across_repeated_puts() {
-    use core_pack_api::rows::memory::{ClaimId, EntityId, claim_key};
+    use core_pack_api::rows::memory::RecordBody;
     use pack_claim_extraction::hint_text::HINTS_PER_CLAIM_MAX;
 
     let mut vault = vault();
-    let (topic, id): (Id, Id) = vault.owner(STATE, &("tally", "moved to Wednesday"), home());
+    let (_, claim) = fact(&mut vault, "tally", "moved to Wednesday", home());
     let mut asked = HintsAsked {
-        claim: claim_key(EntityId(topic), ClaimId(id)),
+        claim,
         hints: (0..HINTS_PER_CLAIM_MAX - 1)
             .map(|n| format!("hint {n}"))
             .collect(),
     };
+    asked.hints[0] = " hint 0 ".into();
+    asked.hints.extend(["hint 0", "", "   "].map(str::to_owned));
     let first: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
     assert_eq!(first.made.len(), HINTS_PER_CLAIM_MAX - 1);
+    let rows: std::collections::BTreeMap<_, _> = vault.rows_and_reopen().into_iter().collect();
+    for (n, key) in first.made.iter().enumerate() {
+        assert_eq!(rows[key].read::<RecordBody>().unwrap().text, format!("hint {n}"));
+    }
 
     asked.hints = vec![" hint 0 ".into(), "last".into(), " last ".into()];
     let full: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
@@ -176,10 +187,7 @@ fn hint_put_enforces_distinct_hint_ceiling_across_repeated_puts() {
 #[test]
 fn a_hint_of_a_withdrawn_claim_is_dropped_out_of_the_word_index_and_none_is_put_on_it() {
     let mut vault = vault();
-    // A claim of the core's own kind (a pack's claim kind is withdrawn only by that pack's verbs), about a topic.
-    let (topic, _): (Id, Id) = vault.owner(STATE, &("tally", "moved to Wednesday"), home());
-    let new = memory::claim_input(topic, "fact.says", "the tally moved to Wednesday", "tally/claim");
-    let claim: RowKey = vault.owner_at(memory_verbs::STATE_CLAIM, &new, home());
+    let (_, claim) = fact(&mut vault, "tally", "the tally moved to Wednesday", home());
     let made: HintsChanged = vault.owner(verbs::HINT_PUT, &HintsAsked { claim: claim.clone(), hints: vec!["when is the sandpiper tally".into()] }, home());
     assert_eq!(search(&mut vault, "sandpiper").len(), 1);
     let (subject, id) = core_pack_api::rows::memory::claim_of_key(&claim).expect("a claim's key");
@@ -292,13 +300,12 @@ fn unscored_over_budget_span_is_not_treated_as_zero_below_floor() {
 fn settle_hooks_enqueue_hints_and_mark_settled_owed_spans_while_keeping_held_owed() {
     use core_gate::ReceiptEnd;
     use core_pack_api::rows::memory::RecordBody;
-    use pack_claim_extraction::forms::{
-        ByteSpan, ItemOutcome, SettleAsked, Settled, Subject,
-    };
+    use pack_claim_extraction::forms::{ByteSpan, SettleAsked, Settled, Subject};
     use pack_claim_extraction::theirs;
 
     let mut vault = vault();
-    stand_ins::install_settler(&mut vault);
+    let (_, claim) = fact(&mut vault, "survey", WORDS, home());
+    stand_ins::install_settler(&mut vault, claim.clone());
     vault.put_setting(keys::HINTS_ASK, SettingValue::Int(1));
     let first = note(&mut vault, WORDS);
     let second = note(&mut vault, "The survey team is still counting birds.");
@@ -326,15 +333,7 @@ fn settle_hooks_enqueue_hints_and_mark_settled_owed_spans_while_keeping_held_owe
             ),
         ],
     };
-    let settled: Settled = vault.owner(theirs::CONSOLIDATE_SETTLE, &asked, home());
-    let claim = settled
-        .items
-        .iter()
-        .find_map(|item| match &item.outcome {
-            ItemOutcome::NewClaim { claim } => Some(claim),
-            _ => None,
-        })
-        .unwrap();
+    let _: Settled = vault.owner(theirs::CONSOLIDATE_SETTLE, &asked, home());
     let (receipts, refusals) = vault.ticks_and_refusals(8);
     for work in [verbs::SETTLE_HINTS_WORK, verbs::SETTLE_READ_WORK] {
         assert!(

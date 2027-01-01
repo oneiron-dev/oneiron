@@ -120,15 +120,7 @@ fn extract_hold_owed_note_policy_transition_deletes_stale_owed_row() {
         v.ticks(4);
         assert!(page(&mut v, home()).spans.is_empty());
         assert_eq!(owed_rows(&mut v), 0, "{fields:?}");
-        let found = candidates(&mut v, vec![excluded.clone()]);
-        assert!(found.candidates.is_empty());
-        assert_eq!(
-            found.unread,
-            [Unread {
-                source: excluded.clone(),
-                why: UnreadWhy::NotEligible
-            }]
-        );
+        model::unread(&mut v, excluded.clone(), UnreadWhy::NotEligible);
         let enabled = if fields == [("kind", "diary")] {
             update(&mut v, &[("kind", "diary"), ("extraction", "enabled")])
         } else {
@@ -174,10 +166,7 @@ fn live_room_turn_messages_heard_by_sweep_produce_owed_row() {
     assert!(header.read_in_form::<TurnBody>().unwrap().text.is_empty());
     let tie = RowKey::new(kinds::TURN_OF, message.key.clone());
     assert!(rows.iter().any(|(k, _)| k == &tie));
-    let found = candidates(&mut v, vec![source.clone()]);
-    let [candidate] = found.candidates.as_slice() else {
-        panic!("{found:?}")
-    };
+    let candidate = read(&mut v, &source);
     assert_eq!(candidate.source, source);
     assert_eq!(candidate.text_row, message);
     assert_eq!(candidate.predicate, "fact.moved");

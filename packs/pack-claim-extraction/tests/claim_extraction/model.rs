@@ -1,5 +1,5 @@
 use super::conversation::{self, Turn};
-use super::gate::{home, note, page, pin};
+use super::gate::{fact, home, note, page, pin};
 use super::memory;
 use super::test_model::{self, put, requests};
 use Route::*;
@@ -169,7 +169,7 @@ pub(super) fn candidates(v: &mut Vault, sources: Vec<SourceAt>) -> CandidatesFou
     v.owner(verbs::CANDIDATES, &CandidatesAsked { sources }, home())
 }
 
-fn unread(v: &mut Vault, source: SourceAt, why: UnreadWhy) {
+pub(super) fn unread(v: &mut Vault, source: SourceAt, why: UnreadWhy) {
     let found = candidates(v, vec![source.clone()]);
     assert!(found.candidates.is_empty(), "{found:?}");
     assert_eq!(found.unread, [Unread { source, why }]);
@@ -570,7 +570,6 @@ fn outside_agent_passthrough_keeps_valid_claim_and_reports_blank_predicate() {
 
 #[test]
 fn model_context_belongs_to_the_source_place_and_fill_belongs_to_the_caller() {
-    use core_gate::core_body::part_a::memory::{PUT_ENTITY, STATE_CLAIM};
     use core_pack_api::rows::memory::claim_of_key;
     use core_pack_api::rows::scope::Axis;
     use serde_json::json;
@@ -619,16 +618,8 @@ fn model_context_belongs_to_the_source_place_and_fill_belongs_to_the_caller() {
             pack_claim_extraction::body(),
         );
         v.never_ask_for_reversible_work();
-        let mut state = |name: &str, belief: &str, place: Place| {
-            let contact = memory::entity(Name::new("memory.contact"), "", name);
-            let entity: RowKey = v.owner_at(PUT_ENTITY, &contact, place);
-            let id = Id::from_stored(&entity.key).unwrap();
-            let fact = memory::claim_input(id, "fact.says", belief, "");
-            let claim: RowKey = v.owner_at(STATE_CLAIM, &fact, place);
-            (entity, claim)
-        };
-        let ingrid = state("Ingrid", "counts herons", home());
-        let sven = state("Sven", "repairs nets", desk);
+        let ingrid = fact(&mut v, "Ingrid", "counts herons", home());
+        let sven = fact(&mut v, "Sven", "repairs nets", desk);
         let ((entity, claim), (other, unrelated), omitted) = if place == home() {
             (ingrid, sven, "repairs nets")
         } else {

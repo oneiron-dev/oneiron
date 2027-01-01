@@ -53,17 +53,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hints_are_trimmed_kept_once_in_order_and_none_is_dropped_past_eight() {
-        let many: Vec<String> = (0..12).map(|i| format!("where does the lease start {i}")).collect();
-        let mut given: Vec<&str> = vec!["  when is rent due ", "", "when is rent due", "   "];
-        given.extend(many.iter().map(String::as_str));
-        let kept = normalize_hints(&given).expect("kept");
-        assert_eq!(kept.len(), 13, "the old stop at eight is not carried");
-        assert_eq!(kept[0], "when is rent due");
-        assert_eq!(kept[12], "where does the lease start 11");
-    }
-
-    #[test]
     fn a_hint_too_long_or_too_many_refuses_the_set_by_name() {
         let long = "x".repeat(HINT_MAX_BYTES + 1);
         assert_eq!(normalize_hints(&["fine", &long]), Err(HintRefusal::HintTooLong));
