@@ -5,7 +5,7 @@ use super::{
 };
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_decls::grant::{Holder, HolderKind};
+use core_decls::grant::Holder;
 use core_gate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{BlobHash, RowKey};
@@ -26,14 +26,7 @@ fn tid_hex(n: u8) -> String {
 }
 
 fn rowkey(table: &'static str, key: &[u8]) -> RowKey {
-    RowKey {
-        table: Name::new(table),
-        key: key.to_vec(),
-    }
-}
-
-fn place_world(id: u8) -> Place {
-    Place::whole_world(tid(id))
+    RowKey::new(Name::new(table), key)
 }
 
 fn receipt(id: u8, call: u8, verb: &'static str, end: ReceiptEnd, at: u64) -> Receipt {
@@ -41,15 +34,9 @@ fn receipt(id: u8, call: u8, verb: &'static str, end: ReceiptEnd, at: u64) -> Re
         id: ReceiptId(tid(id)),
         call: CallId(tid(call)),
         verb: Name::new(verb),
-        actor: Holder {
-            kind: HolderKind::Person,
-            id: tid(90),
-        },
-        for_whom: Holder {
-            kind: HolderKind::Person,
-            id: tid(91),
-        },
-        place: place_world(92),
+        actor: Holder::person(tid(90)),
+        for_whom: Holder::person(tid(91)),
+        place: Place::whole_world(tid(92)),
         at: Moment(at),
         machine: tid(93),
         under: vec![],
@@ -157,7 +144,7 @@ fn wake_shown(wake: u8, at: u64) -> WakeShown {
         class: MessageClass::FollowUp,
         from: None,
         at: Moment(at),
-        place: place_world(98),
+        place: Place::whole_world(tid(98)),
         job: None,
     }
 }
@@ -421,15 +408,9 @@ fn receipts_and_wakes_resolve_only_the_artifacts_in_view() {
         third,
     ];
     let mut outer = receipt(1, 21, "notes.create", ReceiptEnd::Applied, 35);
-    outer.actor = Holder {
-        kind: HolderKind::Machine,
-        id: tid(31),
-    };
-    outer.for_whom = Holder {
-        kind: HolderKind::Pack,
-        id: tid(32),
-    };
-    outer.place = place_world(33);
+    outer.actor = Holder::machine(tid(31));
+    outer.for_whom = Holder::pack(tid(32));
+    outer.place = Place::whole_world(tid(33));
     outer.word = Some(Name::new("notes.created"));
     outer.changed = vec![rowkey("notes.note", b"key"), artifact.clone()];
     let mut child = receipt(2, 22, "inner.call", ReceiptEnd::Applied, 40);
