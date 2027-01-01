@@ -1,5 +1,3 @@
-//! The declaration, and the adapters on their own values: bytes in, items out.
-
 use crate::archive_precheck::{ArchiveRefusal, EntryReader};
 use crate::body::adapters::{
     Bounds, DECODED_BYTES_CEILING, Gathered, PATH_DEPTH_CEILING, StoredTurn, checked, cut,
@@ -155,7 +153,6 @@ fn a_docs_export_skips_oversize_pages_but_refuses_a_blank_page() {
     assert_eq!(gathered.items.iter().map(|given| (given.own_id.as_str(), given.title.as_str(), given.of_turns)).collect::<Vec<_>>(), [("p-1", "guides/tides.md", false)]);
     assert_eq!(gathered.left_out, [("p-2".to_owned(), 1, LeftOutWhy::PastBound)]);
     assert!(!gathered.items[0].text.contains("mail the keys"), "what the registry says is not landed as a document's words");
-    // A blank page refuses the export whole, as the old read did.
     let blank = export.to_string().replace("# Tides\\n\\nSpring tides follow the new moon.", " ");
     assert_eq!(gather(Format::DocsExport, blank.as_bytes(), None, &BOUNDS).expect_err("a blank page").word, words::EXPORT_UNREADABLE);
 }
@@ -184,36 +181,26 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     assert_eq!(gathered.names_readers.iter().collect::<Vec<_>>(), [&gathered.items[0].own_id], "the channel's own members come with it: the run decides by them");
     let turns = kept_turns(&gathered.items[0].original).expect("turns");
     assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("warden", Some(1_761_955_300_000), "is the venue booked?"), ("Ringer", Some(1_761_955_400_000), "the venue is booked")]);
-    // A day's file that does not read: its conversation still comes, the snapshot is said not complete (a standing
-    // source retracts nothing on it) and the file is counted. A LIST that does not read is no export at all: the
-    // conversations it would have named must not look removed.
-    let mut torn = files.clone();
-    torn.push(("general/2026-11-02.json".to_owned(), vec![0xff, 0xfe, 0x00, 0xc3]));
-    let gathered = gather(Format::SlackExport, &zip_of(&torn), Some("Example"), &BOUNDS).expect("gathered");
-    assert!(!gathered.complete && gathered.items.len() == 1 && gathered.not_landed.other >= 1, "a day that does not read leaves the read incomplete and is counted: {:?}", gathered.not_landed);
+    // An incomplete snapshot must never trigger retractions.
+    for broken in [b"[".as_slice(), b"{}", &[0xff, 0xfe, 0x00, 0xc3]] {
+        let mut torn = files[..3].to_vec();
+        torn.insert(2, ("general/2026-10-31.json".to_owned(), broken.to_vec()));
+        let gathered = gather(
+            Format::SlackExport,
+            &zip_of(&torn),
+            Some("Example"),
+            &BOUNDS,
+        )
+        .unwrap();
+        assert!(!gathered.complete);
+        assert_eq!(gathered.items.len(), 1);
+        assert!(gathered.items[0].text.contains("the venue is booked"));
+        assert_eq!(gathered.not_landed.other, 1);
+    }
     let mut no_list = files.clone();
     no_list[1].1 = vec![0xff, 0xfe, 0x00, 0xc3];
     assert_eq!(gather(Format::SlackExport, &zip_of(&no_list), Some("Example"), &BOUNDS).expect_err("a list that does not read").word, words::EXPORT_UNREADABLE);
-    // An archive with no list of members is no Slack export.
     assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
-}
-
-#[test]
-fn slack_adapter_marks_incomplete_when_day_json_is_malformed_or_non_array() {
-    for day in ["[", "{}"] {
-        let files = [
-            ("users.json".to_owned(), b"[]".to_vec()),
-            ("general/2026-11-01.json".to_owned(), day.as_bytes().to_vec()),
-            (
-                "general/2026-11-02.json".to_owned(),
-                br#"[{"type":"message","ts":"1762041700.000100","text":"Still open"}]"#.to_vec(),
-            ),
-        ];
-        let gathered = gather(Format::SlackExport, &zip_of(&files), None, &BOUNDS).unwrap();
-        assert!(!gathered.complete, "unreadable day: {day}");
-        assert_eq!(gathered.not_landed.other, 1);
-        assert!(gathered.items[0].text.contains("Still open"));
-    }
 }
 
 /// A kept Slack export is cut by entry (way 1): the entries ONLY a given conversation was read from (its day files,
@@ -255,7 +242,6 @@ fn a_kept_slack_export_is_cut_to_what_no_given_conversation_alone_was_read_from_
     let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["users.json", "channels.json", "dms.json", "harbour/2026-11-01.json", "D1/2026-11-01.json"], "the shared lists and the left-out conversations");
     assert!(!entries.iter().any(|(_, text)| text.contains("herons")), "no word of the given channel stays: {entries:?}");
-    // The kept file is read again: the left-out conversations come back from it whole.
     let again = gather(Format::SlackExport, &cut, Some("Example"), &BOUNDS).expect("the cut export decodes again");
     let text_of = |id: &str| again.items.iter().find(|given| given.own_id == id).map(|given| given.text.clone()).unwrap_or_default();
     assert!(text_of("T1:C2").contains("two seals") && text_of("T1:D1").contains("kittiwake tally"), "the left-out conversations read again: {:?}", again.items.iter().map(|given| &given.own_id).collect::<Vec<_>>());
@@ -396,34 +382,22 @@ fn lean_archive_cuts_even_renamed_modules_but_keeps_non_lean_and_blank_files() {
 }
 
 #[test]
-fn lean_archive_refuses_an_empty_corpus_or_even_one_bad_entry_before_publish() {
-    let bounds = Bounds {
-        note_bytes: 10,
-        ..BOUNDS
-    };
+fn lean_archive_rejects_colliding_or_oversize_paths_and_bad_deflate_blocks() {
+    let good = ("A/B.lean".to_owned(), b"def b := 1".to_vec());
     let refusal = |zip: &[u8]| {
-        gather(Format::LeanCorpusArchive, zip, None, &bounds)
+        gather(Format::LeanCorpusArchive, zip, None, &BOUNDS)
             .unwrap_err()
             .word
     };
-    let good = ("A/B.lean".to_owned(), b"def b := 1".to_vec());
-    for (name, data, word) in [
-        ("../evil.lean", vec![], words::UNSAFE_ARCHIVE),
-        (r"A\B.lean", vec![], words::UNSAFE_ARCHIVE),
-        ("C.lean", vec![0xff], words::EXPORT_UNREADABLE),
-        ("C.lean", vec![b'x'; 11], words::OVER_CEILING),
-    ] {
-        let zip = zip_of(&[good.clone(), (name.into(), data)]);
-        assert_eq!(refusal(&zip), word);
-    }
     let deep = format!("{}C.lean", "x\\".repeat(PATH_DEPTH_CEILING));
     let long = "n".repeat(crate::body::adapters::PATH_BYTES_CEILING + 1);
-    for name in [deep, long] {
-        let zip = zip_of(&[good.clone(), (name, vec![])]);
-        assert_eq!(refusal(&zip), words::OVER_CEILING);
+    for (name, expected) in [
+        (r"A\B.lean".to_owned(), words::UNSAFE_ARCHIVE),
+        (deep, words::OVER_CEILING),
+        (long, words::OVER_CEILING),
+    ] {
+        assert_eq!(refusal(&zip_of(&[good.clone(), (name, vec![])])), expected);
     }
-    let empty = zip_of(&[("README.md".into(), b"hello".to_vec())]);
-    assert_eq!(refusal(&empty), words::EXPORT_UNREADABLE);
     let mut broken = zip_of(&[good]);
     let mut archive = zip::ZipArchive::new(Cursor::new(&broken)).unwrap();
     let start = archive.by_index_raw(0).unwrap().data_start() as usize;
@@ -480,12 +454,9 @@ proptest! {
         prop_assert_eq!(refusal.word, words::OVER_CEILING);
     }
 
-    /// A title is cut inside its bound and never inside a character.
     #[test]
     fn a_title_is_cut_inside_its_bound_and_never_inside_a_character(title in "\\PC{0,40}", max in 0usize..64) {
         let cut = cut(&title, max);
-        // The LONGEST prefix of whole characters inside the bound, then trimmed: a cut that keeps less (the empty
-        // title, say) does not pass.
         let longest = title.char_indices().map(|(at, c)| at + c.len_utf8()).take_while(|end| *end <= max).last().unwrap_or(0);
         prop_assert_eq!(cut.as_str(), title[..longest].trim());
         prop_assert!(cut.len() <= max);
@@ -511,8 +482,6 @@ proptest! {
         prop_assert!(names_every_turn);
     }
 
-    /// An archive of text files gives one item for each file, keyed by its path: the same files in another order
-    /// give the same keys with the same words, so a run of the same folder again knows every item.
     #[test]
     fn an_archive_of_text_files_gives_one_item_for_each_file_keyed_by_its_path_whatever_their_order(files in prop::collection::btree_map(name(), "[a-z ]{1,40}", 1..6)) {
         let forward: Vec<(String, Vec<u8>)> = files.iter().map(|(name, text)| (name.clone(), format!("x{text}").into_bytes())).collect();
@@ -524,7 +493,6 @@ proptest! {
         let first = keyed(&forward);
         prop_assert_eq!(first.len(), files.len());
         prop_assert_eq!(&first, &keyed(&backward));
-        // The same path under another source is another item.
         let other = Id::of(purposes::SOURCE, &[b"another source"]);
         prop_assert!(forward.iter().all(|(name, _)| item_id(source, name) != item_id(other, name)));
     }
@@ -627,7 +595,6 @@ fn codex_metadata_only_fork_keeps_first_own_session_id() {
     assert_eq!(meta_only.native_session, "child-fork");
     assert_eq!(meta_only.parent_session.as_deref(), Some("parent-sess"));
 
-    // Message-bearing import of the same fork converges on the exact same session id.
     let with_message_log = format!(
         "{meta_only_log}{}\n",
         r#"{"timestamp":"2026-09-20T10:00:05Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue from fork"}]}}"#

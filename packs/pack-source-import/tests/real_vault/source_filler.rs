@@ -3,7 +3,7 @@ use crate::fixtures::{
     attach, batches, deny_now, document, documents_of, home, installed_with, only_document,
     request, turns,
 };
-use core_pack_api::base::fingerprint::file_hash;
+use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::View;
 use core_pack_api::{
@@ -11,10 +11,10 @@ use core_pack_api::{
     HookPoint, Pin, VerbDecl, Version,
 };
 use pack_source_import::forms::{
-    Adapter, Counts, Described, ItemContent, ItemListed, LeftOutWhy, ListAsked, Listed, Planned,
-    Ran, ReadAsked, Run, SourceTurn, names as form,
+    Adapter, Counts, Described, ItemContent, ItemListed, LeftOut, LeftOutWhy, ListAsked, Listed,
+    Planned, Ran, ReadAsked, Run, SourceTurn, names as form,
 };
-use pack_source_import::{port, verbs};
+use pack_source_import::{port, purposes, verbs};
 use proofs_host::{Vault, decode, models::encode};
 use std::sync::{Arc, RwLock};
 
@@ -153,7 +153,32 @@ fn a_connector_must_not_widen_the_audience_when_a_reader_is_missing_or_stated() 
 fn the_first_listing_wins_even_when_a_later_page_has_the_old_hash() {
     let (mut vault, run, files) = drive(true, false);
     let tide = |words| file("tide-log", text(words), &[]);
-    files.write().unwrap().push(tide("Low water"));
+    let item = Id::of(purposes::ITEM_KEY, &[&run.source.to_stored(), b"tide-log"]);
+    *files.write().unwrap() = vec![
+        file("chart", text("Harbour"), &[]),
+        tide("Low water"),
+        tide("High water"),
+    ];
+    let planned: Planned = vault.owner(verbs::PLAN, &run, home());
+    assert_eq!(
+        planned.counts,
+        Counts {
+            seen: 2,
+            landed: 2,
+            left_out: 1,
+            ..Counts::default()
+        }
+    );
+    let duplicate = |ordinal| LeftOut {
+        item,
+        ordinal,
+        why: LeftOutWhy::Twice,
+    };
+    assert_eq!(planned.left_out, [duplicate(2)]);
+    assert!(batches(&mut vault, Some(run.source)).is_empty());
+    assert!(crate::fixtures::stored_documents(&mut vault).is_empty());
+
+    *files.write().unwrap() = vec![tide("Low water")];
     let first: Ran = vault.owner(verbs::RUN, &run, home());
     assert_eq!(first.counts.landed, 1);
     *files.write().unwrap() = vec![tide("High water"), tide("Low water")];
@@ -168,10 +193,7 @@ fn the_first_listing_wins_even_when_a_later_page_has_the_old_hash() {
             ..Counts::default()
         }
     );
-    let [later] = ran.left_out.as_slice() else {
-        panic!("one duplicate")
-    };
-    assert_eq!((later.ordinal, later.why), (1, LeftOutWhy::Twice));
+    assert_eq!(ran.left_out, [duplicate(1)]);
     assert_eq!(plan.counts, ran.counts);
     assert_eq!(plan.left_out, ran.left_out);
     let id = only_document(&mut vault, ran.batch);

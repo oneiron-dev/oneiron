@@ -11,69 +11,6 @@ use proofs_host::refused;
 use serde_json::json;
 
 #[test]
-fn all_transcript_formats_land_one_readable_conversation() {
-    let meeting = json!({
-        "schema": MEETING_TRANSCRIPT_SCHEMA_V1,
-        "recording": {"recording_id":"sha256:rec", "source_name":"m.mp4", "source_sha256":"aa",
-            "canonical_pcm_sha256":"bb", "capture_started_at":1000, "duration_ms":60000,
-            "language_hint":null},
-        "producer":{"asr_model":"m","aligner_model":"a","vad_model":"v","glossary_sha256":"cc"},
-        "packs":[], "words":[{"word_id":"word-000001","pack_id":"pack-0001","start_ms":0,
-            "end_ms":500,"text":"hi","confidence":null,"speaker_cluster":null,"speaker_ref":null}],
-        "turns":[{"turn_id":"turn-0001","start_ms":2000,"end_ms":5000,"text":"Hello there.",
-            "source_word_ids":["word-000001"],"speaker_cluster":"spk-1","speaker_ref":null}],
-        "cleanup":{"status":"skipped"}, "diarization":null, "identity":null,
-        "note_fallback":{"title":"Meeting transcript","body":"Hello there."}
-    })
-    .to_string();
-    let codex = r#"{"type":"session_meta","timestamp":"2026-09-20T10:00:00.000Z","payload":{"id":"s-1","timestamp":"2026-09-20T10:00:00.000Z"}}
-{"type":"response_item","timestamp":"2026-09-20T10:00:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hello there, check the parser"}]}}
-{"type":"response_item","timestamp":"2026-09-20T10:00:05.000Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The parser is fine."}]}}"#;
-    let claude = r#"[{"uuid":"c-1","name":"A chat","created_at":"2026-09-20T10:00:00Z",
-        "chat_messages":[
-          {"uuid":"m-1","sender":"human","text":"Hello there","created_at":"2026-09-20T10:00:01Z"},
-          {"uuid":"m-2","sender":"assistant","text":"Hi","created_at":"2026-09-20T10:00:02Z"}]}]"#;
-    let hook = r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>Hello there</user_query>"}]}}
-{"role":"assistant","message":{"content":[{"type":"text","text":"Here is a plan."}]}}"#;
-    let openai = r#"{"messages":[{"role":"user","content":"Hello there"},
-        {"role":"assistant","content":"Hi"}]}"#;
-    let gemini = r#"{"contents":[{"role":"user","parts":[{"text":"Hello there"}]},
-        {"role":"model","parts":[{"text":"Hi"}]}]}"#;
-    let lines = r#"{"id":"t-1","speaker":"Chair","text":"Hello there","ts":1000}
-{"id":"t-2","speaker":"Keeper","text":"Hi"}"#;
-    let step = r#"{"step_index":0,"source":"user","type":"USER_INPUT","status":"DONE","created_at":"2026-09-20T10:00:00Z","content":"hello from antigravity"}"#;
-    let mut v = installed();
-    for (format, export) in [
-        (Format::ClaudeExport, claude),
-        (Format::CodexRollout, codex),
-        (Format::HookTranscript, hook),
-        (Format::OpenaiConversation, openai),
-        (Format::GeminiConversation, gemini),
-        (Format::JsonlTranscript, lines),
-        (Format::MeetingTranscript, &meeting),
-        (Format::AntigravityLog, step),
-    ] {
-        let (stem, phrase) = if format == Format::AntigravityLog {
-            ("brain-1", "hello from antigravity")
-        } else {
-            ("s-1", "Hello there")
-        };
-        let source = attach(&mut v, Adapter::Shipped(format), false);
-        let ran = run(&mut v, source, export.as_bytes(), Some(stem));
-        assert_eq!(
-            (ran.counts.landed, ran.counts.left_out),
-            (1, 0),
-            "{format:?}"
-        );
-        let id = only_document(&mut v, ran.batch);
-        let seen = document(&mut v, id);
-        assert!(seen.of_turns && seen.text.contains(phrase), "{format:?}");
-        let got = turns(&mut v, id).turns;
-        assert!(got.iter().any(|t| t.text.contains(phrase)), "{format:?}");
-    }
-}
-
-#[test]
 fn meeting_turns_keep_subsecond_offsets_after_reopening() {
     let meeting = json!({
         "schema": MEETING_TRANSCRIPT_SCHEMA_V1,
@@ -88,8 +25,12 @@ fn meeting_turns_keep_subsecond_offsets_after_reopening() {
     let src = attach(&mut v, Adapter::Shipped(Format::MeetingTranscript), false);
     let ran = run(&mut v, src, meeting.to_string().as_bytes(), None);
     v.reopen();
+    assert_eq!((ran.counts.landed, ran.counts.left_out), (1, 0));
     let id = only_document(&mut v, ran.batch);
+    let seen = document(&mut v, id);
+    assert!(seen.of_turns && seen.text.contains("Ready?"));
     let got = turns(&mut v, id).turns;
+    assert_eq!(got[0].text, "Ready?");
     assert_eq!(
         got.iter().map(|t| t.at_ms).collect::<Vec<_>>(),
         [Some(1_700_000_000_125), Some(1_700_000_001_750)]
@@ -165,12 +106,35 @@ fn import_wires_all_export_layouts_and_ag_ui_source() {
     use pack_source_import::forms::Format::Export;
     use pack_source_import::normalized::ExportLayout::*;
 
-    let hook = serde_json::json!({"files": [{
+    let codex = r#"{"type":"session_meta","timestamp":"2026-09-20T10:00:00.000Z","payload":{"id":"s-1","timestamp":"2026-09-20T10:00:00.000Z"}}
+{"type":"response_item","timestamp":"2026-09-20T10:00:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"heron, check the parser"}]}}
+{"type":"response_item","timestamp":"2026-09-20T10:00:05.000Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The parser is fine."}]}}"#;
+    let claude = r#"[{"uuid":"c-1","name":"A chat","created_at":"2026-09-20T10:00:00Z",
+        "chat_messages":[
+          {"uuid":"m-1","sender":"human","text":"heron","created_at":"2026-09-20T10:00:01Z"},
+          {"uuid":"m-2","sender":"assistant","text":"Hi","created_at":"2026-09-20T10:00:02Z"}]}]"#;
+    let hook = r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>heron</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Here is a plan."}]}}"#;
+    let openai = r#"{"messages":[{"role":"user","content":"heron"},
+        {"role":"assistant","content":"Hi"}]}"#;
+    let gemini = r#"{"contents":[{"role":"user","parts":[{"text":"heron"}]},
+        {"role":"model","parts":[{"text":"Hi"}]}]}"#;
+    let lines = r#"{"id":"t-1","speaker":"Chair","text":"heron","ts":1000}
+{"id":"t-2","speaker":"Keeper","text":"Hi"}"#;
+    let step = r#"{"step_index":0,"source":"user","type":"USER_INPUT","status":"DONE","created_at":"2026-09-20T10:00:00Z","content":"heron"}"#;
+    let archived_hook = json!({"files": [{
         "path": "work.jsonl",
         "content": r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>heron</user_query>"}]}}"#
     }]})
     .to_string();
     let samples = [
+        (Format::ClaudeExport, claude),
+        (Format::CodexRollout, codex),
+        (Format::HookTranscript, hook),
+        (Format::OpenaiConversation, openai),
+        (Format::GeminiConversation, gemini),
+        (Format::JsonlTranscript, lines),
+        (Format::AntigravityLog, step),
         (
             Export(ConversationTree),
             r#"[{"mapping":{"node":{"message":{"content":{"parts":["heron"]}}}}}]"#,
@@ -188,7 +152,7 @@ fn import_wires_all_export_layouts_and_ag_ui_source() {
             Export(MemoryDirectory),
             r#"{"files":[{"path":"bird.md","content":"heron"}]}"#,
         ),
-        (Export(HookTranscript), hook.as_str()),
+        (Export(HookTranscript), archived_hook.as_str()),
         (Export(Markdown), "# A heron"),
         (
             Export(Knowledge),
@@ -214,13 +178,26 @@ fn import_wires_all_export_layouts_and_ag_ui_source() {
     let mut v = installed();
     for (format, input) in samples {
         let source = attach(&mut v, Adapter::Shipped(format), false);
-        let ran = run(&mut v, source, input.as_bytes(), Some("birds"));
-        assert!(ran.complete && ran.left_out.is_empty(), "{format:?}");
+        let stem = if format == Format::AntigravityLog {
+            "brain-1"
+        } else {
+            "s-1"
+        };
+        let ran = run(&mut v, source, input.as_bytes(), Some(stem));
+        if matches!(format, Export(_) | Format::AgUiEvents) {
+            assert!(ran.complete && ran.left_out.is_empty(), "{format:?}");
+        } else {
+            assert_eq!(ran.counts.left_out, 0, "{format:?}");
+        }
         assert_eq!(ran.counts.landed, 1, "{format:?}");
         let id = only_document(&mut v, ran.batch);
         let seen = document(&mut v, id);
         assert!(seen.text.contains("heron"), "{format:?}");
         assert_eq!(seen.of_turns, format != Export(Knowledge));
+        if seen.of_turns {
+            let got = turns(&mut v, id).turns;
+            assert!(got.iter().any(|t| t.text.contains("heron")), "{format:?}");
+        }
     }
     for (format, input) in [
         (Format::OpenaiConversation, r#"{"messages":7}"#),

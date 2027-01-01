@@ -1444,7 +1444,7 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{body::item_key, forms::ItemListed, verbs};
+    use crate::{body::item_key, verbs};
     use core_pack_api::base::register::Name;
     use core_pack_api::rows::memory::{
         EntityBody, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, entity_draft,
@@ -1469,7 +1469,6 @@ mod tests {
         blob: Vec<u8>,
         archive_fails: bool,
         rewritten: RefCell<Vec<String>>,
-        items: Vec<ItemListed>,
     }
 
     fn context() -> ActContext {
@@ -1582,7 +1581,7 @@ mod tests {
         fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
             assert_eq!(call.operation, port::LIST);
             PortAnswer::Answered(encode(&Listed {
-                items: self.items.clone(),
+                items: vec![],
                 next: None,
                 complete: true,
             }))
@@ -1604,44 +1603,6 @@ mod tests {
         }
         fn memory(&self) -> &dyn MemoryCalls {
             self
-        }
-    }
-
-    #[test]
-    fn dry_run_duplicate_listed_item_reports_actual_source_ordinal() {
-        let mut store = Store::default();
-        let run = store.source();
-        for (names, ordinal) in [
-            (["chart", "tide", "tide"], 2),
-            (["tide", "tide", "chart"], 1),
-        ] {
-            store.items = names
-                .map(|id| ItemListed {
-                    id: id.into(),
-                    hash: [0; 32],
-                })
-                .into();
-            let answer = store.call(verbs::PLAN, &run).unwrap();
-            assert!(answer.batch.wants.is_empty());
-            let planned: Planned = decode(&answer.output);
-            assert_eq!(
-                planned.counts,
-                Counts {
-                    seen: 2,
-                    landed: 2,
-                    left_out: 1,
-                    ..Counts::default()
-                }
-            );
-            let item = item_id(run.source, "tide");
-            assert_eq!(
-                planned.left_out,
-                [LeftOut {
-                    item,
-                    ordinal,
-                    why: LeftOutWhy::Twice
-                }]
-            );
         }
     }
 

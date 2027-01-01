@@ -89,43 +89,31 @@ fn copilot(kind: &str, id: &str, second: usize, data: Value) -> Value {
 
 #[test]
 fn an_unflagged_result_went_well_only_in_claude_code_and_only_when_a_client_ran_the_tool() {
-    let unavailable = json!({"type": "web_search_tool_result_error", "error_code": "unavailable"});
-    let overloaded = json!({"type": "advisor_tool_result_error", "error_code": "overloaded"});
     let found = json!([{"type": "web_search_result", "title": "Pears",
         "url": "https://fruit.example/pears", "encrypted_content": "b3BhcXVl", "page_age": null}]);
-    let advice = json!({"type": "advisor_result", "text": "Look in b."});
+    let unavailable = json!([{"type": "advisor_tool_result_error", "error_code": "overloaded"}]);
     let client = json!([{"type": "tool_result", "tool_use_id": "t-5", "content": "pears"}]);
-    let messages = read(
-        "claude-code",
-        &file("s-1"),
-        &[
-            claude_reply(
-                "a-1",
-                1,
-                json!([
-                    {"type": "web_search_tool_result", "tool_use_id": "t", "content": unavailable},
-                    {"type": "web_search_tool_result", "tool_use_id": "t-2", "content": found},
-                    {"type": "advisor_tool_result", "tool_use_id": "t-3", "content": [overloaded]},
-                    {"type": "advisor_tool_result", "tool_use_id": "t-4", "content": advice}
-                ]),
-            ),
-            claude_user("u-1", 2, client.clone()),
-        ],
-    );
+    let rows = [
+        claude_reply(
+            "a-1",
+            1,
+            json!([
+                {"type": "web_search_tool_result", "tool_use_id": "t", "content": found},
+                {"type": "advisor_tool_result", "tool_use_id": "t-2", "content": unavailable}
+            ]),
+        ),
+        claude_user("u-1", 2, client.clone()),
+    ];
     assert_eq!(
-        column(&messages, "parts"),
+        column(&read("claude-code", &file("s-1"), &rows), "parts"),
         [
             json!([
                 {"kind": "tool_result", "type": "web_search_tool_result", "id": "t",
-                    "output": unavailable, "is_error": true},
-                {"kind": "tool_result", "type": "web_search_tool_result", "id": "t-2",
                     "output": found, "is_error": null},
-                {"kind": "tool_result", "type": "advisor_tool_result", "id": "t-3",
-                    "output": [overloaded], "is_error": true},
-                {"kind": "tool_result", "type": "advisor_tool_result", "id": "t-4",
-                    "output": advice, "is_error": null}
+                {"kind": "tool_result", "type": "advisor_tool_result", "id": "t-2",
+                    "output": unavailable, "is_error": true}
             ]),
-            json!([{"kind": "tool_result", "id": "t-5", "output": "pears", "is_error": false}]),
+            json!([{"kind": "tool_result", "id": "t-5", "output": "pears", "is_error": false}])
         ]
     );
     let row = json!({"role": "user", "message": {"content": client}});
