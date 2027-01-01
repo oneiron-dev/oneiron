@@ -2,14 +2,12 @@
 //! not authority to enrol. No signing or held-act machinery runs here.
 
 use super::{Flight, HandRoute, Hands, Step, part_b, people, route};
+use crate::call::held::own_proof_ask;
 use crate::judge::{self, Judged, ProvedActor};
 use crate::types::{CallId, Origin, ReadState};
 use core_base::register::Refusal;
 use core_checkin::ask::{Handover, KIND_HANDOVER, read_handover};
-use core_checkin::{
-    AskId, AskPlan, AskTo, Asker, Here, Ladder, Mode, OpenAsk, ProofKind, ProofWanted, Rung,
-    RungKind, Silence,
-};
+use core_checkin::{AskId, Asker, Here, OpenAsk, ProofKind};
 use core_pack_api::ActInput;
 use core_people::acts::{PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{KeyClass, PersonId, ProofKind as Credential, Rooting, Strength};
@@ -190,25 +188,7 @@ fn ask_owner(
     actor: &core_checkin::Actor,
     here: &Here,
 ) -> Result<(AskId, Batch), Refusal> {
-    let plan = AskPlan {
-        to: AskTo::OwnProof(actor.person),
-        proof: ProofWanted {
-            answer: Some([ProofKind::HolderKey].into()),
-            quorum: None,
-            window_ms: None,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: Vec::new(),
-    };
-    let ladder = Ladder {
-        rungs: vec![Rung {
-            kind: RungKind::Owners,
-            people: vec![actor.person],
-            waits_ms: None,
-        }],
-        skipped: Vec::new(),
-    };
+    let (plan, ladder) = own_proof_ask(actor.person, [ProofKind::HolderKey].into());
     let asker = Asker {
         person: actor.person,
         kind: actor.kind,

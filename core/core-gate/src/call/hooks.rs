@@ -23,7 +23,7 @@
 //! ([`HookWork`]), and an authorized after-hook proposal ([`HookProposal`]) composes atomically
 //! into the act's commit batch.
 
-use super::held::HookAskContext;
+use super::held::{HookAskContext, ask_holders_and_owners, own_proof_ask};
 use super::measurement::HookNote;
 pub(crate) use super::nested::sandboxed::run_sandboxed_hook;
 use super::{Flight, judge_flight};
@@ -355,67 +355,17 @@ fn check_hook_ask_holdable(
 /// can confirm or deny without hitting CK-2 (`never_answers`). Otherwise routes to the live Owners
 /// ladder accepting hand confirmation or a holder key.
 fn hook_ask_wait(read: &ReadState, f: &Flight) -> Waits {
-    use core_checkin::{
-        AskPlan, AskTo, Ladder, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence,
-    };
-    let owners = read.folded.owners().to_vec();
+    let owners = read.folded.owners();
     let caller_owner = f
         .actor
         .holder()
         .as_person()
         .filter(|person| owners.contains(person));
-    if let Some(owner) = caller_owner {
+    let (plan, ladder) = if let Some(owner) = caller_owner {
         let kind = read.folded.people.kind(&owner).unwrap_or(PersonKind::Human);
-        let plan = AskPlan {
-            to: AskTo::OwnProof(owner),
-            proof: ProofWanted {
-                answer: Some(core_checkin::own_proofs(kind)),
-                quorum: None,
-                window_ms: None,
-            },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            bypassed_by: Vec::new(),
-        };
-        let ladder = Ladder {
-            rungs: vec![Rung {
-                kind: RungKind::Owners,
-                people: vec![owner],
-                waits_ms: None,
-            }],
-            skipped: Vec::new(),
-        };
-        return Waits::Ask { plan, ladder };
-    }
-    let plan = AskPlan {
-        to: AskTo::Ladder,
-        proof: ProofWanted {
-            answer: Some(
-                [ProofKind::ConfirmByHand, ProofKind::HolderKey]
-                    .into_iter()
-                    .collect(),
-            ),
-            quorum: None,
-            window_ms: None,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: Vec::new(),
-    };
-    let ladder = if owners.is_empty() {
-        Ladder {
-            rungs: Vec::new(),
-            skipped: vec![RungKind::Owners],
-        }
+        own_proof_ask(owner, core_checkin::own_proofs(kind))
     } else {
-        Ladder {
-            rungs: vec![Rung {
-                kind: RungKind::Owners,
-                people: owners,
-                waits_ms: None,
-            }],
-            skipped: Vec::new(),
-        }
+        ask_holders_and_owners(Vec::new(), owners.to_vec())
     };
     Waits::Ask { plan, ladder }
 }

@@ -13,6 +13,7 @@ mod shipped_text;
 
 use super::{Flight, Stage, refuse};
 use crate::Gate;
+use crate::budget::required_answer;
 use crate::core_body::part_b::checkin::OwnHeldActSeen;
 use crate::judge::{self, Judged, ProvedActor};
 use crate::kinds::{KIND_HELD, TABLE_HELD};
@@ -20,9 +21,11 @@ use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{CallAnswer, CallId, CommitPlan, HeldId, Origin, ReadState, ReceiptEnd, Times};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_checkin::{AskId, AskPlan, AskState, Asker, Here, Ladder, WithdrawReason};
+use core_checkin::{
+    AskId, AskPlan, AskState, AskTo, Asker, Here, Ladder, ProofKind, Rung, RungKind, WithdrawReason,
+};
 use core_decls::grant::Holder;
-use core_people::Proved;
+use core_people::{PersonId, Proved};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -1371,6 +1374,51 @@ pub(crate) use power::{
     PowerHold, ResolvedPowerHold, hold_for_power, request_change, resolve_power_hold, target_power,
 };
 
+fn hand_or_key() -> BTreeSet<ProofKind> {
+    [ProofKind::ConfirmByHand, ProofKind::HolderKey].into()
+}
+
+fn owners_rung(people: Vec<PersonId>) -> Rung {
+    Rung {
+        kind: RungKind::Owners,
+        people,
+        waits_ms: None,
+    }
+}
+
+pub(super) fn own_proof_ask(owner: PersonId, proofs: BTreeSet<ProofKind>) -> (AskPlan, Ladder) {
+    let plan = required_answer(AskTo::OwnProof(owner), proofs, None, None);
+    let ladder = Ladder {
+        rungs: vec![owners_rung(vec![owner])],
+        skipped: Vec::new(),
+    };
+    (plan, ladder)
+}
+
+pub(super) fn ask_holders_and_owners(
+    holders: Vec<PersonId>,
+    owners: Vec<PersonId>,
+) -> (AskPlan, Ladder) {
+    let mut ladder = Ladder {
+        rungs: Vec::new(),
+        skipped: Vec::new(),
+    };
+    if !holders.is_empty() {
+        ladder.rungs.push(Rung {
+            kind: RungKind::Holders,
+            people: holders,
+            waits_ms: None,
+        });
+    }
+    if owners.is_empty() {
+        ladder.skipped.push(RungKind::Owners);
+    } else {
+        ladder.rungs.push(owners_rung(owners));
+    }
+    let plan = required_answer(AskTo::Ladder, hand_or_key(), None, None);
+    (plan, ladder)
+}
+
 /// Within cap, needing Owner consent: hold the exact quoted effect in Gate with ONE open Owner
 /// check-in carrying full quote facts and bindings, taking ZERO Line hold until resumed on exact
 /// authority.
@@ -1387,7 +1435,6 @@ pub(super) fn hold_quote_act(
     hook_asks: &[HookAskContext],
     times: Times,
 ) -> CallAnswer {
-    use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
     if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
         return CallAnswer::Refused {
             refusal: r,
@@ -1398,7 +1445,7 @@ pub(super) fn hold_quote_act(
         Ok(facts) => facts,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let owners = read.folded.owners().to_vec();
+    let mut owners = read.folded.owners().to_vec();
     if owners.is_empty() {
         return refuse(
             gate,
@@ -1429,38 +1476,22 @@ pub(super) fn hold_quote_act(
         Ok(id) => id,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let (to, rungs) = if facts.actor.is_owner {
-        let mut list = vec![Rung {
-            kind: RungKind::Owners,
-            people: vec![facts.actor.person],
-            waits_ms: None,
-        }];
-        let others: Vec<_> = owners
-            .into_iter()
-            .filter(|p| *p != facts.actor.person)
-            .collect();
-        if !others.is_empty() {
-            list.push(Rung {
-                kind: RungKind::Owners,
-                people: others,
-                waits_ms: None,
-            });
-        }
-        (AskTo::OwnProof(facts.actor.person), list)
+    let mut rungs = Vec::new();
+    let to = if facts.actor.is_owner {
+        rungs.push(owners_rung(vec![facts.actor.person]));
+        owners.retain(|p| *p != facts.actor.person);
+        AskTo::OwnProof(facts.actor.person)
     } else {
-        (
-            AskTo::Ladder,
-            vec![Rung {
-                kind: RungKind::Owners,
-                people: owners,
-                waits_ms: None,
-            }],
-        )
+        AskTo::Ladder
     };
-    let mut window_ms = match &judged.wait {
-        judge::Waits::Ask { plan, .. } => plan.proof.window_ms,
+    if !owners.is_empty() {
+        rungs.push(owners_rung(owners));
+    }
+    let requested = match &judged.wait {
+        judge::Waits::Ask { plan, .. } => Some(&plan.proof),
         judge::Waits::Go(_) => None,
     };
+    let mut window_ms = requested.and_then(|proof| proof.window_ms);
     if window_ms.is_none() && read.folded.owners().len() >= 2 {
         let at = core_setting::ReadAt {
             chain: judged.power.chain.clone(),
@@ -1480,39 +1511,15 @@ pub(super) fn hold_quote_act(
             window_ms = Some(ms as u64);
         }
     }
-    let quorum = match &judged.wait {
-        judge::Waits::Ask { plan, .. } => plan.proof.quorum,
-        judge::Waits::Go(_) => None,
-    };
-    let allowed_proofs: BTreeSet<ProofKind> = [ProofKind::ConfirmByHand, ProofKind::HolderKey]
-        .into_iter()
-        .collect();
-    let answer_proofs = match &judged.wait {
-        judge::Waits::Ask { plan, .. } => match &plan.proof.answer {
-            Some(set) => {
-                let inter: BTreeSet<ProofKind> =
-                    set.intersection(&allowed_proofs).copied().collect();
-                if inter.is_empty() {
-                    Some(set.clone())
-                } else {
-                    Some(inter)
-                }
-            }
-            None => Some(allowed_proofs),
-        },
-        judge::Waits::Go(_) => Some(allowed_proofs),
-    };
-    let plan = AskPlan {
-        to,
-        proof: ProofWanted {
-            answer: answer_proofs,
-            quorum,
-            window_ms,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: Vec::new(),
-    };
+    let quorum = requested.and_then(|proof| proof.quorum);
+    let mut proofs = hand_or_key();
+    if let Some(answer) = requested.and_then(|proof| proof.answer.as_ref()) {
+        proofs.retain(|kind| answer.contains(kind));
+        if proofs.is_empty() {
+            proofs = answer.clone();
+        }
+    }
+    let plan = required_answer(to, proofs, quorum, window_ms);
     let ladder = Ladder {
         rungs,
         skipped: Vec::new(),

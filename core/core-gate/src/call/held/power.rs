@@ -19,8 +19,8 @@ use crate::view::NarrowedView;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{
-    Act, AskPlan, AskRow, AskTo, Asker, GuardedEffect, Ladder, Mode, PowerAsk, ProofKind,
-    ProofWanted, Reply, RiskCause, Rung, RungKind, Silence, Undo, classes,
+    Act, AskPlan, AskRow, Asker, GuardedEffect, Ladder, PowerAsk, ProofKind, Reply, RiskCause,
+    Undo, classes,
 };
 use core_decls::grant::{GrantId, Holder, Reach};
 use core_decls::setting::Value;
@@ -277,8 +277,8 @@ pub(crate) fn plan_and_ladder(
     place: &Place,
     never: &BTreeSet<Id>,
 ) -> Result<(AskPlan, Ladder), Refusal> {
-    let owners = core_grant::owners(&read.folded.grant, &read.folded.people);
-    match cause {
+    let mut owners = core_grant::owners(&read.folded.grant, &read.folded.people);
+    let holders = match cause {
         RiskCause::ProgramOwnProof => {
             if owners.as_slice() != [requester] {
                 return Err(Refusal::new(
@@ -286,58 +286,12 @@ pub(crate) fn plan_and_ladder(
                     "only a sole Owner's program may ask for own proof",
                 ));
             }
-            let plan = AskPlan {
-                to: AskTo::OwnProof(requester),
-                proof: ProofWanted {
-                    answer: Some([ProofKind::HolderKey].into()),
-                    quorum: None,
-                    window_ms: None,
-                },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            };
-            let ladder = Ladder {
-                rungs: vec![Rung {
-                    kind: RungKind::Owners,
-                    people: vec![requester],
-                    waits_ms: None,
-                }],
-                skipped: Vec::new(),
-            };
-            Ok((plan, ladder))
+            return Ok(super::own_proof_ask(
+                requester,
+                [ProofKind::HolderKey].into(),
+            ));
         }
-        RiskCause::RiskyPower => {
-            let eligible: Vec<PersonId> = owners
-                .into_iter()
-                .filter(|p| !never.contains(&p.0))
-                .collect();
-            let plan = AskPlan {
-                to: AskTo::Ladder,
-                proof: ProofWanted {
-                    answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
-                    quorum: None,
-                    window_ms: None,
-                },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            };
-            let mut ladder = Ladder {
-                rungs: Vec::new(),
-                skipped: Vec::new(),
-            };
-            if eligible.is_empty() {
-                ladder.skipped.push(RungKind::Owners);
-            } else {
-                ladder.rungs.push(Rung {
-                    kind: RungKind::Owners,
-                    people: eligible,
-                    waits_ms: None,
-                });
-            }
-            Ok((plan, ladder))
-        }
+        RiskCause::RiskyPower => Vec::new(),
         RiskCause::MissingPower => {
             let chain = judge::parent_chain_of(read, place)?;
             let after = judge::pause_after(read, &chain).unwrap_or(Value::Absent);
@@ -354,44 +308,11 @@ pub(crate) fn plan_and_ladder(
                     .collect();
             holders.sort();
             holders.dedup();
-            let eligible_owners: Vec<PersonId> = owners
-                .into_iter()
-                .filter(|p| !never.contains(&p.0))
-                .collect();
-            let plan = AskPlan {
-                to: AskTo::Ladder,
-                proof: ProofWanted {
-                    answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
-                    quorum: None,
-                    window_ms: None,
-                },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            };
-            let mut ladder = Ladder {
-                rungs: Vec::new(),
-                skipped: Vec::new(),
-            };
-            if !holders.is_empty() {
-                ladder.rungs.push(Rung {
-                    kind: RungKind::Holders,
-                    people: holders,
-                    waits_ms: None,
-                });
-            }
-            if eligible_owners.is_empty() {
-                ladder.skipped.push(RungKind::Owners);
-            } else {
-                ladder.rungs.push(Rung {
-                    kind: RungKind::Owners,
-                    people: eligible_owners,
-                    waits_ms: None,
-                });
-            }
-            Ok((plan, ladder))
+            holders
         }
-    }
+    };
+    owners.retain(|p| !never.contains(&p.0));
+    Ok(super::ask_holders_and_owners(holders, owners))
 }
 
 /// Parks one missing-power proposal as an ordinary [`HeldAct`] and one ordinary [`AskRow`] (with
@@ -1308,7 +1229,7 @@ mod tests {
     use crate::tick::TickBudget;
     use crate::types::{CallId, HeldId};
     use core_base::fingerprint::Purpose;
-    use core_checkin::Whom;
+    use core_checkin::{Mode, Whom};
     use core_decls::grant::{GrantKind, roles};
     use core_gate_read::opening::{
         GrantBeneficiary, GrantChangeTarget, OfferedAnswer, OpeningPreview,

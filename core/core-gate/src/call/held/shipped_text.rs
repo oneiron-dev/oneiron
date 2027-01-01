@@ -6,14 +6,13 @@
 //! whatever his mode says of such an act, and it is never run on this word. His yes, by hand or by his key, resumes the
 //! frozen call down the common path, where the power, the rows and the text are judged again; his no ends it.
 
-use super::{hold_act, read_held};
+use super::{hold_act, own_proof_ask, read_held};
 use crate::Gate;
 use crate::call::{Flight, FromOuter, drop_held_clearing, judge_flight};
 use crate::judge::{self, ProvedActor};
 use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_checkin::{AskPlan, AskTo, Ladder, Mode, ProofWanted, Rung, RungKind, Silence};
 use core_pack_api::ActInput;
 use core_people::{Presented, Proved, Strength};
 use core_rows::document::DocumentId;
@@ -89,25 +88,7 @@ pub(crate) fn ask_an_owner(
         hooks_floor: None,
     };
     let judged = judge_flight(gate, &read, &flight, true)?;
-    let plan = AskPlan {
-        to: AskTo::OwnProof(owner),
-        proof: ProofWanted {
-            answer: Some(core_checkin::own_proofs(kind)),
-            quorum: None,
-            window_ms: None,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: Vec::new(),
-    };
-    let ladder = Ladder {
-        rungs: vec![Rung {
-            kind: RungKind::Owners,
-            people: vec![owner],
-            waits_ms: None,
-        }],
-        skipped: Vec::new(),
-    };
+    let (plan, ladder) = own_proof_ask(owner, core_checkin::own_proofs(kind));
     match hold_act(gate, &read, &flight, &judged, &plan, ladder, times) {
         CallAnswer::Refused { refusal, .. } => Err(refusal),
         CallAnswer::Held { .. } | CallAnswer::Done { .. } => Ok(true),

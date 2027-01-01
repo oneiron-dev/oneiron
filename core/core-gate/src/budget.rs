@@ -5,7 +5,7 @@ use core_base::{
     Id, Purpose,
     register::{Name, Refusal},
 };
-use core_checkin::{AskId, AskPlan, AskRow, AskTo, Asker, Here, Ladder};
+use core_checkin::{AskId, AskPlan, AskRow, AskTo, Asker, Here, Ladder, ProofKind};
 use core_decls::grant::{Holder, HolderKind};
 use core_line::{CallerHoldAnswer, Cap, HoldAnswer, HoldRequest, LineCount, LineId, LineRow};
 use core_pack_api::body::BudgetHit;
@@ -390,13 +390,22 @@ pub(crate) fn owner_or_ladder_ask(
 }
 
 pub(crate) fn confirm_by_hand(to: AskTo) -> AskPlan {
-    use core_checkin::{Mode, ProofKind, ProofWanted, Silence};
+    required_answer(to, [ProofKind::ConfirmByHand].into(), None, None)
+}
+
+pub(crate) fn required_answer(
+    to: AskTo,
+    proofs: BTreeSet<ProofKind>,
+    quorum: Option<u32>,
+    window_ms: Option<u64>,
+) -> AskPlan {
+    use core_checkin::{Mode, ProofWanted, Silence};
     AskPlan {
         to,
         proof: ProofWanted {
-            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
-            quorum: None,
-            window_ms: None,
+            answer: Some(proofs),
+            quorum,
+            window_ms,
         },
         silence: Silence::Hold,
         mode: Mode::AlwaysAsk,
