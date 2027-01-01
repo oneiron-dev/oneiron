@@ -1312,9 +1312,10 @@ mod tests {
                 .set_nonblocking(true)
                 .expect("a nonblocking listener");
             if let Ok((mut far, _)) = listener.accept() {
-                let mut came = Vec::new();
-                far.read_to_end(&mut came).expect("the connection is shut");
-                assert_eq!(came, b"", "gone at step {stands}");
+                // Darwin can inherit the listener's nonblocking mode before the FIN arrives.
+                far.set_nonblocking(false).unwrap();
+                far.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                assert_eq!(far.read(&mut [0]).unwrap(), 0, "gone at step {stands}");
             }
         }
     }
