@@ -42,6 +42,11 @@ fn closed_default_refuses_reads_and_binds_and_ignores_producer_facts() {
     let anchor = RowKey::by_id(n("health.card"), id("card"));
     let refs = [EvidenceRef::new(id("source"))];
     let check_closed = || {
+        assert_eq!(core.owners().unwrap_err().word, words::OWNERS_NOT_TOLD);
+        assert!(!core.called_by_a_body());
+        assert!(!core.readers_cover_place(&world()));
+        assert_eq!(core.named_outcome(), None);
+        assert_eq!(core.duplex_outcome(), None);
         assert_eq!(core.run_evidence(&ask).unwrap_err().word, words::NO_RECEIPT_READ);
         assert_eq!(core.bind_run_source(&anchor, &refs).unwrap_err().word, words::NO_RECEIPT_READ);
         assert_eq!(core.run_of_act(), None);
@@ -60,13 +65,4 @@ fn closed_default_refuses_reads_and_binds_and_ignores_producer_facts() {
         check_closed();
     }
     assert_ne!(powers::READ_RUN_EVIDENCE, READ_MODELS_OF_ACTS);
-}
-
-#[test]
-fn a_default_core_supplies_no_owner_list_reader_scope_or_outcomes() {
-    assert_eq!(Closed.owners().unwrap_err().word, words::OWNERS_NOT_TOLD);
-    assert!(!Closed.called_by_a_body());
-    assert!(!Closed.readers_cover_place(&world()));
-    assert_eq!(Closed.named_outcome(), None);
-    assert_eq!(Closed.duplex_outcome(), None);
 }

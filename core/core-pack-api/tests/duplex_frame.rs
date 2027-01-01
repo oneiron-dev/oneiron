@@ -45,8 +45,9 @@ fn frame() -> Frame {
 }
 
 #[test]
-fn a_request_with_a_kept_login_and_its_answer_have_distinct_forms() {
-    let mut request = frame().named.request;
+fn ordinary_named_and_duplex_frames_never_cross_decode() {
+    let duplex = frame();
+    let mut request = duplex.named.request.clone();
     request.query.push(("alt".into(), "json".into()));
     request.headers.push(("content-type".into(), "message/rfc822".into()));
     request.login = Some(LoginUse {
@@ -55,12 +56,28 @@ fn a_request_with_a_kept_login_and_its_answer_have_distinct_forms() {
         destination: Destination { host: request.host.clone(), subdomains: false },
     });
     let answer = FarAnswer { status: 200, body: br#"{"id":"m1"}"#.to_vec(), headers: vec![] };
-    assert_eq!(RequestFrame::read(&request.encode()).unwrap(), request);
-    assert_eq!(FarAnswer::read(&answer.encode()).unwrap(), answer);
-    assert_eq!(RequestFrame::read(&answer.encode()), None);
-    assert_eq!(FarAnswer::read(&request.encode()), None);
-    for bytes in [&b""[..], b"hello", b"250 ok", &[1, 0, 0]] {
-        assert_eq!((RequestFrame::read(bytes), FarAnswer::read(bytes)), (None, None));
+    let reply = answer.encode();
+    let named = duplex.named.encode();
+    let bytes = duplex.encode().unwrap();
+    assert_eq!(FarAnswer::read(&reply).unwrap(), answer);
+    assert_eq!(named::Frame::read(&named).unwrap(), duplex.named);
+    assert_eq!(Frame::read(&bytes).unwrap(), duplex);
+    assert!(bytes.starts_with(TAG) && Frame::has_tag(&bytes));
+
+    for plain in [&duplex.named.request, &request] {
+        let wire = plain.encode();
+        assert_eq!(RequestFrame::read(&wire).as_ref(), Some(plain));
+        assert_eq!(FarAnswer::read(&wire), None);
+        assert_eq!(named::Frame::read(&wire).unwrap_err().word, named::words::FRAME);
+        assert!(!Frame::has_tag(&wire));
+        assert_eq!(Frame::read(&wire).unwrap_err().word, words::DESCRIPTOR);
+    }
+    assert_eq!(named::Frame::read(&bytes).unwrap_err().word, named::words::FRAME);
+    assert!(!Frame::has_tag(&named));
+    assert_eq!(Frame::read(&named).unwrap_err().word, words::DESCRIPTOR);
+    assert_eq!(RequestFrame::read(&reply), None);
+    for other in [&b""[..], b"hello", b"250 ok", &[1, 0, 0], &named, &bytes] {
+        assert_eq!((RequestFrame::read(other), FarAnswer::read(other)), (None, None));
     }
 }
 
@@ -100,28 +117,6 @@ fn answers_keep_legacy_bytes_and_only_hand_bounded_public_headers_to_the_body() 
     let names: Vec<_> = sent.collect();
     let handed = FarAnswer::handed(names.iter().map(|name| (name.as_str(), "1")));
     assert_eq!(handed.len(), FarAnswer::HEADERS_AT_MOST);
-}
-
-#[test]
-fn ordinary_named_and_duplex_frames_never_cross_decode() {
-    let duplex = frame();
-    let plain = duplex.named.request.encode();
-    let named = duplex.named.encode();
-    let bytes = duplex.encode().unwrap();
-    assert_eq!(RequestFrame::read(&plain).unwrap(), duplex.named.request);
-    assert_eq!(named::Frame::read(&named).unwrap(), duplex.named);
-    assert_eq!(Frame::read(&bytes).unwrap(), duplex);
-    assert!(bytes.starts_with(TAG) && Frame::has_tag(&bytes));
-    for other in [&plain, &named] {
-        assert!(!Frame::has_tag(other));
-        assert_eq!(Frame::read(other).unwrap_err().word, words::DESCRIPTOR);
-    }
-    for other in [&plain, &bytes] {
-        assert_eq!(named::Frame::read(other).unwrap_err().word, named::words::FRAME);
-    }
-    for other in [&named, &bytes] {
-        assert_eq!(RequestFrame::read(other), None);
-    }
 }
 
 #[test]

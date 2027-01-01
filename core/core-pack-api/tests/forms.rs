@@ -19,9 +19,14 @@ fn n(word: &'static str) -> Name {
     Name::new(word)
 }
 
+fn has_field(bytes: &[u8], field: &str) -> bool {
+    bytes.windows(field.len()).any(|w| w == field.as_bytes())
+}
+
 fn read(decl: &Declaration) -> Declaration {
     let bytes = decl.encode();
     let back = Declaration::decode_pinned(&bytes, &decl.content_hash()).unwrap();
+    assert_eq!(back, decl.canonical());
     assert_eq!(back.encode(), bytes);
     assert_eq!(back.pin(), decl.pin());
     back
@@ -58,7 +63,7 @@ fn new_declaration_fields_are_absent_from_legacy_bytes_and_read_with_safe_defaul
     assert_eq!(legacy.verbs[0].effective_output_placement(), home);
     let bytes = decl.encode();
     for field in ["output_placement", "fence_policy", "room_bindings", "bound_verbs", "file_kinds"] {
-        assert!(!bytes.windows(field.len()).any(|w| w == field.as_bytes()), "{field}");
+        assert!(!has_field(&bytes, field), "{field}");
     }
     let unknown = OutputPlacement::from_tag("future.unknown.target");
     assert!(matches!(unknown, OutputPlacement::Unknown(_)));
@@ -78,6 +83,57 @@ fn new_declaration_fields_are_absent_from_legacy_bytes_and_read_with_safe_defaul
     });
     assert_ne!(decl.pin(), before);
     assert_eq!(read(&decl), decl);
+}
+
+#[test]
+fn g1_a_call_names_one_filler_and_a_verb_says_which_operation_it_fills() {
+    const PORT: Name = Name::new("channels.platform");
+    const OP: Name = Name::new("channels.platform.encode");
+    let line = PortCall::new(PORT, OP);
+    let call = line.clone().filled_by(n("postbox"));
+    assert_eq!(call.filler, Some(n("postbox")));
+    assert_eq!(call.line(), line);
+    assert_ne!(call, line);
+
+    let verb = VerbDecl::read(n("postbox.encode"), n("form.in"), n("form.out"));
+    let mut pack = Declaration::new(n("postbox"), Version::new(1, 0, 0));
+    pack.verbs.push(verb.clone().calling(PORT, OP));
+    let before = pack.encode();
+    assert!(!has_field(&before, "filler") && !has_field(&before, "fills"));
+
+    pack.verbs[0] = verb.filling(PORT, OP);
+    assert!(has_field(&pack.encode(), "fills"));
+    let filled = read(&pack);
+    assert_eq!(filled, pack);
+    assert_eq!(filled.verbs[0].fills, Some(line));
+    assert_eq!(filled.verbs[0].callers, Callers::CoreOnly);
+    assert_eq!(filled.names_used().iter().filter(|used| used.name == PORT).count(), 1);
+}
+
+#[test]
+fn b19_declaration_parents_omits_empty_bytes_and_round_trips_two_parents() {
+    let version = Version::new(1, 0, 0);
+    let mut inbox = Declaration::new(n("inbox"), version);
+    inbox.intent = Some("Read incoming mail.".into());
+    let mut split = inbox.clone();
+    split.parents.push(Declaration::new(n("mail"), version).pin());
+
+    // This fixture has no binary fields once the parent pin is removed.
+    let mut old = serde_json::to_value(&split).unwrap();
+    old.as_object_mut().unwrap().remove("parents").unwrap();
+    let before = rows::form::encode(&old).unwrap();
+    assert_eq!(inbox.encode(), before);
+    assert!(!has_field(&before, "parents"));
+    let pin = Pin { name: n("inbox"), version, hash: ContentHash::of(&before) };
+    assert_eq!(inbox.pin(), pin);
+    assert_eq!(Declaration::decode(&before).unwrap(), inbox);
+
+    read(&split);
+    split.parents.push(Declaration::new(n("alerts"), version).pin());
+    let merged = read(&split);
+    split.parents.reverse();
+    assert_eq!(split.pin(), merged.pin());
+    assert_eq!(read(&split), merged);
 }
 
 #[test]

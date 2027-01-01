@@ -337,25 +337,37 @@ impl NameTables for CoreTables {
 
 #[test]
 fn t15_every_class_effect_power_port_and_switch_resolves_against_the_table_that_owns_it() {
-    let decl = golden_declaration();
+    use NameTable::{CheckinClass, Effect, Port, Power, SettingKey};
+    let usage = |table, name, by| NameUsed { table, name, by };
+    let mut decl = golden_declaration();
     let used = decl.names_used();
-    for (table, name, by) in [
-        (NameTable::CheckinClass, n("checkin.outbound_send"), SEND),
-        (NameTable::Effect, n("mail.leaves"), SEND),
-        (NameTable::Power, SEND, SEND),
-        (NameTable::Port, WIRE, SEND),
-        (NameTable::Power, n("mail.fetch.run"), n("mail.fetch")),
-        (
-            NameTable::SettingKey,
-            n("gate.allow_send_without_undo_window"),
-            n("mail"),
-        ),
+    for item in [
+        usage(CheckinClass, n("checkin.outbound_send"), SEND),
+        usage(Effect, n("mail.leaves"), SEND),
+        usage(Power, SEND, SEND),
+        usage(Port, WIRE, SEND),
+        usage(Power, n("mail.fetch.run"), n("mail.fetch")),
+        usage(SettingKey, n("gate.allow_send_without_undo_window"), n("mail")),
     ] {
-        assert!(used.contains(&NameUsed { table, name, by }));
+        assert!(used.contains(&item), "{item:?}");
     }
     assert!(decl.unresolved(&CoreTables).is_empty());
-    let mut wrong = decl;
-    wrong.verbs.push(VerbDecl::write(
+
+    let before = decl.content_hash();
+    let key = n("gate.allow_code_outside_the_sandbox");
+    let request = RiskyAsked { key: key.clone(), why: "the provider's library is native code".into() };
+    let existing = decl.risky_asked[0].clone();
+    decl.risky_asked.push(request.clone());
+    let read = Declaration::decode(&decl.encode()).unwrap();
+    assert_eq!(read.risky_asked, [request, existing]);
+    assert!(read.risky_asked.iter().all(|s| !s.why.is_empty()));
+    assert_ne!(decl.content_hash(), before);
+    let ask = usage(SettingKey, key, n("mail"));
+    assert!(decl.names_used().contains(&ask));
+    assert_eq!(read.unresolved(&CoreTables), [ask]);
+    decl.risky_asked.truncate(1);
+
+    decl.verbs.push(VerbDecl::write(
         n("mail.purge"),
         n("mail.query"),
         n("mail.nothing"),
@@ -363,17 +375,13 @@ fn t15_every_class_effect_power_port_and_switch_resolves_against_the_table_that_
         Undo::OneWay,
         &[n("mail.destroys")],
     ));
-    wrong.jobs[0].power = Some(n("mail.fetch.all_worlds"));
-    let unresolved = wrong.unresolved(&CoreTables);
+    decl.jobs[0].power = Some(n("mail.fetch.all_worlds"));
     assert_eq!(
-        unresolved
-            .iter()
-            .map(|u| (u.table, u.name.as_str(), u.by.as_str()))
-            .collect::<Vec<_>>(),
-        vec![
-            (NameTable::CheckinClass, "checkin.reversible_wrk", "mail.purge"),
-            (NameTable::Effect, "mail.destroys", "mail.purge"),
-            (NameTable::Power, "mail.fetch.all_worlds", "mail.fetch"),
+        decl.unresolved(&CoreTables),
+        [
+            usage(CheckinClass, n("checkin.reversible_wrk"), n("mail.purge")),
+            usage(Effect, n("mail.destroys"), n("mail.purge")),
+            usage(Power, n("mail.fetch.all_worlds"), n("mail.fetch")),
         ]
     );
 }
@@ -431,21 +439,6 @@ fn a_send_names_its_recipients_in_the_frame_and_leaves_bound_to_the_envelope_tha
         change(&mut changed);
         assert_ne!(changed.binding(), bound, "change {i}");
     }
-}
-
-#[test]
-fn a_pack_says_in_its_declaration_which_switch_it_asks_to_have_off_and_why() {
-    let mut decl = golden_declaration();
-    let before = decl.content_hash();
-    let key = n("gate.allow_code_outside_the_sandbox");
-    let request = RiskyAsked { key: key.clone(), why: "the provider's library is native code".into() };
-    let existing = decl.risky_asked[0].clone();
-    decl.risky_asked.push(request.clone());
-    let read = Declaration::decode(&decl.encode()).unwrap();
-    assert_eq!(read.risky_asked, [request, existing]);
-    assert!(read.risky_asked.iter().all(|s| !s.why.is_empty()));
-    assert_ne!(decl.content_hash(), before);
-    assert!(decl.names_used().contains(&NameUsed { table: NameTable::SettingKey, name: key, by: n("mail") }));
 }
 
 #[test]
