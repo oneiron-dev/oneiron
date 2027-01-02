@@ -15,6 +15,11 @@
 //! 4. Carry only the single chosen [`GrantBasis`] (`Owner`, `Role`, `Explicit`, `LegacyOpening`,
 //!    `Once`, or `None`) into bodies; re-judge and pin both Grants and selection row versions at
 //!    commit, kept-answer read, and receipt read-back.
+//!
+//! A write of the core with no act power of its own goes the same way when the one table
+//! `core_gate_read::missing_power::CORE_WRITE_POLICIES` says it is held ([`core_write`]).
+
+mod core_write;
 
 use super::{Flight, held, nested, opening, run_cut};
 use crate::Gate;
@@ -49,11 +54,14 @@ use core_scope::ParentChain;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A verified missing-power shortfall on a registered act power, ready to enter `hold_for_power`
-/// (or sole-Owner program confirmation) with zero body execution.
+/// A verified missing-power shortfall on a registered act power or on a core write that
+/// `core_gate_read::missing_power` says is held, ready to enter `hold_for_power` (or sole-Owner program
+/// confirmation) with zero body execution.
 #[derive(Clone, Debug)]
 pub(crate) struct PowerShortfall {
-    pub(crate) descriptor: ActPowerDescriptor,
+    /// The exact missing power: `x.power.y`, or the core write's own ordinary power.
+    pub(crate) power: Name,
+    pub(crate) cause: RiskCause,
     pub(crate) effective_place: Place,
     pub(crate) reach: Reach,
     pub(crate) refusal: Refusal,
@@ -251,7 +259,12 @@ pub(crate) fn judge_power_for_flight(
                         return JudgePowerOutcome::Power(power);
                     }
                     JudgePowerOutcome::Shortfall(PowerShortfall {
-                        descriptor: desc,
+                        power: desc.branch_power().clone(),
+                        cause: if desc.is_risky() {
+                            RiskCause::RiskyPower
+                        } else {
+                            RiskCause::MissingPower
+                        },
                         effective_place: input.place,
                         reach: effective_reach,
                         refusal: r,
@@ -388,10 +401,14 @@ fn judge_ordinary_verb(
                         Err(err) => return JudgePowerOutcome::Refused(err),
                     }
                 }
-                return JudgePowerOutcome::Refused(r);
+                return core_write::held_for_missing_power(read, f, verb, input, r);
             }
             Err(r) => return JudgePowerOutcome::Refused(r),
         };
+    if let Some(shortfall) = core_write::held_though_the_power_stands(read, f, verb, input, &power)
+    {
+        return JudgePowerOutcome::Shortfall(shortfall);
+    }
     if let Some((basis, pin)) = resumed_waiting_outer_basis(read, f, active_cut) {
         power.grant_basis = basis;
         power.bound_selection.push(pin);
@@ -984,15 +1001,10 @@ pub(crate) fn handle_shortfall(
         );
     }
 
-    let cause = if shortfall.descriptor.is_risky() {
-        RiskCause::RiskyPower
-    } else {
-        RiskCause::MissingPower
-    };
     let hold = held::power::PowerHold {
         requester: proved.person,
-        power: shortfall.descriptor.branch_power().clone(),
-        cause,
+        power: shortfall.power,
+        cause: shortfall.cause,
         legacy_key: None,
         reach: normalize_reach(shortfall.reach),
         effective_place: shortfall.effective_place,

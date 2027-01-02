@@ -64,6 +64,9 @@ pub struct PowerDirect<'a> {
     /// Verified eligible non-widening upgrade pins when approving `pack.accept_non_widening_upgrades`
     /// with `Reply::ApproveOnce`. Never constructed from raw caller arguments.
     pub verified_batch_upgrades: Option<&'a part_a::pack::VerifiedBatchUpgradePins>,
+    /// True for an act the log counts under an Owner's own signature alone (`RiskCause::OwnerCommits`): the yes
+    /// commits the frozen call as the approving Owner's act, so no `checkin.once_yes` is signed for the requester.
+    pub owner_commits: bool,
 }
 
 /// Conditional metadata for a missing-power `checkin.answer` call, exposing `grant.give` effects,
@@ -165,6 +168,7 @@ pub fn decide(
         requires_owner: true,
         grant_target: None,
         verified_batch_upgrades: None,
+        owner_commits: false,
     };
     decide_power(read, cx, view, facts, args, &power_direct)
 }
@@ -199,6 +203,20 @@ pub fn decide_power(
     check_program_rules(&ask, args, program, &verified.live_authorizers)?;
     let frozen_write = check_once_rules(args.reply, direct)?;
     let grant_decision = args.reply == Reply::ApproveAlways;
+    if grant_decision
+        && (power_direct.owner_commits
+            || direct
+                .binding
+                .request
+                .target
+                .as_ref()
+                .is_some_and(|t| !core_gate_read::missing_power::may_approve_always(&t.verb)))
+    {
+        return Err(Refusal::new(
+            core_checkin::words::PROOF_NOT_ACCEPTED,
+            "this act is approved once for its exact arguments: no standing Grant is given for it",
+        ));
+    }
 
     // Detect an exact replay BEFORE running durable-grant or once-yes preflight so replaying a
     // settled reply needs no new Grant check or signed act draft (CK-10).
@@ -210,7 +228,10 @@ pub fn decide_power(
             && first.proof == Some(args.proof)
     });
 
-    let once_draft = if args.reply == Reply::ApproveOnce && facts.folded.rooted && !is_exact_replay
+    let once_draft = if args.reply == Reply::ApproveOnce
+        && facts.folded.rooted
+        && !is_exact_replay
+        && !power_direct.owner_commits
     {
         let target = direct.binding.request.target.as_ref().ok_or_else(|| {
             Refusal::new(
@@ -885,10 +906,15 @@ pub fn once_target_digest_with(
             machine: a.machine,
             moved_from: a.moved_from,
         }
-    } else if *verb == core_pack::verbs::INSTALL
-        || *verb == core_pack::verbs::UPGRADE
-        || *verb == core_pack::verbs::ACCEPT_UPGRADE
-    {
+    } else if *verb == core_pack::verbs::INSTALL || *verb == core_pack::verbs::UPGRADE {
+        let decl = super::held_operands::declaration_brought(verb, args).ok_or_else(|| {
+            Refusal::new(
+                core_gate_read::words::INPUT_UNREADABLE,
+                "the attached install names no declaration a once-yes can bind, or also changes Settings",
+            )
+        })?;
+        OnceTarget::PackInstall { pin: decl.pin() }
+    } else if *verb == core_pack::verbs::ACCEPT_UPGRADE {
         let decl = core_pack_api::Declaration::decode(args)?;
         OnceTarget::PackInstall { pin: decl.pin() }
     } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {

@@ -9,7 +9,7 @@ use pack_model_training::forms::RunSeen;
 use pack_model_training::forms::gpu::{GivenCard, MachineText, RanOn};
 use pack_model_training::{DECISION_PROGRAM, DECISION_SKILL};
 use proofs_host::cards::CARDS;
-use proofs_host::program::{read, word};
+use proofs_host::program::read;
 use proofs_host::seats::Company;
 use proofs_host::seats::trainer::Trainer;
 use proofs_host::shows;
@@ -101,7 +101,8 @@ fn the_setting_says_every_unit_of_every_orderer_on_this_machine_reads_these() {
             "value": paths,
         }),
     );
-    assert_eq!(word(&refused), "setting.risky_needs_owner");
+    // Nothing changes: the Owner is asked.
+    assert_eq!(refused["result"]["answer"], "held", "{refused}");
 
     let read = || lab.c.owner("setting.read", json!(key.as_str()));
     shows!(read(), {"standing":"Settled","source":"Default","mark":"Risky","value":{"List":[]}});

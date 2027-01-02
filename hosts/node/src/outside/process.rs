@@ -2855,9 +2855,10 @@ t.join()
         ];
         let seat = vault.let_in("worker", Some(log_place()));
         for (key, value) in &overrides {
-            proofs_host::refused(vault.set(Some(seat.key), key.clone(), value.clone()));
+            let asked = vault.set(Some(seat.key), key.clone(), value.clone());
+            assert!(matches!(asked, core_gate::CallAnswer::Held { .. }), "{asked:?}");
         }
-        let (_, unchanged) = starts.capture(&mut vault, "refused");
+        let (_, unchanged) = starts.capture(&mut vault, "asked");
         assert_eq!(unchanged.limits, grant.limits);
         for (key, value) in overrides {
             vault.put_setting(key, value);

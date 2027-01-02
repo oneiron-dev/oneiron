@@ -2,7 +2,7 @@
 use core_pack_api::Declaration;
 use core_pack_api::base::hex;
 use core_pack_api::decls::setting::{CompareRule, PlaceKind, SetBy, Value as Setting};
-use proofs_host::program::{Home, Seat, plain, word, world};
+use proofs_host::program::{Home, Seat, plain, world};
 use serde_json::{Value, json};
 
 const DEFAULTS: &str = "talk.lead.defaults";
@@ -85,7 +85,7 @@ fn kit_piece() {
         assert_eq!(&read(&home, at, key), value);
     }
 
-    // Cleared, a key is its default again, and a lead reads it and cannot set it.
+    // Cleared, a key is its default again, and a lead reads it and only asks the Owner to set it.
     for (key, original, attempted) in [
         (PLACES, json!({"Map": {}}), places),
         (DEFAULTS, defaults, changed),
@@ -96,13 +96,16 @@ fn kit_piece() {
             (&seen["source"], &seen["value"]),
             (&json!("Default"), &original)
         );
-        let denied = home.call_as(
+        let asked = home.call_as(
             &lead,
             &w,
             "setting.set",
             json!({"key": key, "place": "Vault", "value": attempted}),
         );
-        assert_eq!(word(&denied), "grant.missing_power");
+        assert_eq!(
+            asked["result"]["answer"], "held",
+            "the Owner is asked: {asked}"
+        );
         assert_eq!(read(&home, &w, key), original);
     }
     assert_eq!(read(&home, &q, CLOCK), clock);

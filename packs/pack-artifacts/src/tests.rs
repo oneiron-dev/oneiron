@@ -937,8 +937,8 @@ mod pages {
         ] {
             let before = defaults(&mut v);
             let history = v.setting_history_snapshot();
-            let denied = refused(v.set(Some(member.key.clone()), key.clone(), value.clone()));
-            assert_eq!(denied.word.as_str(), "setting.risky_needs_owner", "{key}");
+            let asked = v.set(Some(member.key.clone()), key.clone(), value.clone());
+            assert!(matches!(asked, core_gate::CallAnswer::Held { .. }), "{key}: {asked:?}");
             assert_eq!(v.setting_history_snapshot(), history);
             assert_eq!(defaults(&mut v), before);
             v.put_setting(key, value);

@@ -419,6 +419,11 @@ pub(crate) fn resume_opening(
         );
     }
 
+    if meta.owner_commits() {
+        return crate::call::owner_commit::resume(
+            gate, read, flight, &row, &verb, &ask, settlement, times, asked,
+        );
+    }
     resume_attached(
         gate,
         read,

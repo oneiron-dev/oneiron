@@ -154,11 +154,13 @@ pub(crate) fn request_opening(
         Ok(req) => req,
         Err(r) => return refuse(gate, &f, None, r, Stage::Judging, times),
     };
-    if !is_registered_owner_access_key(read, &request.key) {
+    if !is_registered_owner_access_key(read, &request.key)
+        && held::power::standing_core_power(read, &request.key).is_none()
+    {
         let r = Refusal::new(
             req_words::OPENING_KEY_INVALID,
             format!(
-                "{} is not a registered vault-level risky Owner-access Setting key",
+                "{} is no power that can be asked for here: name a registered act power (`x.power.y`) or a core write that is given as a standing power (such as pack.install); any other owner-only write is asked for by calling it directly",
                 request.key
             ),
         );

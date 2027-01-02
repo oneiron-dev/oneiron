@@ -70,7 +70,10 @@ fn clock_controls() {
             .lab
             .vault
             .set_signed(Some(who.key), keys::WAKE_CLOCK, clock.clone());
-        assert_eq!(word(set).as_str(), "grant.missing_power");
+        assert!(
+            matches!(set, core_gate::CallAnswer::Held { .. }),
+            "the Owner is asked: {set:?}"
+        );
     }
     let running = c.resume();
     assert_eq!(

@@ -1440,10 +1440,34 @@ pub(in crate::door) mod tests {
                 key: client.key.public(),
             }});
             assert_eq!(client.call(&who)["result"]["answer"], "done");
-            let refused = client.call(&nobody);
-            assert_eq!(refused["error"]["data"]["word"], "grant.missing_power");
+            // With no power for it, hers is asked of the Owner, and her key stays.
+            let asked = client.call(&nobody);
+            assert_eq!(asked["result"]["answer"], "held", "{asked}");
             assert_eq!(client.call(&who)["result"]["answer"], "done");
 
+            // Deny her opening by its offered call name before the Owner makes a separate act.
+            let asks = doors.door.act("checkin.open_asks", Value::Null);
+            let [ask] = asks.as_array().unwrap().as_slice() else {
+                panic!("expected just Mia's ask: {asks}");
+            };
+            let deny = ask["opening"]["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["choice"] == "Deny" && c["proof"] == "ConfirmByHand")
+                .unwrap();
+            let denied = doors.door.ask(
+                "call",
+                json!({
+                    "verb": "checkin.answer", "call": deny["call_name"], "place": ask["place"],
+                    "args": {
+                        "ask": ask["ask"], "effect": ask["effect"],
+                        "reply": "Deny", "proof": deny["proof"]
+                    }
+                }),
+            );
+            assert_eq!(denied["answer"], "done", "{denied}");
+            assert_eq!(client.call(&who)["result"]["answer"], "done");
             doors.ann(REMOVE_KEY, &nobody["args"]);
             let refused = client.call(&who);
             let data = &refused["error"]["data"];

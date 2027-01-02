@@ -311,7 +311,11 @@ fn replacing_a_bundle_path_requires_both_setting_authority_and_explicit_opt_in()
     args.request_id = id(b"replace");
     expect_refusal(&mut v, verbs::STAGE_BUNDLE, &args, words::REPLACE_DISABLED);
     let member = v.let_in("a reviewer", Some(home()));
-    refused(v.set_signed(Some(member.key), keys::ALLOW_REPLACE, Value::Bool(true)));
+    let asked = v.set_signed(Some(member.key), keys::ALLOW_REPLACE, Value::Bool(true));
+    assert!(
+        matches!(asked, core_gate::CallAnswer::Held { .. }),
+        "{asked:?}"
+    );
     let policy = BundlePolicyOverride {
         allow_replace: true,
     };

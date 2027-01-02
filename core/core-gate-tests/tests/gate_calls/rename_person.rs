@@ -67,9 +67,14 @@ fn owner_then_agent_rename_keeps_id_and_maps_former_names() {
 #[test]
 fn rename_authority_boundaries_and_no_alias_authorization() {
     let mut lab = Lab::rooted();
+    lab.set(
+        core_checkin::keys::OPENING_REASK_MS,
+        core_decls::setting::Value::Int(0),
+    );
     let [pip, echo] = ["Pip", "Echo"].map(|name| lab.let_in_agent(name, &[RENAME]));
     lab.give_role(pip.holder(), roles::ADMIN);
-    missing(lab.rename(&pip, echo.person, "Hijacked"));
+    let requested = lab.rename(&pip, echo.person, "Hijacked");
+    lab.assert_asks_an_owner(requested, &RENAME);
     let args = RenameArgs {
         person: echo.person,
         label: "Hijacked".into(),
@@ -84,7 +89,9 @@ fn rename_authority_boundaries_and_no_alias_authorization() {
     both.sort();
     for name in ["Ann", "Ann Prime"] {
         done(lab.rename(&pip, pip.person, name));
-        missing(lab.rename(&pip, echo.person, "Hijacked"));
+        let requested = lab.rename(&pip, echo.person, "Hijacked");
+        lab.assert_asks_an_owner(requested, &RENAME);
+        assert!(lab.people().labels.contains(&(echo.person, "Echo".into())));
         let found = lab.people().find_name(name);
         assert_eq!(found, NameMatch::Many(both.clone()));
     }
@@ -99,6 +106,10 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
     let caller = script();
     let caller_holder = core_decls::grant::pack_holder(&caller.0.name);
     let mut lab = Lab::with_packs(vec![probe(), caller]);
+    lab.set(
+        core_checkin::keys::OPENING_REASK_MS,
+        core_decls::setting::Value::Int(0),
+    );
     let mika = lab.let_in("Mika", &[EDIT_ALIASES, RELAY, RUN]);
     let otto = lab.let_in("Otto", &[EDIT_ALIASES, RELAY]);
     let [pip, echo] = ["Pip", "Echo"].map(|name| lab.let_in_agent(name, &[EDIT_ALIASES, RELAY]));
@@ -168,7 +179,8 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
 
     let before = lab.people();
     for who in [&otto, &mika, &pip] {
-        missing(edit(&mut lab, Some(who), echo.person, &["Hijacked"], &[]));
+        let requested = edit(&mut lab, Some(who), echo.person, &["Hijacked"], &[]);
+        lab.assert_asks_an_owner(requested, &EDIT_ALIASES);
     }
     let alias = |person, text: &str| EditAliasesArgs {
         person,
@@ -200,16 +212,12 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
     machine_denied(&mut lab, EDIT_ALIASES, &echo_args);
     assert_eq!(lab.people(), before);
     done(unbind(&mut lab, OWNER, pip.person));
-    missing(edit(
-        &mut lab,
-        Some(&mika),
-        pip.person,
-        &["AfterUnbind"],
-        &[],
-    ));
+    let requested = edit(&mut lab, Some(&mika), pip.person, &["AfterUnbind"], &[]);
+    lab.assert_asks_an_owner(requested, &EDIT_ALIASES);
 
     done(edit(&mut lab, Some(&pip), pip.person, &["Ann"], &[]));
-    missing(edit(&mut lab, Some(&pip), echo.person, &["Hijacked"], &[]));
+    let requested = edit(&mut lab, Some(&pip), echo.person, &["Hijacked"], &[]);
+    lab.assert_asks_an_owner(requested, &EDIT_ALIASES);
     assert!(aliases_of(&mut lab, echo.person).is_empty());
 }
 
@@ -286,8 +294,10 @@ fn a_holder_of_people_rename_others_renames_another_person() {
     let vera = lab.let_in("Vera", &[powers::READ]);
     let cora = lab.let_in_agent("Cora", &[powers::READ]);
     let mut peer = lab.pair();
-    missing(lab.rename(&vera, pip.person, "Scout"));
-    missing(lab.rename(&cora, vera.person, "Vee"));
+    let requested = lab.rename(&vera, pip.person, "Scout");
+    lab.assert_asks_an_owner(requested, &RENAME);
+    let requested = lab.rename(&cora, vera.person, "Vee");
+    lab.assert_asks_an_owner(requested, &RENAME);
 
     let for_vera = lab.give(vera.holder(), &[RENAME_OTHERS]);
     let (_, receipt) = done(lab.rename(&vera, pip.person, "Scout"));
@@ -310,7 +320,8 @@ fn a_holder_of_people_rename_others_renames_another_person() {
     );
 
     lab.take_back(for_cora);
-    missing(lab.rename(&cora, vera.person, "Vera"));
+    let requested = lab.rename(&cora, vera.person, "Vera");
+    lab.assert_asks_an_owner(requested, &RENAME);
     assert_eq!(lab.people(), after);
 }
 
@@ -766,7 +777,10 @@ fn grant_fix_hold_rename_others_requires_vault_reach_and_vault_chain_consistentl
             person: target.person,
             label: label.into(),
         };
-        missing(lab.call_at(&scoped, RENAME, &rename("ScopedAttempt"), place));
+        let requested = lab.call_at(&scoped, RENAME, &rename("ScopedAttempt"), place);
+        lab.assert_asks_an_owner(requested, &RENAME);
+        // The denial tick reloads the catalogue, including the stock vault-only MAX_HOPS.
+        enable_project_max_hops(&mut lab);
         assert_eq!(hook_runs.load(Ordering::SeqCst), 0);
         assert_eq!(lab.asks(OWNER).len(), asks_before);
         assert_eq!(lab.people(), before);

@@ -896,7 +896,10 @@ fn choice_limits_follow_signed_settings_and_only_an_exact_press_settles() {
         let denied = lab
             .vault
             .set_signed(Some(outside.key), key.clone(), raise.clone());
-        assert_eq!(word(denied).as_str(), "grant.missing_power");
+        assert!(
+            matches!(denied, core_gate::CallAnswer::Held { .. }),
+            "the Owner is asked: {denied:?}"
+        );
         lab.assert_refused(Some(lead.key), TURN_CHOICE, &card, words::RELAY_BAD_OPTION);
         let granted = lab.vault.set_signed(Some(setter.key), key, raise);
         lab.vault.done_or_confirmed(granted, &SET);

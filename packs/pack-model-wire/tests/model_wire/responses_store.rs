@@ -5,7 +5,6 @@ use super::{named::Script, test_slot};
 use crate::caller::{self, ATTEMPT, Attempt, home};
 use core_gate::core_body::part_a::setting::{Change, READ, SET, ValueInForce};
 use core_grant::Reach;
-use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::{SetBy, Source, Value};
 use core_pack_api::outside::named::{Frame, Outcome, Transport};
@@ -17,7 +16,7 @@ use pack_model_wire::keys::RESPONSES_STORE_AT_PROVIDER as STORE;
 use pack_model_wire::{Wire, WireBody, body, declaration};
 use proofs_host::openings::overlaid;
 use proofs_host::{
-    Route as PeerRoute, Service, SettingPlace, Vault, decode, done, refused, setting_key_power,
+    Route as PeerRoute, Service, SettingPlace, Vault, decode, done, setting_key_power,
 };
 use serde_json::{Value as Json, json};
 use std::io::{Read, Write};
@@ -174,8 +173,8 @@ fn owner_storage() {
     let member = vault.let_in("an editor", None);
     let holder = Holder::person(member.person.0);
     vault.give(holder, Some(roles::MEMBER), &[SET], Reach::Vault);
-    let denied = refused(vault.set_signed(Some(member.key), STORE, Value::Bool(true)));
-    assert_eq!(denied.word, Name::new("setting.risky_needs_owner"));
+    let asked = vault.set_signed(Some(member.key), STORE, Value::Bool(true));
+    assert!(matches!(asked, core_gate::CallAnswer::Held { .. }), "{asked:?}");
     observe(&mut vault, &peer, &sender.key, false);
 
     vault.give(

@@ -161,6 +161,20 @@ pub(crate) fn answer(
         }
     };
 
+    let approving_owner = match &judged.actor {
+        ProvedActor::Person(proved)
+            if args.reply == Reply::ApproveOnce
+                && ask.power_cause() == Some(core_checkin::RiskCause::OwnerCommits) =>
+        {
+            crate::call::owner_commit::keep_approval(
+                &read.snapshot,
+                slot.held,
+                ask.act.place,
+                *proved,
+            )
+        }
+        _ => Batch::new(),
+    };
     let pack_batch_once_batch = if let Some(record) = pack_batch_once_record {
         crate::call::pack_batch_once::put_record(&read.snapshot, &record)
     } else {
@@ -169,7 +183,7 @@ pub(crate) fn answer(
 
     let last_uses = last_uses_at_give(read, &acts, times);
     let mut out = plain(ans.output, ans.batch.and(last_uses), view);
-    out.bound = local_batch.and(pack_batch_once_batch);
+    out.bound = local_batch.and(pack_batch_once_batch).and(approving_owner);
     out.acts = acts;
     Ok(out)
 }
@@ -318,8 +332,12 @@ fn decide_checked(
         requires_owner: meta.requires_owner(),
         grant_target,
         verified_batch_upgrades: verified_batch_upgrades.as_ref(),
+        owner_commits: meta.owner_commits(),
     };
     let (ans, sudo_use) = decide_power(read, cx, &read.snapshot, facts, args, &power_direct)?;
+    if meta.owner_commits() && args.reply == Reply::ApproveOnce && !is_replay {
+        crate::call::owner_commit::preflight(gate, read, &held, ask, proved, args.proof)?;
+    }
     let pack_batch_once_record = if args.reply == Reply::ApproveOnce
         && !is_replay
         && !ans.batch.is_empty()

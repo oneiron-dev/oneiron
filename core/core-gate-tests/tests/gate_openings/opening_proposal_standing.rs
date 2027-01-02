@@ -85,7 +85,8 @@ fn a_person_gives_up_their_own_grant_with_no_power_for_it() {
     let mut lab = vault();
     let [bob, carol] = ["Bob", "Carol"].map(|name| lab.let_in(name, &[]));
     let [own, hers] = [&bob, &carol].map(|who| lab.give(who.holder(), &[powers::READ]));
-    refused(lab.call(&bob, TAKE_BACK, &TakeBack { grant: hers }));
+    let of_another = lab.call(&bob, TAKE_BACK, &TakeBack { grant: hers });
+    lab.assert_asks_an_owner(of_another, &TAKE_BACK);
     done(lab.call(&bob, TAKE_BACK, &TakeBack { grant: own }));
     let standing = |who: &Device| lab.gate.folded.grant.standing_of(&who.holder()).len();
     assert_eq!((standing(&bob), standing(&carol)), (0, 1));

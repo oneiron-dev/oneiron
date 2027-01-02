@@ -23,11 +23,14 @@ pub(crate) fn is_already_open(
     if direct_owner_eligible && is_owner(person, &read.folded.grant, &read.folded.people) {
         return true;
     }
-    let Some(desc) = crate::judge::resolve_requested_act_power(read, key) else {
-        return false;
-    };
     let Ok(chain) = crate::judge::parent_chain_of(read, place) else {
         return false;
+    };
+    let Some(desc) = crate::judge::resolve_requested_act_power(read, key) else {
+        // A core write asked for by its own ordinary power (`missing_power::CORE_WRITE_POLICIES`).
+        return super::held::power::standing_core_power(read, key).is_some()
+            && crate::judge::ordinary_answer_power_live(read, person, key, reach, &chain, false)
+                .is_some_and(|allowed| crate::judge::not_paused(read, &allowed, &chain).is_ok());
     };
     let Ok(pause_after) = crate::judge::pause_after(read, &chain) else {
         return false;

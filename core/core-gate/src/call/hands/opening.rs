@@ -6,7 +6,7 @@
 
 use super::open_asks::show_held;
 use super::{Flight, Judged, ProvedActor, ReadState};
-use crate::call::held::{self, FrozenActor, HeldAct, read_held};
+use crate::call::held::{self, FrozenActor, HeldAct, ResolvedPowerHold, read_held};
 use crate::core_body::part_b::checkin::OpenAskSeen;
 use crate::kinds::opening::{Binding, join};
 use crate::types::{HeldId, Origin};
@@ -18,6 +18,7 @@ use core_gate_read::opening::{
 use core_grant::ReachRule;
 use core_pack_api::ActInput;
 use core_people::PersonId;
+use core_rows::store::View;
 
 pub(super) fn self_person(f: &Flight, judged: &Judged) -> bool {
     // The step itself is proved for the carry session's caller alone. A body
@@ -528,7 +529,7 @@ fn direct_signed_core_write_countable(
         return decode_exact_args::<core_machine::acts::AgentNamed>(args).is_some();
     }
     if *verb == core_pack::verbs::INSTALL || *verb == core_pack::verbs::UPGRADE {
-        return core_pack_api::Declaration::decode(args).is_ok();
+        return crate::core_body::held_operands::declaration_brought(verb, args).is_some();
     }
     if *verb == part_a::setting::SET || *verb == part_a::setting::CLEAR {
         return normal_setting_once_countable(read, verb, place, norm_reach, args);
@@ -715,8 +716,19 @@ pub(crate) fn local_write(
             ProvedActor::Person(p) if crate::judge::live_owner_grade(read, &p)
         )
     });
-    row.entry.decl.is_write()
-        && !matches!(row.body, crate::verbs::VerbBody::NotHere)
+    let runs_here =
+        row.entry.decl.is_write() && !matches!(row.body, crate::verbs::VerbBody::NotHere);
+    // The approving Owner commits this one: its fold judges the Owner's own act, and no once-yes stands for it.
+    if resolved
+        .as_ref()
+        .is_some_and(ResolvedPowerHold::owner_commits)
+    {
+        return runs_here
+            && power_matches
+            && crate::core_body::held_operands::held_operands(read, &target.verb, &target.frame)
+                .is_some();
+    }
+    runs_here
         && power_matches
         && core_write_once_countable(
             read,
@@ -780,7 +792,33 @@ pub(super) fn seen(
         Some(ask),
         BatchOnceCheck::Offer(gate),
     );
-    let always = preview.grant_terms.power.is_some()
+    let stale = !meta
+        .bound_selection
+        .iter()
+        .all(|(key, version)| read.snapshot.get(key).map(|row| row.version()) == Some(*version));
+    let once = once && !stale;
+    let may_always = !stale
+        && !meta.owner_commits()
+        && (!meta.attached || core_gate_read::missing_power::may_approve_always(&held.verb));
+    if !may_always {
+        preview.warning = if stale {
+            core_gate_read::opening::ENGINE_WARNING_STALE
+        } else if meta.owner_commits() {
+            core_gate_read::opening::ENGINE_WARNING_OWNER_COMMITS
+        } else {
+            core_gate_read::opening::ENGINE_WARNING_ONCE_ONLY
+        }
+        .to_string();
+    }
+    if meta.owner_commits() {
+        for answer in &mut preview.choices {
+            if answer.choice == Reply::ApproveOnce {
+                answer.consequence = core_gate_read::opening::CONSEQUENCE_OWNER_COMMITS.into();
+            }
+        }
+    }
+    let always = may_always
+        && preview.grant_terms.power.is_some()
         && read.folded.people.standing(&ask.asker) != Some(core_people::Standing::Out)
         && holder_can_give(read, who, ask);
     preview.choices.retain(|answer| {
