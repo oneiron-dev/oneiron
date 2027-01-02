@@ -19,7 +19,8 @@ use super::{
 };
 use crate::pages::Pages;
 use crate::{
-    CallArguments, CallParams, LIST_VERBS, VIEW_FIELD, args_text, kind, names_of, sent_width,
+    CallArguments, CallParams, LIST_VERBS, RECEIPT_FIELD, VIEW_FIELD, args_text, kind, names_of,
+    sent_width,
 };
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
@@ -310,6 +311,8 @@ struct ParsedCall {
     call_key: Option<String>,
     /// The view the completed call's reply has, as this call names it. It is not of the effect the state binds.
     view: Option<Value>,
+    /// The receipt that reply has. No more of the effect than the view is.
+    receipt: Option<Value>,
 }
 
 fn parse_call(server: &Server, call: &CallParams) -> Option<ParsedCall> {
@@ -317,10 +320,12 @@ fn parse_call(server: &Server, call: &CallParams) -> Option<ParsedCall> {
     let Value::Object(top) = serde_json::from_str::<Value>(raw.get()).ok()? else {
         return None;
     };
-    if top
-        .keys()
-        .any(|key| !matches!(key.as_str(), "args" | "place" | "call" | VIEW_FIELD))
-    {
+    if top.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "args" | "place" | "call" | VIEW_FIELD | RECEIPT_FIELD
+        )
+    }) {
         return None;
     }
     let parsed: CallArguments = serde_json::from_str(raw.get()).ok()?;
@@ -360,6 +365,7 @@ fn parse_call(server: &Server, call: &CallParams) -> Option<ParsedCall> {
         raw_call: parsed.call,
         call_key,
         view: parsed.view,
+        receipt: parsed.receipt,
     })
 }
 
@@ -538,6 +544,7 @@ fn apply_answers(
         ("place", parsed.explicit_place),
         ("call", parsed.raw_call),
         (VIEW_FIELD, parsed.view),
+        (RECEIPT_FIELD, parsed.receipt),
     ] {
         if let Some(value) = value {
             envelope.insert(key.into(), value);
@@ -974,6 +981,35 @@ mod tests {
             wanted["line"] = content["line"].clone();
             wanted["watch"] = json!(true);
             assert_eq!(writes[0]["args"], wanted);
+        }
+    }
+
+    #[test]
+    fn a_completed_form_replies_with_the_receipt_the_call_named() {
+        let (_door, mut s) = server(FORM);
+        let door = Door::answering(
+            json!([{"name":"tasks.create","input":FORM,"granted":true}]),
+            json!({"result":{"answer":"done","receipt":{"id":id_hex(1),"end":"Applied","changed":[]}}}),
+        );
+        s.door = door.path();
+        let args: Value = serde_json::from_str(ARGS).unwrap();
+        let mut params = json!({"name":"tasks_create","arguments":{"args":args}});
+        let state = submit(&s, params.clone())["result"]["requestState"].clone();
+        let content = json!({"line":id_hex(0xa0),"watch":true});
+        for (named, receipt) in [
+            ("minimal", Some(json!({"id":id_hex(1),"end":"Applied"}))),
+            ("none", None),
+        ] {
+            params["arguments"]["receipt"] = json!(named);
+            assert_eq!(submit(&s, params.clone())["result"]["requestState"], state);
+            let mut retry = params.clone();
+            retry["requestState"] = state.clone();
+            retry["inputResponses"] =
+                json!({"missing_facts":{"action":"accept","content":content}});
+            let reply = submit(&s, retry);
+            let copy = &reply["result"]["structuredContent"];
+            assert_eq!(copy["answer"], "done", "{reply}");
+            assert_eq!(copy.get("receipt"), receipt.as_ref(), "{reply}");
         }
     }
 

@@ -60,9 +60,11 @@ fn shown(reply: &Value) -> &Value {
 #[test]
 fn only_a_projection_changes_the_view_and_an_unread_output_keeps_its_bytes() {
     for projected in [None, Some(Value::Null), Some(json!("nt5"))] {
-        let original =
+        let mut original =
             json!({"answer":"done","output":null,"output_raw":"a1b2","receipt":{"written":0}});
         let mut raw = original.clone();
+        // A call that names no receipt gets the id, end, actor and word of it: this one has none of them.
+        original["receipt"] = json!({});
         if let Some(p) = &projected {
             raw["model_output"] = p.clone();
         }
@@ -73,8 +75,7 @@ fn only_a_projection_changes_the_view_and_an_unread_output_keeps_its_bytes() {
             let result = serde_json::from_str(&response).unwrap();
             let shown = shown(&result);
             if view == "model" && projected == Some(json!("nt5")) {
-                let expected =
-                    json!({"answer":"done","output":"nt5","view":"model","receipt":{"written":0}});
+                let expected = json!({"answer":"done","output":"nt5","view":"model","receipt":{}});
                 assert_eq!(shown, &expected);
             } else {
                 assert_eq!(shown, &original);

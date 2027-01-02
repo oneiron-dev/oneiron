@@ -48,10 +48,10 @@ fn invoke_tool(
         form::Decision::Ordinary => call,
     };
     let prepared = tasks::prepare(server, request, &call);
-    let (result, meta) = server
-        .call_tool_with_meta(pages.replies, &call)
+    let (result, meta, receipt) = server
+        .call_tool_with_receipt(pages.replies, &call)
         .map_err(Refusal::of)?;
-    match prepared.and_then(|ready| tasks::wrap(server, ready, &result)) {
+    match prepared.and_then(|ready| tasks::wrap(server, ready, &result, receipt.as_ref())) {
         Some(task) => Ok(task),
         None => pages
             .ordinary(server, request.id, result, meta)

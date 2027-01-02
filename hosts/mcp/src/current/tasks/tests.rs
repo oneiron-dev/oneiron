@@ -152,7 +152,9 @@ fn only_verified_writes_become_tasks_and_no_fallback_repeats_the_write() {
         let mut wrong_actor = script;
         wrong_actor[verb]["result"]["receipt"]["actor"]["id"] = json!(id(8));
         for ordinary in [no_grant, wrong_actor] {
-            let expected = ordinary[verb]["result"].clone();
+            // A call that names no receipt gets the fixture's actor: it has no id, end or word.
+            let mut expected = ordinary[verb]["result"].clone();
+            expected["receipt"] = json!({"actor":expected["receipt"]["actor"]});
             let (door, server) = serve(ordinary);
             let reply = call(&server, name);
             assert_eq!(reply["result"]["structuredContent"], expected);

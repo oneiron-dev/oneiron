@@ -13,9 +13,10 @@
 //!
 //! `--tools` selects up to [`MAX_EXPOSED_TOOLS`] granted verbs, individually or by pack,
 //! alongside any Code Mode tools. Harnesses that reject dots can use the flat names from
-//! [`names_of`]. `args` follows the verb's input schema, with `place`, `call` and `view`
-//! alongside it. IDs default to the vault's short forms. Use `--reply-view whole`,
-//! `ONEIRON_REPLY_VIEW=whole` or a per-call `"view": "whole"` for full IDs.
+//! [`names_of`]. `args` follows the verb's input schema, with `place`, `call`, `view` and
+//! `receipt` alongside it. IDs default to the vault's short forms. Use `--reply-view whole`,
+//! `ONEIRON_REPLY_VIEW=whole` or a per-call `"view": "whole"` for full IDs. A reply's receipt
+//! is minimal unless a call says `"receipt": "full"`, or `"none"` for no receipt.
 //!
 //! # Reply delivery
 //!
@@ -50,6 +51,7 @@ mod model_reply;
 pub mod oauth;
 mod pages;
 mod projection;
+mod receipt_view;
 
 use host_door_client::{self as door, OwnKey};
 pub use host_node::code_mode_help::takes_nothing;
@@ -61,6 +63,7 @@ use host_node::hook::{
 };
 use model_reply::{VIEW_FIELD, VIEW_HELP, View};
 use pages::{HeldPages, Pages};
+use receipt_view::{RECEIPT_FIELD, ReceiptMode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -861,6 +864,9 @@ struct CallArguments {
     /// The view of this reply alone: see [`VIEW_FIELD`].
     #[serde(default, deserialize_with = "checked_view")]
     view: Option<Value>,
+    /// The receipt of this reply alone: see [`RECEIPT_FIELD`].
+    #[serde(default, deserialize_with = "checked_receipt")]
+    receipt: Option<Value>,
 }
 
 /// Forms and tasks also read the envelope before dispatch and can ask the door about it.
@@ -869,6 +875,14 @@ fn checked_view<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Val
     let named = Option::<Value>::deserialize(input)?;
     View::default()
         .of_call(named.as_ref())
+        .map_err(|(_, why)| <D::Error as serde::de::Error>::custom(why))?;
+    Ok(named)
+}
+
+/// As [`checked_view`]: refused before anything asks the door.
+fn checked_receipt<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
+    let named = Option::<Value>::deserialize(input)?;
+    ReceiptMode::of_call(named.as_ref())
         .map_err(|(_, why)| <D::Error as serde::de::Error>::custom(why))?;
     Ok(named)
 }
@@ -1369,6 +1383,16 @@ impl Server {
         replies: &Replies,
         call: &CallParams,
     ) -> Result<(Value, Option<CallMeta>), Failed> {
+        self.call_tool_with_receipt(replies, call)
+            .map(|(result, meta, _)| (result, meta))
+    }
+
+    /// The reply, with the door's whole receipt beside it: a task is issued on fields the reply may leave out.
+    fn call_tool_with_receipt(
+        &self,
+        replies: &Replies,
+        call: &CallParams,
+    ) -> Result<(Value, Option<CallMeta>, Option<Value>), Failed> {
         let target = projection::target(&call.name).unwrap_or(&call.name);
         // Read the arguments before any lookup: even resolving a flat name asks the door.
         let (mut verb, mut arguments) = if target == projection::CALL_TOOL {
@@ -1377,6 +1401,7 @@ impl Server {
             (target.to_owned(), self.verb_arguments(call)?)
         };
         let view = replies.view.of_call(arguments.view.as_ref())?;
+        let receipt_mode = ReceiptMode::of_call(arguments.receipt.as_ref())?;
         let listed = if target.contains('.') {
             None
         } else {
@@ -1434,6 +1459,7 @@ impl Server {
             .map(|name| format!("{{\"call\":{},\"verb\":{}{tail}", json!(name), json!(verb)));
         let request = named.as_deref().unwrap_or(&read_request);
         let mut meta = None;
+        let mut receipt = None;
         let mut result = match self.ask(request) {
             Ok(answer) => {
                 // Record the full ID before replacing the output with its model view.
@@ -1451,7 +1477,9 @@ impl Server {
                         done_output,
                     });
                 }
+                receipt = answer.pointer("/result/receipt").cloned();
                 let mut answer = view.shown(answer);
+                receipt_mode.apply(&mut answer);
                 projection::text_output(&call.name, &mut answer);
                 tool_result(answer)
             }
@@ -1468,7 +1496,7 @@ impl Server {
         };
         let args = arguments.args.as_deref().map(RawValue::get);
         projection::run_text(&call.name, args, &mut result);
-        Ok((result, meta))
+        Ok((result, meta, receipt))
     }
 
     fn call_name(&self, given: &Value) -> Result<Option<String>, Failed> {
@@ -1619,7 +1647,7 @@ fn arguments_text(raw: &str) -> String {
 }
 
 /// The surface's own top-level keys in `tools/call` arguments.
-const SURFACE_KEYS: [&str; 4] = ["args", "place", CALL_FIELD, VIEW_FIELD];
+const SURFACE_KEYS: [&str; 5] = ["args", "place", CALL_FIELD, VIEW_FIELD, RECEIPT_FIELD];
 
 /// Strip any untrusted top-level `"as"` field from tool arguments so it is never
 /// folded into verb arguments; only the server seat key signs door calls.
@@ -2062,6 +2090,7 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
                 "place": {"type": "object", "description": "the place the call is made at, as the door's `id` prints it (default: the server's)"},
                 CALL_FIELD: {"type": "string", "description": CALL_SAYS},
                 VIEW_FIELD: View::schema(),
+                RECEIPT_FIELD: ReceiptMode::schema(),
             },
         });
         if !nothing {

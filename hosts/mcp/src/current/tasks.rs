@@ -138,9 +138,15 @@ pub(super) fn prepare(
 }
 
 /// A missing or inconsistent commitment leaves the ordinary reply intact. Never retry the write.
-pub(super) fn wrap(server: &Server, ready: PreparedTask, result: &Value) -> Option<Value> {
+/// `receipt` is the door's own: the reply's copy holds only what the caller asked of it.
+pub(super) fn wrap(
+    server: &Server,
+    ready: PreparedTask,
+    result: &Value,
+    receipt: Option<&Value>,
+) -> Option<Value> {
     let structured = result.get("structuredContent")?;
-    let receipt = structured.get("receipt")?;
+    let receipt = receipt?;
     if result.get("isError") != Some(&Value::Bool(false))
         || structured.get("answer")?.as_str()? != "done"
         || receipt.get("verb")?.as_str()? != ready.provider.verb()

@@ -5,9 +5,9 @@
 //! A seat without it (Code Mode not installed, or installed and not granted) gets `call` and
 //! `help`, never an empty list.
 use super::{
-    CALL_SAYS, CallArguments, CallParams, Failed, Forms, MAX_EXPOSED_TOOLS, Replies, Server,
-    VIEW_FIELD, VIEW_HELP, View, arguments_text, check_envelope, input_schema, not_here_says,
-    refused_result, tools_of,
+    CALL_SAYS, CallArguments, CallParams, Failed, Forms, MAX_EXPOSED_TOOLS, RECEIPT_FIELD,
+    ReceiptMode, Replies, Server, VIEW_FIELD, VIEW_HELP, View, arguments_text, check_envelope,
+    input_schema, not_here_says, refused_result, tools_of,
 };
 use host_node::code_mode_guide;
 use host_node::code_mode_help::{self, Asked, Granted, Help};
@@ -151,6 +151,7 @@ fn call_tool() -> Value {
                 "place": {"type": "object", "description": "the place (default: the server's)"},
                 "call": {"type": "string", "description": CALL_SAYS},
                 VIEW_FIELD: View::schema(),
+                RECEIPT_FIELD: ReceiptMode::schema(),
             },
             "required": ["verb"],
         },
@@ -221,6 +222,7 @@ fn pair_tool(tool: &str, verb: &Value, forms: &Forms) -> Value {
     fields["place"] = json!({"type":"object", "description":"the place (default: the server's)"});
     fields["call"] = json!({"type":"string", "description": CALL_SAYS});
     fields[VIEW_FIELD] = View::schema();
+    fields[RECEIPT_FIELD] = ReceiptMode::schema();
     let purpose = if tool == "resume" {
         rename_run(&mut schema);
         "Resume a run by run_ref (the run id from the earlier answer). Its output is text, or a \
@@ -277,6 +279,7 @@ pub(super) fn arguments(server: &Server, tool: &str, raw: String) -> Result<Stri
     let place = fields.remove("place");
     let call = fields.remove("call");
     let view = fields.remove(VIEW_FIELD);
+    let receipt = fields.remove(RECEIPT_FIELD);
     let mut args = own_fields(fields);
     // An input given as text is its bytes.
     if let Some(Value::String(text)) = args.get("input") {
@@ -294,9 +297,13 @@ pub(super) fn arguments(server: &Server, tool: &str, raw: String) -> Result<Stri
     {
         // Inferring imports can ask the door for a listing before the ordinary call path.
         View::default().of_call(view.as_ref())?;
+        ReceiptMode::of_call(receipt.as_ref())?;
         fill(server, fields)?;
     }
-    Ok(json!({"args":args, "place":place, "call":call, VIEW_FIELD:view}).to_string())
+    Ok(
+        json!({"args":args, "place":place, "call":call, VIEW_FIELD:view, RECEIPT_FIELD:receipt})
+            .to_string(),
+    )
 }
 
 /// A tool's fields as given directly, or in `args` as an ordinary verb's are: an object, or a text

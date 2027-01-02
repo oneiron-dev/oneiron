@@ -185,3 +185,36 @@ fn cm1_mcp_surface_live_throw_and_missing_field_surface_error_in_content_text() 
         &[],
     );
 }
+
+#[test]
+fn a_read_through_execute_carries_the_receipt_its_call_asked_for() {
+    let (desk, _) = lead_desk();
+    let mut mcp = plain(&desk, None);
+    let mut receipt = |named: Option<&str>| {
+        let mut args = json!({"code":"finish(String((await notes.list({})).length));"});
+        if let Some(named) = named {
+            args["receipt"] = json!(named);
+        }
+        let reply = mcp.call("execute", args);
+        assert_eq!(reply["content"][0]["text"], "1", "{reply}");
+        reply["structuredContent"].get("receipt").cloned()
+    };
+    let minimal = receipt(None).unwrap();
+    assert_eq!(minimal["end"], "Applied");
+    assert!(minimal["id"].is_string());
+    assert_eq!(minimal["actor"]["kind"], "Person");
+    assert_eq!(minimal.as_object().unwrap().len(), 3, "{minimal}");
+    assert!(minimal.to_string().len() < 256, "{minimal}");
+    assert_eq!(receipt(Some("none")), None);
+
+    let full = receipt(Some("full")).unwrap();
+    assert_eq!(full["actor"], minimal["actor"]);
+    assert!(full["place"].is_object(), "{full}");
+    for row in list(&full["changed"]) {
+        let key = text(&row["key"]);
+        assert!(
+            key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "{row}"
+        );
+    }
+}
