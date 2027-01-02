@@ -32,6 +32,7 @@ pub fn request(session: &str, prior_takes: u64, per_hour: u64) -> Request {
         gap_s: 60,
         per_hour,
         busy: false,
+        epoch: 0,
     }
 }
 
