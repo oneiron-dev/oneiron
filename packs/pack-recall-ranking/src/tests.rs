@@ -38,7 +38,7 @@ pub(crate) fn reads_exactly(reply: &forms::Reply) -> bool {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.19.0 a20bb521fe8a54ed65ef2ba77c172905616f93813b48e112a68dfdada0d5fb87");
+    declaration_pin::holds(&[crate::declaration()], "0.20.0 0d5f1157e3a8206c3cfaf1cb6bafd728790447c9c37cc280f0324a6737bebfd0");
 }
 
 #[path = "../../declaration_pin.rs"]
