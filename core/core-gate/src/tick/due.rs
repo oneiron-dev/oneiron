@@ -252,7 +252,7 @@ fn follow_switches(gate: &mut Gate, pass: &mut Pass<'_>, jobs: &Register<JobDecl
 /// that made the vault, while it is in, and no other machine.
 // TRIAL[join-T26-frozen-home]: a hand-over that the machine that made the vault began BEFORE any pick is not read here: Replica's `home_work_allowed` takes "is the home" from the pick alone; once it reads Machine's `effective_home`, this function is its one call.
 pub(crate) fn home_in_force(gate: &Gate, view: &dyn View) -> bool {
-    // A copy brought back from the home's image goes on under the home's name, and is the home from its join on.
+    // A copy brought back from an image is no home before its join, whatever it is called.
     if !gate.copy.joined {
         return false;
     }
