@@ -409,7 +409,7 @@ fn only_alive_records_a_read_and_ack_claims_the_seats_own_rows() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.8.0 302008f6e35098c9d2f8fe003c0b7044a7334f704f54481808810d635468e9fc",
+        "0.7.0 2f0967f0f99ea9aeeb6359f35a92fe581a2776f63615099048543bf6650b9edb",
     );
 }
 

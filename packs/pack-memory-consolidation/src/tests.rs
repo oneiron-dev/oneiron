@@ -135,7 +135,7 @@ fn a_run_stops_before_the_first_claim_of_the_subject_it_could_not_finish() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.5.0 f566f3c00588c82f6190b5df1c71ceb62d8e362177eecd951563f69f0d327081");
+    declaration_pin::holds(&[crate::declaration()], "0.4.0 970a1c25f8b555a0cb843e764190c4a5534cd87594ad960b666374eb2435a14d");
 }
 
 #[path = "../../declaration_pin.rs"]

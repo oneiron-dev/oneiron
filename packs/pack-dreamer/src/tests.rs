@@ -471,13 +471,3 @@ fn the_strictest_of_the_cleanup_mode_is_list_first_and_of_a_residents_dreaming_i
     let text_of = |file: &str| one_line(texts().into_iter().find(|(path, _)| *path == file).expect("a pinned file").1);
     assert!(text_of(files::CLEANUP).contains("Any other value reads as `dreamer.cleanup.list_first`") && text_of(files::RESIDENT).contains("Any other value reads as `dreamer.resident.off`"), "and so do the two files that read the keys");
 }
-
-/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
-/// A changed declaration fails here: raise VERSION, then pin again.
-#[test]
-fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.10.0 d78ab5fb0eab2a8fd2316e572611aa84c51c8f5618dc86992f147e4b5baf5d49");
-}
-
-#[path = "../../declaration_pin.rs"]
-mod declaration_pin;

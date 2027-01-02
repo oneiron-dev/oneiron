@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 /// `dreamer.route_not_proved`; `dreamer.refused_places` keeps it out of a place); the Dreamer is brought as an agent and
 /// admitted by `dreamer.admit`; the jobs `dreamer.continuous` and `dreamer.suggest` wake it once `dreamer.wakes.on` is
 /// set.
-pub const VERSION: Version = Version::new(0, 10, 0);
+pub const VERSION: Version = Version::new(0, 1, 0);
 
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;

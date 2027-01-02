@@ -452,7 +452,7 @@ fn a_spec_is_queued_past_the_bytes_of_before() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.15.0 b0842055b4bc355ac4d613d3b0365ce3abd9455a95c0dd31482b4f8d9e1bbc87",
+        "0.14.0 4a69a053c7a55a40b6506c1d581092deec07c38e1d170815568642f5a77085bd",
     );
 }
 

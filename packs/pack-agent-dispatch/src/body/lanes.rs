@@ -814,4 +814,4 @@ fn takeaway(ended: &SeatEnded, most: u32) -> Option<String> {
 
 #[cfg(test)]
 #[path = "lanes_tests.rs"]
-mod tests;
+mod lanes_tests;

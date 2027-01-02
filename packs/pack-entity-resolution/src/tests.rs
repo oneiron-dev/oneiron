@@ -629,7 +629,7 @@ fn entity_resolution_form_walker_covers_every_declared_verb() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.4.0 9ca752145139362908c818ef230d63ba0735585427684a550cc7c7cf13382fca");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 9605e184e923170f7311d2f86d6364f0da8740d107687006e3da242b6d8a8831");
 }
 
 #[path = "../../declaration_pin.rs"]

@@ -22,7 +22,7 @@ fn the_declaration_is_pinned_and_reads_back_as_written_and_every_refusal_ends_in
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.9.0 a2d0d43249840988cb6d16365b83f1d50861ba9d18f9af58c10cf6b74c0c4f84",
+        "0.8.0 ba0045c25a12dc091bd10466139bb26de50147a31c0f522f4c95bef306b08689",
     );
 }
 
