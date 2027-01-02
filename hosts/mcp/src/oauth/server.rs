@@ -438,6 +438,89 @@ fn browser_binding(issuer: &str, ticket: &str, params: &BTreeMap<String, String>
     hash.finalize().to_hex().to_string()
 }
 
+const CONSENT_REQUEST_DENIED: &str = "invalid or ended consent request";
+const CLI_VOUCHER_FINISH_HINT: &str = concat!(
+    "CLI consent code only approves the seat's single preconfigured project ",
+    "with a 30d session length; the code was not consumed, so adjust your selection and retry",
+);
+
+/// Proof that `bridge::change(Finish)` succeeded on the Owner door.
+struct FinishReply(Value);
+
+impl FinishReply {
+    fn request(keys: &Path, ticket: &str, consent: &Value, deny: bool) -> io::Result<Self> {
+        bridge::change(
+            keys,
+            json!({"Finish":{
+                "ticket":ticket,"consent":consent,"deny":deny
+            }}),
+        )
+        .map(Self)
+    }
+
+    fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+/// Validated local legacy CLI voucher whose burn is deferred until `bridge::change(Finish)`
+/// succeeds. Burning requires `&FinishReply`, preventing burn-before-`Finish` by type.
+struct PendingCliVoucher {
+    index: usize,
+}
+
+impl PendingCliVoucher {
+    fn prepare(
+        state: &OAuthState,
+        decision: &str,
+        params: &BTreeMap<String, String>,
+        consent: &mut Value,
+        now: u64,
+    ) -> io::Result<Option<Self>> {
+        if decision != "approve" {
+            return Ok(None);
+        }
+        let raw = params.get("consent_code").ok_or_else(bridge::denied)?;
+        let digest = ConsentDigest::for_consent_code(raw);
+        let matched_idx =
+            state
+                .consent_codes
+                .iter()
+                .enumerate()
+                .fold(None, |found, (idx, record)| {
+                    if record.consent_digest.ct_eq(&digest) {
+                        Some(idx)
+                    } else {
+                        found
+                    }
+                });
+        let Some(index) = matched_idx else {
+            return Ok(None);
+        };
+        let local = &state.consent_codes[index];
+        if local.used || local.expires_at <= now || params.get("subject") != Some(&local.subject) {
+            return Err(bridge::denied());
+        }
+        consent["digest"] = Value::Null;
+        Ok(Some(Self { index }))
+    }
+
+    fn burn(
+        self,
+        _proof: &FinishReply,
+        state: &mut OAuthState,
+        state_path: &Path,
+    ) -> io::Result<()> {
+        state.consent_codes[self.index].used = true;
+        state.save_atomic(state_path)
+    }
+}
+
+enum FinishOutcome {
+    Redirect(String),
+    CliVoucherFinishRefused,
+}
+
 /// Synchronous OAuth 2.1 request handler backed by fresh disk reads under `<keys>`.
 pub struct OAuthService {
     config: OAuthConfig,
@@ -1032,43 +1115,32 @@ impl OAuthService {
         let state_path = self.state_path();
         // Consume exactly once. Only the waiting browser knows the ticket. It cannot
         // swap the PKCE challenge, client, redirect, resource, scope or echoed state.
-        let location = OAuthState::with_lock(&state_path, || {
+        let outcome = OAuthState::with_lock(&state_path, || {
             let mut state = OAuthState::load_or_empty(&state_path)?;
             // Existing CLI vouchers remain single-use, subject-bound and digest-only.
             // This signal is constructed here, never taken from an HTTP parameter.
-            if decision == "approve" {
-                let raw = params.get("consent_code").ok_or_else(bridge::denied)?;
-                let digest = ConsentDigest::for_consent_code(raw);
-                if let Some(local) = state
-                    .consent_codes
-                    .iter_mut()
-                    .find(|c| c.consent_digest.ct_eq(&digest))
-                {
-                    if local.used
-                        || local.expires_at <= now
-                        || params.get("subject") != Some(&local.subject)
-                    {
-                        return Err(bridge::denied());
+            let pending_voucher =
+                PendingCliVoucher::prepare(&state, decision, params, &mut consent, now)?;
+            let finish_reply =
+                match FinishReply::request(keys, &ticket, &consent, decision == "deny") {
+                    Ok(reply) => reply,
+                    Err(_) if pending_voucher.is_some() => {
+                        return Ok(FinishOutcome::CliVoucherFinishRefused);
                     }
-                    local.used = true;
-                    state.save_atomic(&state_path)?;
-                    consent["digest"] = Value::Null;
-                }
+                    Err(err) => return Err(err),
+                };
+            if let Some(voucher) = pending_voucher {
+                voucher.burn(&finish_reply, &mut state, &state_path)?;
             }
-            let result = bridge::change(
-                keys,
-                json!({"Finish":{
-                    "ticket":ticket,"consent":consent,"deny":decision == "deny"
-                }}),
-            )?;
+            let result = finish_reply.into_value();
             // The Gate returns a result only for a matching ticket digest, including on denial.
             // Nothing above can return a redirect on its own.
             let Some(connection) = result["connection"].as_str() else {
-                return Ok(build_redirect_location(
+                return Ok(FinishOutcome::Redirect(build_redirect_location(
                     redirect,
                     &[("error", "access_denied"), ("iss", issuer)],
                     echo,
-                ));
+                )));
             };
             let subject = result["seat"]["subject"]
                 .as_str()
@@ -1102,12 +1174,18 @@ impl OAuthService {
                 connection: Some(connection.to_owned()),
             });
             state.save_atomic(&state_path)?;
-            Ok(build_redirect_location(
+            Ok(FinishOutcome::Redirect(build_redirect_location(
                 redirect,
                 &[("code", raw.as_str()), ("iss", issuer)],
                 echo,
-            ))
+            )))
         })?;
+        let location = match outcome {
+            FinishOutcome::Redirect(location) => location,
+            FinishOutcome::CliVoucherFinishRefused => {
+                return Ok(error_json(403, "access_denied", CLI_VOUCHER_FINISH_HINT));
+            }
+        };
         if !client_id.starts_with("https://") {
             self.touch_dcr_client(client_id, now);
         }
@@ -1188,9 +1266,9 @@ impl OAuthService {
             let Some(decision) = params.get("decision").map(String::as_str) else {
                 return bad_authorize_html("missing Owner decision (approve or deny)");
             };
-            return self.finish(&params, decision, now).unwrap_or_else(|_| {
-                error_json(403, "access_denied", "invalid or ended consent request")
-            });
+            return self
+                .finish(&params, decision, now)
+                .unwrap_or_else(|_| error_json(403, "access_denied", CONSENT_REQUEST_DENIED));
         }
         let auth = match self.validate_authorize_params(&params) {
             Ok(a) => a,

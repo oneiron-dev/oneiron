@@ -164,11 +164,14 @@ struct Ledger {
     ready: bool,
     deny: bool,
     length: String,
-    pending: Option<(Value, Value)>,
+    pending: Vec<(Value, Value)>,
     seq: usize,
     connections: BTreeMap<String, Connection>,
     refuse_update: bool,
     updates: Vec<Value>,
+    finish_calls: Vec<Value>,
+    enforce_cli_voucher: bool,
+    refuse_finish: bool,
 }
 
 impl Ledger {
@@ -177,17 +180,41 @@ impl Ledger {
             return Some(json!({}));
         }
         if let Some(begin) = args.get("Begin") {
-            self.pending = Some((
+            self.pending.push((
                 begin["ticket"].clone(),
                 begin["registration"]["seats"][0].clone(),
             ));
             return Some(self.page.clone());
         }
         if let Some(finish) = args.get("Finish") {
-            if finish["ticket"] != self.pending.as_ref()?.0 {
+            self.finish_calls.push(finish.clone());
+            if self.refuse_finish {
                 return None;
             }
-            let (_, seat) = self.pending.take()?;
+            let pos = self
+                .pending
+                .iter()
+                .position(|(ticket, _)| *ticket == finish["ticket"])?;
+            if self.enforce_cli_voucher
+                && let Some(consent) = finish["consent"].as_object()
+                && consent.get("digest").is_some_and(Value::is_null)
+            {
+                let length_ok = consent.get("length").and_then(Value::as_str) == Some("30d");
+                let projects_ok = consent
+                    .get("projects")
+                    .and_then(Value::as_array)
+                    .is_some_and(|got| {
+                        got.len() == self.projects.len()
+                            && self
+                                .projects
+                                .iter()
+                                .all(|p| got.iter().any(|g| g.as_str() == Some(p.as_str())))
+                    });
+                if !length_ok || !projects_ok {
+                    return None;
+                }
+            }
+            let (_, seat) = self.pending.remove(pos);
             if self.deny {
                 return Some(json!({"connection":null}));
             }
@@ -270,11 +297,14 @@ fn managed() -> (TestBox, Vault, OAuthService, String) {
         ready: true,
         deny: false,
         length: "30d".into(),
-        pending: None,
+        pending: Vec::new(),
         seq: 0,
         connections: BTreeMap::new(),
         refuse_update: false,
         updates: Vec::new(),
+        finish_calls: Vec::new(),
+        enforce_cli_voucher: false,
+        refuse_finish: false,
     }));
     let shared = ledger.clone();
     let peer = Door::scripted(move |params| match shared.lock().unwrap().answer(params) {
@@ -876,5 +906,384 @@ fn http_seats_only_narrow_their_bound_place_with_an_explicit_grant() {
         insufficient,
     ] {
         check(work, place(1), Some(listing), 403);
+    }
+}
+
+mod voucher_burn_tests {
+    use super::*;
+
+    const GENERIC_DENIED: &str = "invalid or ended consent request";
+
+    fn assert_cli_hint(resp: Response, forbidden: &[&str]) {
+        let body = resp.expect_status(403).json();
+        assert_eq!(body["error"], "access_denied");
+        let desc = body["error_description"]
+            .as_str()
+            .expect("error_description string");
+        assert_ne!(desc, GENERIC_DENIED);
+        for expected in ["CLI", "project", "30d", "not consumed"] {
+            assert!(
+                desc.contains(expected),
+                "missing {expected:?} in hint: {desc}"
+            );
+        }
+        for secret in forbidden {
+            assert!(
+                !desc.contains(secret),
+                "hint leaked forbidden fragment {secret:?}: {desc}"
+            );
+        }
+    }
+
+    fn assert_generic_denied(resp: Response) {
+        let body = resp.expect_status(403).json();
+        assert_eq!(body["error"], "access_denied");
+        assert_eq!(body["error_description"], GENERIC_DENIED);
+    }
+
+    fn voucher_used(bx: &TestBox, raw: &str) -> bool {
+        let digest = ConsentDigest::for_consent_code(raw);
+        bx.state()
+            .consent_codes
+            .into_iter()
+            .find(|c| c.consent_digest.ct_eq(&digest))
+            .expect("voucher record in OAuthState")
+            .used
+    }
+
+    #[test]
+    fn cli_voucher_finish_refusal_returns_hint_and_leaves_voucher_unburned() {
+        let (bx, door, svc, id) = managed();
+        door.ledger().enforce_cli_voucher = true;
+        let app = svc.app(&id);
+        let ticket = app.ticket("cli-refuse", NOW);
+        let (voucher, _) = svc.mint_consent_code("alice", 300, NOW).unwrap();
+        let digest_hex = ConsentDigest::for_consent_code(&voucher).to_hex();
+        let state_path = oauth_state_in(&bx.keys_dir);
+        let state_bytes_before = fs::read(&state_path).unwrap();
+        let seat_path = bx.seat_dir.to_string_lossy().into_owned();
+        let keys_path = bx.keys_dir.to_string_lossy().into_owned();
+        let forbidden = [
+            voucher.as_str(),
+            digest_hex.as_str(),
+            "proj_alpha",
+            "proj_beta",
+            seat_path.as_str(),
+            keys_path.as_str(),
+        ];
+
+        // Extra project selected beyond the seat's single preconfigured project.
+        let extra_project = app.approve(
+            &voucher,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "cli-refuse"),
+                ("ticket", &ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("project_proj_beta", "proj_beta"),
+                ("length", "30d"),
+            ],
+            NOW + 1,
+        );
+        assert_cli_hint(extra_project, &forbidden);
+        assert!(!voucher_used(&bx, &voucher));
+        assert_eq!(fs::read(&state_path).unwrap(), state_bytes_before);
+
+        // Non-30d session length selected.
+        let wrong_length = app.approve(
+            &voucher,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "cli-refuse"),
+                ("ticket", &ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "until_revoked"),
+            ],
+            NOW + 2,
+        );
+        assert_cli_hint(wrong_length, &forbidden);
+        assert!(!voucher_used(&bx, &voucher));
+        assert_eq!(fs::read(&state_path).unwrap(), state_bytes_before);
+
+        let calls = door.ledger().finish_calls.clone();
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            assert!(call["consent"]["digest"].is_null());
+        }
+    }
+
+    #[test]
+    fn cli_voucher_retry_after_finish_refusal_succeeds_and_burns_voucher() {
+        let (bx, door, svc, id) = managed();
+        door.ledger().enforce_cli_voucher = true;
+        let app = svc.app(&id);
+        let ticket = app.ticket("cli-retry", NOW);
+        let (voucher, _) = svc.mint_consent_code("alice", 300, NOW).unwrap();
+
+        let refused = app.approve(
+            &voucher,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "cli-retry"),
+                ("ticket", &ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "until_revoked"),
+            ],
+            NOW + 1,
+        );
+        assert_cli_hint(refused, &[voucher.as_str(), "proj_alpha"]);
+        assert!(!voucher_used(&bx, &voucher));
+
+        let params = app
+            .approve(
+                &voucher,
+                RFC7636_CHALLENGE,
+                &[
+                    ("state", "cli-retry"),
+                    ("ticket", &ticket),
+                    ("project_proj_alpha", "proj_alpha"),
+                    ("length", "30d"),
+                ],
+                NOW + 2,
+            )
+            .redirect(REDIRECT_URI, "cli-retry");
+        let code = params["code"].as_str();
+        assert!(!code.is_empty());
+        assert!(voucher_used(&bx, &voucher));
+
+        let (access, refresh) = app.token(code, RFC7636_VERIFIER, NOW + 3).tokens();
+        assert_eq!(bx.family(&refresh).session_length, SessionLength::Days30);
+        bx.no_plaintext(&[voucher.as_str(), code, &access, &refresh]);
+    }
+
+    #[test]
+    fn cli_voucher_replay_after_success_is_refused_without_calling_finish() {
+        let (bx, door, svc, id) = managed();
+        door.ledger().enforce_cli_voucher = true;
+        let app = svc.app(&id);
+        let ticket = app.ticket("cli-replay-1", NOW);
+        let (voucher, _) = svc.mint_consent_code("alice", 300, NOW).unwrap();
+
+        // 1. Refused attempt leaves voucher unburned.
+        let refused = app.approve(
+            &voucher,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "cli-replay-1"),
+                ("ticket", &ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("project_proj_beta", "proj_beta"),
+                ("length", "30d"),
+            ],
+            NOW + 1,
+        );
+        assert_cli_hint(refused, &[voucher.as_str()]);
+        assert_eq!(door.ledger().finish_calls.len(), 1);
+        assert!(!voucher_used(&bx, &voucher));
+
+        // 2. Corrected attempt succeeds and burns voucher.
+        app.approve(
+            &voucher,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "cli-replay-1"),
+                ("ticket", &ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "30d"),
+            ],
+            NOW + 2,
+        )
+        .redirect(REDIRECT_URI, "cli-replay-1");
+        assert_eq!(door.ledger().finish_calls.len(), 2);
+        assert!(voucher_used(&bx, &voucher));
+
+        // 3. Replaying the same voucher on a fresh ticket is refused without calling Finish again.
+        let next_ticket = app.ticket("cli-replay-2", NOW + 3);
+        let replay = app.approve(
+            &voucher,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "cli-replay-2"),
+                ("ticket", &next_ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "30d"),
+            ],
+            NOW + 4,
+        );
+        assert_generic_denied(replay);
+        assert_eq!(door.ledger().finish_calls.len(), 2);
+
+        // Concurrent approvals on one CLI voucher serialize under OAuthState::with_lock.
+        let second = bx.service(&[]);
+        let (race_voucher, _) = svc.mint_consent_code("alice", 300, NOW + 5).unwrap();
+        let ticket_a = app.ticket("cli-race-a", NOW + 5);
+        let ticket_b = second.app(&id).ticket("cli-race-b", NOW + 5);
+        let before_race = door.ledger().finish_calls.len();
+        let barrier = std::sync::Barrier::new(2);
+        let attempt = |service: &OAuthService, state: &str, ticket: &str| {
+            barrier.wait();
+            service.app(&id).approve(
+                &race_voucher,
+                RFC7636_CHALLENGE,
+                &[
+                    ("state", state),
+                    ("ticket", ticket),
+                    ("project_proj_alpha", "proj_alpha"),
+                    ("length", "30d"),
+                ],
+                NOW + 6,
+            )
+        };
+        let (resp_a, resp_b) = thread::scope(|scope| {
+            let other = scope.spawn(|| attempt(&second, "cli-race-b", &ticket_b));
+            (
+                attempt(&svc, "cli-race-a", &ticket_a),
+                other.join().unwrap(),
+            )
+        });
+        let (winner, loser) = if resp_a.status == 302 {
+            (resp_a, resp_b)
+        } else {
+            (resp_b, resp_a)
+        };
+        assert_eq!(winner.status, 302);
+        assert_generic_denied(loser);
+        assert!(voucher_used(&bx, &race_voucher));
+        assert_eq!(door.ledger().finish_calls.len(), before_race + 1);
+    }
+
+    #[test]
+    fn invalid_expired_used_or_wrong_subject_cli_vouchers_refused_without_finish() {
+        let (bx, door, svc, id) = managed();
+        door.ledger().enforce_cli_voucher = true;
+        let app = svc.app(&id);
+        let ticket = app.ticket("cli-invalid", NOW);
+
+        let (expired, _) = svc.mint_consent_code("alice", 10, NOW).unwrap();
+        let (used, _) = svc.mint_consent_code("alice", 300, NOW).unwrap();
+        let (wrong_subject, _) = svc.mint_consent_code("alice", 300, NOW).unwrap();
+
+        let state_path = oauth_state_in(&bx.keys_dir);
+        let used_digest = ConsentDigest::for_consent_code(&used);
+        OAuthState::with_lock(&state_path, || {
+            let mut state = OAuthState::load(&state_path)?;
+            let record = state
+                .consent_codes
+                .iter_mut()
+                .find(|c| c.consent_digest.ct_eq(&used_digest))
+                .unwrap();
+            record.used = true;
+            state.save_atomic(&state_path)
+        })
+        .unwrap();
+
+        // Expired at exact boundary (expires_at == now) and after expiry.
+        for at in [NOW + 10, NOW + 11] {
+            let resp = app.approve(
+                &expired,
+                RFC7636_CHALLENGE,
+                &[
+                    ("state", "cli-invalid"),
+                    ("ticket", &ticket),
+                    ("project_proj_alpha", "proj_alpha"),
+                    ("length", "30d"),
+                ],
+                at,
+            );
+            assert_generic_denied(resp);
+        }
+
+        // Already used.
+        let used_resp = app.approve(
+            &used,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "cli-invalid"),
+                ("ticket", &ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "30d"),
+            ],
+            NOW + 1,
+        );
+        assert_generic_denied(used_resp);
+
+        // Wrong subject ("bob") and missing subject.
+        for subject in [Some("bob"), None] {
+            let mut fields = app.fields(RFC7636_CHALLENGE);
+            fields.extend([
+                ("state", "cli-invalid"),
+                ("ticket", ticket.as_str()),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "30d"),
+                ("consent_code", wrong_subject.as_str()),
+                ("decision", "approve"),
+            ]);
+            if let Some(sub) = subject {
+                fields.push(("subject", sub));
+            }
+            let resp = svc.post("/oauth/authorize", &fields, NOW + 1);
+            assert_generic_denied(resp);
+        }
+
+        assert!(door.ledger().finish_calls.is_empty());
+        assert!(!voucher_used(&bx, &wrong_subject));
+    }
+
+    #[test]
+    fn non_cli_voucher_finish_failure_preserves_generic_error() {
+        let (bx, door, svc, id) = managed();
+        door.ledger().refuse_finish = true;
+        let app = svc.app(&id);
+        let ticket = app.ticket("non-cli", NOW);
+
+        // Vault-issued / unknown consent code failing Finish gets the generic 403 error.
+        let vault_code_resp = app.approve(
+            "vault-issued-consent-code-not-in-local-state",
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "non-cli"),
+                ("ticket", &ticket),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "30d"),
+            ],
+            NOW + 1,
+        );
+        assert_generic_denied(vault_code_resp);
+        {
+            let ledger = door.ledger();
+            assert_eq!(ledger.finish_calls.len(), 1);
+            let digest = ledger.finish_calls[0]["consent"]["digest"]
+                .as_str()
+                .expect("non-CLI consent code keeps SHA-256 hex digest");
+            assert_eq!(digest.len(), 64);
+        }
+
+        // Missing ticket with a valid CLI voucher gets generic 403 without Finish or burn.
+        let (voucher, _) = svc.mint_consent_code("alice", 300, NOW).unwrap();
+        let no_ticket = app.approve(
+            &voucher,
+            RFC7636_CHALLENGE,
+            &[
+                ("state", "non-cli"),
+                ("project_proj_alpha", "proj_alpha"),
+                ("length", "30d"),
+            ],
+            NOW + 2,
+        );
+        assert_generic_denied(no_ticket);
+        assert_eq!(door.ledger().finish_calls.len(), 1);
+        assert!(!voucher_used(&bx, &voucher));
+
+        // Failed deny and poll Finish requests preserve the generic 403 error.
+        let mut deny_fields = app.fields(RFC7636_CHALLENGE);
+        deny_fields.extend([
+            ("state", "non-cli"),
+            ("ticket", ticket.as_str()),
+            ("decision", "deny"),
+        ]);
+        assert_generic_denied(svc.post("/oauth/authorize", &deny_fields, NOW + 3));
+
+        let poll_resp = app.poll(&ticket, "non-cli", RFC7636_CHALLENGE, NOW + 4);
+        assert_generic_denied(poll_resp);
     }
 }
