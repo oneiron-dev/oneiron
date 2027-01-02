@@ -145,6 +145,8 @@ struct Tally {
     places: usize,
     /// The places among them that `dreamer.refused_places` names: nothing was asked there.
     kept_out: usize,
+    /// The owed spans met at the other places that stand where the Dreamer is kept out: none of them was read.
+    kept_out_spans: usize,
     owed: usize,
     unread: BTreeMap<String, usize>,
     left_out: usize,
@@ -564,6 +566,7 @@ impl Runner<'_> {
         };
         tally.owed += sources.len();
         tally.lines.push(format!("- owed: {} span(s){}", sources.len(), if more { ", and more behind them" } else { "" }));
+        tally.kept_out_spans += left;
         if left > 0 {
             tally.lines.push(format!("- {left} span(s) stand where the Dreamer is kept out, or where that is not known: they were not read and stay owed"));
         }
@@ -714,7 +717,7 @@ impl Tally {
             notes => format!("note {}", notes.join(", ")),
         };
         let mut text = format!(
-            "Takeaway: {}: {} span(s) owed at {} place(s){}, {} marked done, {} left owed; outcomes: {}; {}.",
+            "Takeaway: {}: {} span(s) owed at {} place(s){}, {} marked done, {} left owed{}; outcomes: {}; {}.",
             recipe.job(),
             self.owed,
             self.places - self.kept_out,
@@ -724,6 +727,10 @@ impl Tally {
             },
             self.marked,
             self.kept_owed + self.unread.values().sum::<usize>(),
+            match self.kept_out_spans {
+                0 => String::new(),
+                spans => format!(", {spans} kept out"),
+            },
             counted(&self.outcomes),
             notes,
         );
@@ -1112,6 +1119,7 @@ mod tests {
         assert_eq!(args_of("extract.candidates"), json!({"sources": [source(3), source(4)]}));
         assert_eq!(args_of("extract.owed.done"), json!({"spans": [source(4)]}));
         assert!(said.contains("2 span(s) stand where the Dreamer is kept out"), "{said}");
+        assert!(said.lines().next().unwrap().contains("left owed, 2 kept out; outcomes"), "{said}");
 
         // A first page of refused spans alone does not keep the runner from what is owed behind it.
         let inner = vault_that_keeps_out(entries(&[id(5).to_hex()]), |n| Some(place_in(id(4), Some(id(if n == 9 { 5 } else { 6 })))));

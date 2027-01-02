@@ -118,7 +118,7 @@ pub const FIELD_DOCS: &[FormFieldDocs] = &[
             ("overrides.archive_after_days", DAYS),
             (
                 "source",
-                "how the words were obtained; defaults to Observed",
+                "how the words were obtained; omit to derive from writer (UserStated for a person, Generated for an agent); explicit Observed stays Observed",
             ),
             (
                 "written_from",
