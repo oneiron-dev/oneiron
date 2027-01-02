@@ -4,7 +4,7 @@
 
 use super::bridge;
 use super::cimd::{
-    CimdFetcher, RustlsCimdFetcher, resolve_cimd_client, validate_optional_string_subset,
+    CimdFetcher, RustlsCimdFetcher, resolve_cimd_client, validate_optional_string_includes,
 };
 use super::http::{
     DEFAULT_OAUTH_IO_TIMEOUT, PublicIssuer, WireRequest, borrow_request, content_type_is,
@@ -689,15 +689,15 @@ impl OAuthService {
                 }
             },
         };
-        if let Err(why) = validate_optional_string_subset(
+        if let Err(why) = validate_optional_string_includes(
             obj.get("grant_types"),
-            &["authorization_code", "refresh_token"],
+            "authorization_code",
             "grant_types",
         ) {
             return error_json(400, "invalid_client_metadata", &why);
         }
         if let Err(why) =
-            validate_optional_string_subset(obj.get("response_types"), &["code"], "response_types")
+            validate_optional_string_includes(obj.get("response_types"), "code", "response_types")
         {
             return error_json(400, "invalid_client_metadata", &why);
         }

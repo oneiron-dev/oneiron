@@ -98,12 +98,8 @@ pub fn resolve_cimd_client(
         }
     }
 
-    validate_optional_string_subset(
-        obj.get("grant_types"),
-        &["authorization_code", "refresh_token"],
-        "grant_types",
-    )?;
-    validate_optional_string_subset(obj.get("response_types"), &["code"], "response_types")?;
+    validate_optional_string_includes(obj.get("grant_types"), "authorization_code", "grant_types")?;
+    validate_optional_string_includes(obj.get("response_types"), "code", "response_types")?;
 
     Ok(ResolvedCimdClient {
         name: obj
@@ -117,6 +113,43 @@ pub fn resolve_cimd_client(
     })
 }
 
+pub(crate) fn validate_optional_string_includes(
+    raw: Option<&Value>,
+    required: &str,
+    field: &str,
+) -> Result<(), String> {
+    let Some(val) = raw else {
+        return Ok(());
+    };
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("{field} must be a JSON array of strings"))?;
+    if arr.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut has_required = false;
+    for item in arr {
+        let text = item
+            .as_str()
+            .ok_or_else(|| format!("{field} items must be strings"))?;
+        if text.is_empty() {
+            return Err(format!("{field} items must not be empty"));
+        }
+        if !seen.insert(text) {
+            return Err(format!("duplicate {field} value {text:?}"));
+        }
+        if text == required {
+            has_required = true;
+        }
+    }
+    if !has_required {
+        return Err(format!("{field} must include {required:?}"));
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub(crate) fn validate_optional_string_subset(
     raw: Option<&Value>,
     allowed: &[&str],
@@ -436,5 +469,64 @@ fn read_capped_chunked<R: Read>(
         }
         out.extend_from_slice(&raw[pos..pos + size]);
         pos += size + 2;
+    }
+}
+
+#[cfg(test)]
+mod extra_grant_types_tests {
+    use super::*;
+
+    struct StubFetcher(String);
+    impl CimdFetcher for StubFetcher {
+        fn fetch(&self, _url: &str) -> io::Result<String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn cimd_accepts_extra_grant_types_like_jwt_bearer_when_auth_code_present() {
+        let doc = serde_json::json!({
+            "client_id": "https://claude.ai/oauth/client-metadata.json",
+            "client_name": "Claude",
+            "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:jwt-bearer"
+            ],
+            "response_types": ["code"]
+        });
+        let allow = vec!["claude.ai".to_string()];
+        let fetcher = StubFetcher(doc.to_string());
+        let resolved = resolve_cimd_client(
+            "https://claude.ai/oauth/client-metadata.json",
+            &allow,
+            &allow,
+            &fetcher,
+        )
+        .expect("Claude CIMD with extra jwt-bearer grant_type should be accepted");
+        assert_eq!(resolved.name, "Claude");
+    }
+
+    #[test]
+    fn cimd_rejects_grant_types_missing_authorization_code() {
+        let doc = serde_json::json!({
+            "client_id": "https://claude.ai/oauth/client-metadata.json",
+            "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
+            "response_types": ["code"]
+        });
+        let allow = vec!["claude.ai".to_string()];
+        let fetcher = StubFetcher(doc.to_string());
+        let err = resolve_cimd_client(
+            "https://claude.ai/oauth/client-metadata.json",
+            &allow,
+            &allow,
+            &fetcher,
+        )
+        .unwrap_err();
+        assert!(err.contains("authorization_code"), "unexpected err: {err}");
     }
 }
