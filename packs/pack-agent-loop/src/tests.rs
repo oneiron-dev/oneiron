@@ -247,7 +247,7 @@ fn cm11_loop_wire_teaching_and_pack_md_name_help_and_short_ids() {
 fn declaration_pin() {
     declaration_pin::holds(
         &crate::declarations(),
-        "0.7.0 2bd36c4583c43104aa3f1aa09535344ab367d8030ca45772c1ef04f5e1018843",
+        "0.8.0 e05e6ac5cf7077b1e647489ab44f9e633f36eb259c38abc2470b539e4cd641bc",
     );
 }
 

@@ -11,7 +11,7 @@ use core_pack_api::{
     Reach, RolePreset, Undo, VerbDecl, Version, Words, WorkDecl,
 };
 
-pub const VERSION: Version = Version::new(0, 14, 0);
+pub const VERSION: Version = Version::new(0, 15, 0);
 
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 

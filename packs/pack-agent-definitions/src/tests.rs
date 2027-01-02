@@ -205,7 +205,7 @@ fn model_label_names_are_unique_and_limits_count_bytes() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.11.0 4a04e4967e8c1f15a6a60a0a26d2d7ec176cb4da77def5212b705c876bb901b6",
+        "0.12.0 bacc53bca044feff94da785af3181c9889ed3e056382883793b90d34c89f384b",
     );
 }
 

@@ -20,7 +20,7 @@ use core_pack_api::{
 };
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 11, 0);
+pub const VERSION: Version = Version::new(0, 12, 0);
 
 /// The seat a definition that names none runs on: our own loop.
 pub const DEFAULT_SEAT: Name = Name::new("loop");

@@ -423,7 +423,7 @@ fn the_inbox_keeps_order_visibility_and_legacy_pages_across_index_upgrades() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.14.0 4a69a053c7a55a40b6506c1d581092deec07c38e1d170815568642f5a77085bd",
+        "0.15.0 31c160a23e6d720ed42583fe0724d084803f7de1b6323dd2ea351437aef3929d",
     );
 }
 

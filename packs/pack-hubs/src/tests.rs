@@ -414,7 +414,7 @@ mod index_over_http {
 }
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.6.0 16c911341068e4575348b72f03c48202bdff0575bd90cfa474ff8f2ce1cf1473");
+    declaration_pin::holds(&[crate::declaration()], "0.7.0 3c9a2c09971466c96071d2c6b94307924bce6e6a88ae800bb5bf1a22a3717766");
 }
 
 #[path = "../../declaration_pin.rs"]
