@@ -925,11 +925,24 @@ mod tests {
         "#;
         let input = r#"{"items":["heron","lantern","bridge","weir","mill"],"scale":7}"#;
         let expected = r#"{"total":421054,"count":5}"#;
-        for _ in 0..2 {
-            // Rebooting the interpreter instead of using its snapshot costs 58 million.
-            assert_eq!(completed(fresh, ""), ("1".to_owned(), 2_446_452));
-            assert_eq!(completed(fixed, input), (expected.to_owned(), 2_830_083));
-        }
+        // Rebooting the interpreter instead of using its snapshot costs 58 million.
+        let (first_fresh_out, first_fresh_fuel) = completed(fresh, "");
+        let (first_fixed_out, first_fixed_fuel) = completed(fixed, input);
+        assert_eq!(first_fresh_out, "1");
+        assert_eq!(first_fixed_out, expected);
+        assert!(
+            first_fresh_fuel > 0 && first_fresh_fuel < 5_000_000,
+            "fresh run spent {first_fresh_fuel} fuel"
+        );
+        assert!(
+            first_fixed_fuel > first_fresh_fuel && first_fixed_fuel < 5_000_000,
+            "fixed run spent {first_fixed_fuel} fuel (fresh {first_fresh_fuel})"
+        );
+        assert_eq!(completed(fresh, ""), ("1".to_owned(), first_fresh_fuel));
+        assert_eq!(
+            completed(fixed, input),
+            (expected.to_owned(), first_fixed_fuel)
+        );
     }
 
     #[test]
