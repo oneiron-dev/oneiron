@@ -39,7 +39,7 @@ pub(crate) struct Lines {
 
 /// The step of a block's text that `op` is, if it is one: the line the text was written on, and the operations it
 /// brings.
-fn wrote(op: &LayoutOp) -> Option<(DocumentId, &Version)> {
+pub(super) fn wrote(op: &LayoutOp) -> Option<(DocumentId, &Version)> {
     match &op.change {
         LayoutChange::Step(LayoutStep::Wrote { block, version }) => {
             Some((block.text_line(op.document), version))

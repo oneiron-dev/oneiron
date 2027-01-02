@@ -622,6 +622,43 @@ impl ScannedDocument {
     }
 }
 
+/// The text operations of a document with the row each stands in, an edit of the old door among them as the link it is
+/// in the head's line.
+pub(crate) struct TextRows {
+    ops: BTreeMap<OpId, DocumentOp>,
+    keys: BTreeMap<OpId, RowKey>,
+}
+
+impl TextRows {
+    /// Of the rows `scanned` of `entity`'s document. One that does not read as the operation its key names is none.
+    pub(crate) fn of(view: &dyn View, entity: EntityId, scanned: Vec<(Vec<u8>, Row)>) -> TextRows {
+        let mut keys = BTreeMap::new();
+        for (key, _) in &scanned {
+            let key = RowKey::new(TABLE_DOCUMENT, key.clone());
+            if let Some((_, id)) = op_of_key(&key) {
+                keys.insert(id, key);
+            } else if crate::keys::document_key_parts(&key).is_some() {
+                keys.insert(link_id(&key.key), key);
+            }
+        }
+        let mut doc = scan_document(view, entity, Some(scanned));
+        doc.link_legacy(view, entity);
+        TextRows { ops: doc.ops, keys }
+    }
+
+    /// The operations `at` names, where each of them was written on `line`.
+    pub(crate) fn on_line<'v>(&self, line: DocumentId, at: &'v Version) -> Option<&'v [OpId]> {
+        let of_line = |id: &OpId| self.ops.get(id).is_some_and(|op| line_of(*id, op) == line);
+        at.heads.iter().all(of_line).then_some(&at.heads[..])
+    }
+
+    /// The rows of everything `at` holds; `None` where one of them is not here, an erased edit's too.
+    pub(crate) fn held(&self, at: &Version) -> Option<Vec<RowKey>> {
+        let held = closure(&self.ops, at)?;
+        held.iter().map(|id| self.keys.get(id).cloned()).collect()
+    }
+}
+
 /// The characters of the old door's `edits`, folded in their order, each with a place of its own: the operation id of
 /// an edit is a hash of its key, and a character's index is its index in that edit's text. A character an edit took
 /// out stays where it stood, hidden (`None`), only where an operation anchors on it (`anchored`, see [`anchors`]):
@@ -1447,6 +1484,16 @@ fn head_from_scan(
 /// written version. All other reads go to the underlying view.
 pub fn scanned_once(view: &dyn View, entity: EntityId) -> impl View + '_ {
     ScannedOnce { view, prefix: entity.0.to_stored().to_vec(), rows: std::cell::OnceCell::new() }
+}
+
+/// `view` with `rows` for all there is of the document of `entity`: what Memory's rules say of those rows by themselves,
+/// where a reader is given one version of a document and nothing beside it. `rows` are rows the view gave, in its order.
+pub fn scanned_as(view: &dyn View, entity: EntityId, rows: Vec<(Vec<u8>, Row)>) -> impl View + '_ {
+    ScannedOnce {
+        view,
+        prefix: entity.0.to_stored().to_vec(),
+        rows: rows.into(),
+    }
 }
 
 struct ScannedOnce<'a> {

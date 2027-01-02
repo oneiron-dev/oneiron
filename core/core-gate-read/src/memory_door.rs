@@ -477,14 +477,20 @@ impl ActMemory<'_> {
                 return false;
             }
             let (rows, whole) = self.0.document_rows_and_count(entity);
-            let given = whole == rows.len();
+            // A caller that holds the document by its binding alone is given the rows of its own cuts, and those whole.
+            let given = if self.0.own_definition_restricts_document(entity) {
+                self.0.own_definition_gives_all(entity, &rows)
+            } else {
+                whole == rows.len()
+            };
             scanned = Some(rows);
             given
         });
         given.then_some(scanned)
     }
 
-    /// Need G37: true only if the entity and EVERY row of its document are given.
+    /// Need G37: true only if the entity and EVERY row of its document are given; of a document the caller holds by its
+    /// binding alone, every row of the cuts it is bound at, which are then all a read below finds.
     fn document_given(&self, entity: EntityId) -> bool {
         self.document_given_rows(entity).is_some()
     }
@@ -1211,8 +1217,9 @@ impl MemoryCalls for ActMemory<'_> {
         at: Option<&Version>,
         text_at: Option<&Version>,
     ) -> Result<core_rows::layout::LayoutRead, Refusal> {
-        let at_a_bound_cut = self.0.own_definition_admits_layout_cut(document, at)
-            && (text_at.is_none() || self.0.own_definition_admits_text_cut(document, text_at));
+        let at_a_bound_cut = self
+            .0
+            .own_definition_admits_layout_cut(document, at, text_at);
         let registered = self
             .0
             .tables()

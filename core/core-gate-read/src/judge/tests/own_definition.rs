@@ -8,8 +8,10 @@ use core_grant::{Change as GrantChange, ChangeSet, Limit, LimitKind};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE};
 use core_memory::{Lineage, SealCause, SourceMark, entity_key, lineage_draft};
 use core_pack_api::definition::Frontiers;
-use core_rows::document::{DocumentId, TextChange};
-use core_rows::layout::{ChildPlace, ContainerId, DocumentLayout, LayoutChange};
+use core_rows::document::{DocumentId, DocumentRead, TextChange};
+use core_rows::layout::{
+    ChildPlace, ContainerId, DocumentLayout, LayoutChange, change_of_this_call,
+};
 use core_rows::memory::{EntityBody, EntityId, MemoryCalls, Source, TABLE_ENTITY, TABLE_RECORD};
 use core_rows::readers::Readers;
 use core_rows::store::DocumentForm;
@@ -133,9 +135,59 @@ impl Bed {
         put(&mut self.db, &rows.labels, "agentdef.model_labels", &from);
     }
 
+    /// Bound to version 1, at the cut its document stands at now.
     fn bind(&mut self, who: &str, definition: &str, resident: bool, place: Place) {
+        let line = DocumentId::head(document_id(&id(definition)));
+        let first = core_memory::text_ops::read_at(&self.db.store.snapshot(), line, None).unwrap();
+        let first = Frontiers::of(&Default::default(), &first.version);
         let made = made_of(id(definition), 1, self.p.person(who).0, resident);
-        self.db.apply(made_row(&made, who, place), "a binding");
+        let made = made_row(&made_at(made, &[&first]), who, place);
+        self.db.apply(made, "a binding");
+    }
+
+    /// Wonder's binding again, at the cuts `at` of its document.
+    fn bind_at(&mut self, at: &[&Frontiers]) {
+        let made = made_of(id("wonder's"), 1, self.p.person("wonder").0, true);
+        let made = made_row(&made_at(made, at), "wonder", world("a"));
+        self.db.apply(made, "the binding at its cuts");
+    }
+
+    /// Every row of wonder's document that stands.
+    fn document_rows(&self) -> BTreeSet<RowKey> {
+        let document = saved("wonder's", 1).document;
+        let rows = self
+            .db
+            .store
+            .snapshot()
+            .scan(&TABLE_DOCUMENT, &document.key);
+        rows.into_iter()
+            .map(|(key, _)| RowKey::new(TABLE_DOCUMENT, key))
+            .collect()
+    }
+
+    /// The rows of wonder's document that wonder is given at its project: one answer, by each way to ask the view.
+    fn document_given(&self) -> BTreeSet<RowKey> {
+        let read = self.db.read(&self.p);
+        let view = || {
+            self.judged(&read, "wonder", "agentdef.get", self.lab)
+                .view(&read)
+        };
+        let document = saved("wonder's", 1).document;
+        let scanned = |view: NarrowedView, prefix: &[u8]| -> BTreeSet<RowKey> {
+            let rows = view.scan(&TABLE_DOCUMENT, prefix).into_iter();
+            rows.map(|(key, _)| RowKey::new(TABLE_DOCUMENT, key))
+                .filter(|key| key.key.starts_with(&document.key))
+                .collect()
+        };
+        let given = scanned(view(), &document.key);
+        assert_eq!(scanned(view(), b""), given);
+        let got = view();
+        let got = self
+            .document_rows()
+            .into_iter()
+            .filter(|key| got.get(key).is_some());
+        assert_eq!(got.collect::<BTreeSet<_>>(), given);
+        given
     }
 
     fn judged(&self, read: &ReadState, who: &str, verb: &'static str, place: Place) -> Judged {
@@ -533,7 +585,17 @@ impl Bed {
             &cx,
             line,
             &on.layout,
-            vec![LayoutChange::Insert { at }],
+            vec![
+                LayoutChange::Insert { at },
+                LayoutChange::Text {
+                    block: ContainerId::made_by(change_of_this_call(0)),
+                    change: TextChange {
+                        from: DocumentRead::default().cursor(0),
+                        to: DocumentRead::default().cursor(0),
+                        insert: format!("the block of {words}"),
+                    },
+                },
+            ],
             Source::UserStated,
             &[],
         );
@@ -543,24 +605,259 @@ impl Bed {
     }
 }
 
+/// Wonder's document as two machines made it: a save, another made beside it that did not know of it, and a later one
+/// made on both, each with the rows it wrote.
+struct SavedApart {
+    bed: Bed,
+    first: Frontiers,
+    bound: Frontiers,
+    beside: Frontiers,
+    both: Frontiers,
+    later: Frontiers,
+    /// What the first version, the save wonder is bound to, the one beside it and the later one each wrote.
+    rows: [BTreeSet<RowKey>; 4],
+}
+
+impl SavedApart {
+    fn new() -> SavedApart {
+        let mut bed = Bed::new();
+        let line = DocumentId::head(document_id(&id("wonder's")));
+        let first = core_memory::text_ops::read_at(&bed.db.store.snapshot(), line, None).unwrap();
+        let first = Frontiers::of(&Default::default(), &first.version);
+        let of_first = bed.document_rows();
+        let mut seen = of_first.clone();
+        let mut wrote = |bed: &Bed| {
+            let now = bed.document_rows();
+            let new = now.difference(&seen).cloned().collect::<BTreeSet<_>>();
+            seen = now;
+            new
+        };
+        let bound = bed.save_on(&first, "bound. ", 21);
+        let of_bound = wrote(&bed);
+        let beside = bed.save_on(&first, "beside. ", 22);
+        let of_beside = wrote(&bed);
+        let both = Frontiers::of(
+            &core_rows::document::Version::of([&bound, &beside].map(|cut| cut.layout.heads[0])),
+            &core_rows::document::Version::of([&bound, &beside].map(|cut| cut.text.heads[0])),
+        );
+        let later = bed.save_on(&both, "later. ", 23);
+        let of_later = wrote(&bed);
+        bed.bind_at(&[&bound]);
+        // The text, the block, its words, and the step that names them.
+        assert!(
+            [&of_bound, &of_beside, &of_later]
+                .iter()
+                .all(|rows| rows.len() == 4)
+        );
+        SavedApart {
+            bed,
+            first,
+            bound,
+            beside,
+            both,
+            later,
+            rows: [of_first, of_bound, of_beside, of_later],
+        }
+    }
+
+    /// The rows of the cut wonder is bound at.
+    fn of_the_cut(&self) -> BTreeSet<RowKey> {
+        &self.rows[0] | &self.rows[1]
+    }
+
+    /// Whether Memory's door gives wonder the text, and the layout with the words of its block, of `cut`.
+    fn read(&self, layout: &Frontiers, text: &Frontiers) -> [bool; 2] {
+        let line = DocumentId::head(document_id(&id("wonder's")));
+        let kind = &self.bed.db.tables.kinds.get(&n("agentdef.document"));
+        let read = self.bed.db.read(&self.bed.p);
+        let view = self
+            .bed
+            .judged(&read, "wonder", "agentdef.get", self.bed.lab)
+            .view(&read);
+        let memory = view.memory();
+        let (at, text_at) = (Some(&layout.layout), Some(&text.text));
+        let laid = memory.read_layout(&view, kind.unwrap(), line, at, text_at);
+        if let Ok(laid) = &laid {
+            assert!(!laid.texts.is_empty());
+        }
+        [memory.read_at(&view, line, text_at).is_some(), laid.is_ok()]
+    }
+}
+
+/// The view itself, and not Memory's door alone, gives a document held by the binding alone as the rows of the bound cut:
+/// no row of the save beside it nor of a later one, by key, by prefix or as a whole table, and nothing that stands
+/// beside such a row.
+#[test]
+fn of_a_document_held_by_the_binding_alone_the_view_gives_the_rows_of_the_bound_cut_and_no_other() {
+    let mut apart = SavedApart::new();
+    let cut = apart.of_the_cut();
+    assert_eq!(apart.bed.document_given(), cut);
+    let others = &apart.rows[2] | &apart.rows[3];
+    assert_eq!(others.len(), 8);
+
+    // What stands beside a row goes with it: its lineage, and its place in the order.
+    let seen = |source: &RowKey| Lineage {
+        written_from: [source.clone()].into(),
+        ..Lineage::default()
+    };
+    for key in cut.iter().chain(&others) {
+        let lineage = lineage_draft(key, world("a"), &seen(&saved("wonder's", 1).version));
+        apart.bed.put(lineage);
+    }
+    assert_eq!(apart.bed.document_given(), cut);
+    let read = apart.bed.db.read(&apart.bed.p);
+    let view = apart
+        .bed
+        .judged(&read, "wonder", "agentdef.get", apart.bed.lab)
+        .view(&read);
+    let given = |key: &RowKey| view.get(&core_memory::lineage_key(key)).is_some();
+    assert!(cut.iter().all(given));
+    assert!(!others.iter().any(given));
+
+    // The mark of a row that was purged is given with the document it was of, and so to nobody who is given a cut that
+    // it was no part of.
+    let purged = apart.rows[3].first().unwrap().clone();
+    let mark = delete_mark(&purged, n("memory.document_op"), world("a"), 24);
+    let marked = mark.key.clone();
+    let gone = Batch::new().delete(purged.clone()).put(mark);
+    apart.bed.db.apply_at(gone, "a purge", 24);
+    assert_eq!(apart.bed.document_given(), cut);
+    let marked_for = |apart: &SavedApart| {
+        let read = apart.bed.db.read(&apart.bed.p);
+        let view = apart
+            .bed
+            .judged(&read, "wonder", "agentdef.get", apart.bed.lab);
+        view.view(&read).get(&marked).is_some()
+    };
+    assert!(!marked_for(&apart));
+    let others = &others - &[purged].into();
+
+    // Who holds the reading of the vault is given every row, the binding or not.
+    let wonder = apart.bed.p.holder("wonder");
+    apart
+        .bed
+        .p
+        .give(wonder, &[powers::READ], Reach::At(world("a")));
+    assert_eq!(apart.bed.document_given(), &cut | &others);
+    assert!(marked_for(&apart));
+}
+
+#[test]
+fn a_binding_that_keeps_no_cut_gives_no_row_of_the_document() {
+    let mut bed = Bed::new();
+    bed.bind_at(&[]);
+    assert!(bed.document_given().is_empty());
+    assert_eq!(bed.own(), [true, true, false]);
+    let no_cut = made_of(id("wonder's"), 1, bed.p.person("wonder").0, true);
+    bed.db
+        .apply(made_row(&no_cut, "wonder", world("a")), "without a cut");
+    assert!(bed.document_given().is_empty());
+    assert_eq!(bed.own(), [true, true, false]);
+    let wonder = bed.p.holder("wonder");
+    bed.p.give(wonder, &[powers::READ], Reach::At(world("a")));
+    assert_eq!(bed.document_given(), bed.document_rows());
+}
+
+/// Every guard holds on every row of the bound cut, and one withheld withholds them all. What was written beside or after
+/// it is judged for whom it is given to, and takes nothing of the cut.
+#[test]
+fn a_row_of_the_bound_cut_that_is_withheld_withholds_it_and_a_row_of_another_save_does_not() {
+    let sealed = Lineage {
+        sealed: Some(SealCause::SourceDropped),
+        ..Lineage::default()
+    };
+    let speedups = Bed::new().speedups;
+    let source = RowKey::new(TABLE_RECORD, b"a source".to_vec());
+    let from_beside = Lineage {
+        written_from: [source.clone()].into(),
+        sources: [(
+            source,
+            SourceMark::Seen {
+                place: speedups,
+                written: Moment(5),
+                level: level::PUBLIC,
+            },
+        )]
+        .into(),
+        ..Lineage::default()
+    };
+    let changes: [(&str, Box<dyn Fn(&mut Bed, &RowKey)>); 4] = [
+        (
+            "sealed",
+            Box::new(move |bed, key| bed.put(lineage_draft(key, world("a"), &sealed))),
+        ),
+        (
+            "from another project",
+            Box::new(move |bed, key| bed.put(lineage_draft(key, world("a"), &from_beside))),
+        ),
+        (
+            "named readers",
+            Box::new(|bed, key| {
+                let ann = bed.p.person("ann").0;
+                bed.rewrite(key, |draft| draft.readers = Some(Readers::named([ann])));
+            }),
+        ),
+        (
+            "gone",
+            Box::new(|bed, key| {
+                let gone = Batch::new().delete(key.clone());
+                bed.db.apply_at(gone, "a row that is not here", 30);
+            }),
+        ),
+    ];
+    for (what, change) in &changes {
+        let rows = SavedApart::new();
+        let (cut, others) = (rows.of_the_cut(), &rows.rows[2] | &rows.rows[3]);
+        for key in &cut {
+            let mut apart = SavedApart::new();
+            change(&mut apart.bed, key);
+            assert!(apart.bed.document_given().is_empty(), "{what}: {key:?}");
+            assert_eq!(apart.read(&apart.bound, &apart.bound), [false; 2]);
+        }
+        for key in &others {
+            let mut apart = SavedApart::new();
+            change(&mut apart.bed, key);
+            assert_eq!(apart.bed.document_given(), cut, "{what}: {key:?}");
+            assert_eq!(apart.read(&apart.bound, &apart.bound), [true; 2], "{what}");
+        }
+    }
+}
+
+/// Bound at two cuts of one document, each is read by itself: no layout of the one with the text of the other.
+#[test]
+fn the_layout_of_one_bound_cut_is_not_read_with_the_text_of_another() {
+    let mut apart = SavedApart::new();
+    apart
+        .bed
+        .bind_at(&[&apart.bound.clone(), &apart.beside.clone()]);
+    assert_eq!(
+        apart.bed.document_given(),
+        &apart.of_the_cut() | &apart.rows[2]
+    );
+    let (bound, beside) = (&apart.bound, &apart.beside);
+    assert_eq!(apart.read(bound, bound), [true; 2]);
+    assert_eq!(apart.read(beside, beside), [true; 2]);
+    assert_eq!(apart.read(bound, beside), [true, false]);
+    assert_eq!(apart.read(beside, bound), [true, false]);
+    for cut in [&apart.first, &apart.both, &apart.later] {
+        assert_eq!(apart.read(cut, cut), [false; 2]);
+    }
+}
+
 /// Two machines each saved the version wonder is bound to, and a later version was saved on both of them: the door to
 /// Memory gives the cut of the binding and no other, and who holds the reading of the vault is given every one.
 #[test]
 fn a_document_held_by_the_binding_alone_is_read_at_the_bound_cut_and_at_no_other() {
-    let mut bed = Bed::new();
     let line = DocumentId::head(document_id(&id("wonder's")));
-    let first = core_memory::text_ops::read_at(&bed.db.store.snapshot(), line, None).unwrap();
-    let first = Frontiers::of(&Default::default(), &first.version);
-    let bound = bed.save_on(&first, "bound. ", 21);
-    let beside = bed.save_on(&first, "beside. ", 22);
-    let both = Frontiers::of(
-        &core_rows::document::Version::of([&bound, &beside].map(|cut| cut.layout.heads[0])),
-        &core_rows::document::Version::of([&bound, &beside].map(|cut| cut.text.heads[0])),
-    );
-    let later = bed.save_on(&both, "later. ", 23);
-    let made = made_of(id("wonder's"), 1, bed.p.person("wonder").0, true);
-    let made = made_row(&made_at(made, bound.clone()), "wonder", world("a"));
-    bed.db.apply(made, "the binding at its cut");
+    let SavedApart {
+        mut bed,
+        first,
+        bound,
+        beside,
+        both,
+        later,
+        ..
+    } = SavedApart::new();
 
     let kind = bed
         .db
@@ -631,6 +928,7 @@ fn a_document_held_by_the_binding_alone_is_read_at_the_bound_cut_and_at_no_other
     // A binding from before its definition had a document names no cut of it, and is given none.
     let mut bed = Bed::new();
     let first = bed.save_on(&first, "after it. ", 21);
+    bed.bind_at(&[]);
     let read = bed.db.read(&bed.p);
     let view = bed
         .judged(&read, "wonder", "agentdef.get", bed.lab)
