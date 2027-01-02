@@ -19,7 +19,7 @@ nothing else to know what is claimed.
 | `waiting` | `AskState::is_waiting`, core/core-checkin/src/ask.rs | exactly Open, Held and HeldByObjection still wait |
 | `closed` | `AskState::is_closed`, core/core-checkin/src/ask.rs | exactly LetGo, Withdrawn and Replaced are closed without a go; not the complement of waiting |
 | `go` | `Reply::is_go`, core/core-checkin/src/ask.rs | ApproveOnce, StopAsking and ApproveAlways count as a go; Deny does not |
-| `risky` | `RiskCause::is_risky`, core/core-checkin/src/ask.rs | RiskyPower and ProgramOwnProof carry the risk mark, ordinary MissingPower does not |
+| `risky` | `RiskCause::is_risky`, core/core-checkin/src/ask.rs | RiskyPower, ProgramOwnProof and OwnerCommits carry the risk mark, ordinary MissingPower does not |
 | `erase` | `PresenceState::is_erase`, core/core-memory/src/life.rs | all five erase stages from EraseBegun to ErasedClosedWithRemovedMachine and no other state; neither Deleted nor Sealed counts |
 | `lower` | `CountsFor::lower`, core/core-setting/src/slot.rs | the more restrictive of both counts, from Full through SafeMove and Held to Proposal; either Proposal vetoes |
 | `identify` | `CircleAccess::may_identify`, core/core-setting/src/read.rs | both visibility and inspection are required to identify the source |
@@ -38,7 +38,7 @@ nothing else to know what is claimed.
 | 1 | NOT PROVED | no proof fits this code. Read it as a changed price or a changed count until someone shows that it is not |
 | 2 | NOT CHECKED | the check could not run. It is not a pass |
 
-`--faults` is the control: it plants 41 faults, each in a copy of its own, and Lean must refuse every one. A fault that was not run, or
+`--faults` is the control: it plants 42 faults, each in a copy of its own, and Lean must refuse every one. A fault that was not run, or
 that failed for another reason, counts as bad.
 
 It needs x86-64 Linux with glibc, `bwrap` (bubblewrap, with user namespaces), `git`, `curl`, `zstd`, `tar`, a C compiler for linking and
