@@ -8,7 +8,7 @@
 //! shows nothing of them and sends nothing; the install's ask says so (`PACK.md`).
 //!
 //! The pure rules (ported; `PORTED.md` says from where) take plain values and give plain values:
-//! [`wake_rule`], [`host_walk`], [`speech_grounds`], [`posture`], [`claim_settle`], [`turns_awaiting_answer`],
+//! [`wake_rule`], [`facet_wake`], [`host_walk`], [`speech_grounds`], [`posture`], [`claim_settle`], [`turns_awaiting_answer`],
 //! [`thread_liveness`], [`one_thread`], [`claim_line`], [`card`], [`wake_plan`]. The body reads rows and hands them the
 //! values.
 
@@ -17,6 +17,7 @@ pub mod card;
 pub mod claim_line;
 pub mod claim_settle;
 mod declaration;
+pub mod facet_wake;
 pub mod forms;
 pub mod host_walk;
 pub mod one_thread;
@@ -151,12 +152,16 @@ pub mod leans_on {
     /// `talk`'s read of a room's threads (links and moments, no text), and the power it is under. NAMES[talk]
     pub const TALK_READ_THREADS: Name = Name::new("talk.read.threads");
     pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
+    /// `talk`'s read of the facets its turns name, under the same power. NAMES[talk]
+    pub const TALK_READ_TURN_FACETS: Name = Name::new("talk.read.turn_facets");
     /// `talk`'s key of how long a thread stays fresh, read by its published name and never declared here. NAMES[talk]
     pub const TALK_THREAD_FRESH_FOR: Name = Name::new("talk.thread.fresh_for");
     /// `tasks`' read of the tasks at the call's place: who holds an open task of a thread. NAMES[tasks]
     pub const TASKS_LIST: Name = Name::new("tasks.list");
     /// `tasks`' read of the tasks made from a thread or a message, under the power `tasks.list`. NAMES[tasks]
     pub const TASKS_BY_ORIGIN: Name = Name::new("tasks.by_origin");
+    /// The Gate's word for a verb that no installed pack declares. NAMES[core-gate]
+    pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
     /// `agent-dispatch`'s wake. NAMES[agent-dispatch]
     pub const DISPATCH_WAKE: Name = Name::new("dispatch.wake");
 }

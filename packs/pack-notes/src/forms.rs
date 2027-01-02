@@ -6,6 +6,7 @@
 //! `core_pack_api::rows::scope::Moment`, `Source` `core_pack_api::rows::memory::Source`, and a place in a note's
 //! text is the core's: `core_pack_api::document::{TextCursor, Version}`.
 
+pub use crate::collab_anchor::TextRange;
 use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention, Seal};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::document::{OpId, TextCursor, Version};
@@ -55,6 +56,22 @@ pub mod names {
     pub const NOTES: Name = Name::new("notes.form.notes");
     pub const FIND_ARGS: Name = Name::new("notes.form.find_args");
     pub const FOUND: Name = Name::new("notes.form.found");
+    pub const EDIT_REQUEST_ARGS: Name = Name::new("notes.form.edit_request_args");
+    pub const EDIT_REQUEST_NAMED: Name = Name::new("notes.form.edit_request_named");
+    pub const EDIT_REQUEST_VIEW: Name = Name::new("notes.form.edit_request_view");
+    pub const EDIT_REQUEST_LIST_ARGS: Name = Name::new("notes.form.edit_request_list_args");
+    pub const EDIT_REQUESTS: Name = Name::new("notes.form.edit_requests");
+    pub const EDIT_REQUEST_ANSWER_ARGS: Name = Name::new("notes.form.edit_request_answer_args");
+    pub const EDIT_REQUEST_APPLY_ARGS: Name = Name::new("notes.form.edit_request_apply_args");
+    pub const DOCUMENT_EDITED: Name = Name::new("notes.form.document_edited");
+    pub const SUGGEST_ARGS: Name = Name::new("notes.form.suggest_args");
+    pub const SUGGESTION_NAMED: Name = Name::new("notes.form.suggestion_named");
+    pub const SUGGESTION_LIST_ARGS: Name = Name::new("notes.form.suggestion_list_args");
+    pub const SUGGESTIONS: Name = Name::new("notes.form.suggestions");
+    pub const SUGGESTION_REJECT_ARGS: Name = Name::new("notes.form.suggestion_reject_args");
+    pub const NOTE_HEAD: Name = Name::new("notes.form.note_head");
+    pub const ATTACHMENT_ARGS: Name = Name::new("notes.form.attachment_args");
+    pub const ATTACHMENT_VIEW: Name = Name::new("notes.form.attachment_view");
     /// The forms of the ports this pack fills, by the names their offerers gave them.
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
@@ -831,6 +848,277 @@ pub struct Proposed {
     pub days: u32,
 }
 
+/// What a request asks the agent for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditMode {
+    /// The change itself (`notes.edit_request.apply`). Both sides hold `notes.edit`.
+    Direct,
+    /// A suggestion that somebody who edits the note accepts or rejects (`notes.suggest`).
+    Suggest,
+}
+
+/// Where a request stands. Only an `Open` one still waits for its agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestState {
+    Open,
+    /// The agent made a suggestion (`EditRequestSeen::suggestion`).
+    Suggested,
+    /// The agent answered in words and changed nothing (`EditRequestSeen::answer`).
+    Answered,
+    /// The agent made the change (`EditRequestSeen::applied_version`).
+    Applied,
+    /// The note was archived, sealed or approved first. A note taken back does not open it again.
+    Closed,
+}
+
+/// Where a suggestion stands. `Stale` is never stored: it is an open one whose words are gone from the text as it
+/// stands at the read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SuggestionState {
+    Open,
+    Accepted,
+    /// Let go by somebody who edits the note, or taken back by its writer: `settled_by` says who.
+    Rejected,
+    Replaced,
+    Stale,
+}
+
+/// `notes.edit_request`: asks the live agent `addressed` about the passage `offset..offset + len` (characters of the
+/// whole text; `len` 0: a caret) of the note's text at the version `at`, the one it stands at now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRequestArgs {
+    pub note: Id,
+    pub at: Version,
+    pub offset: usize,
+    pub len: usize,
+    pub addressed: Id,
+    pub instruction: String,
+    pub mode: EditMode,
+    /// The suggestion on this note that the request goes on from.
+    #[serde(default)]
+    pub follows: Option<Id>,
+    /// The caller's own word for this request: the same word again, with the same request, is the same request.
+    pub once_for: String,
+}
+
+/// One request, named by its id: what `notes.edit_request` and `notes.edit_request.answer` answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRequestNamed {
+    pub request: Id,
+}
+
+/// One request as a reader of its note is shown it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRequestSeen {
+    pub request: Id,
+    pub note: Id,
+    pub by: Id,
+    /// Who the asker acted for; the asker where they acted for nobody else.
+    pub for_whom: Id,
+    pub addressed: Id,
+    pub instruction: String,
+    pub mode: EditMode,
+    pub follows: Option<Id>,
+    pub written: Moment,
+    pub state: RequestState,
+    /// When it left `Open`; `None` too where who closed it was not given it.
+    pub settled_at: Option<Moment>,
+    /// The version it was asked at, and where the passage stood in it: a suggestion that answers the request names
+    /// these three, and lands on the same characters wherever they stand by then.
+    pub at: Version,
+    pub offset: usize,
+    pub len: usize,
+    /// The same characters in the text as it stands; `None`: they are gone, or new ones stand between them.
+    pub now: Option<TextRange>,
+    /// The words of the passage when it was asked.
+    pub before: String,
+    pub answer: Option<String>,
+    pub suggestion: Option<Id>,
+    pub applied_version: Option<Version>,
+    pub applied_by: Option<Id>,
+}
+
+/// What `notes.edit_request.read` answers: the request, and the passage with the text around it as it stands now.
+/// Where the passage is gone, `selected_text` is what it was and there is nothing around it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRequestView {
+    pub request: EditRequestSeen,
+    pub selected_text: String,
+    pub before_context: String,
+    pub after_context: String,
+}
+
+/// `notes.edit_request.list`: the requests on one note, the newest first: every open one, and of the settled ones the last
+/// that moved. `count` is at least 1, and never more than `notes.list.count_max` are given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRequestListArgs {
+    pub note: Id,
+    #[serde(default)]
+    pub state: Option<RequestState>,
+    pub count: usize,
+    /// The last one of the page before: the list goes on after it. One that the same list does not hold (any more) is
+    /// followed by nothing; begin again without it.
+    #[serde(default)]
+    pub after: Option<Id>,
+}
+
+/// `notes.edit_request.answer`: for the asked agent alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRequestAnswerArgs {
+    pub request: Id,
+    pub words: String,
+}
+
+/// `notes.edit_request.apply`: for the asked agent alone; `insert` takes the place of the passage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRequestApplyArgs {
+    pub request: Id,
+    pub insert: String,
+}
+
+/// What a change of a note's text through a request or a suggestion answers, in the words of `memory.edit_document`:
+/// the note's row, and the version its text stands at with the change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentEdited {
+    pub key: RowKey,
+    pub pin: Option<OpId>,
+    pub version: Option<Version>,
+    /// Always false: a change whose passage moved on is refused, never carried.
+    pub stale: bool,
+}
+
+/// `notes.suggest`: `insert` in place of `remove` characters at `offset` of the text of the note `entity` at the
+/// version `at`: the one it stands at now, or the one of the request it answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestArgs {
+    pub entity: Id,
+    pub at: Version,
+    pub offset: usize,
+    pub remove: usize,
+    pub insert: String,
+    /// The open request this answers.
+    #[serde(default)]
+    pub request: Option<Id>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// An open suggestion of the caller's own on this note that this one takes the place of.
+    #[serde(default)]
+    pub replaces: Option<Id>,
+}
+
+/// One suggestion, named by its id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestionNamed {
+    pub suggestion: Id,
+}
+
+/// `notes.suggestion.list`: the suggestions on one note, the newest first: every open one, and of the settled ones the last
+/// that moved. `state` is asked of the state as read (`Stale` too). `count` is at least 1, and never more than
+/// `notes.list.count_max` are given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestionListArgs {
+    pub note: Id,
+    #[serde(default)]
+    pub state: Option<SuggestionState>,
+    pub count: usize,
+    /// As in [`EditRequestListArgs::after`].
+    #[serde(default)]
+    pub after: Option<Id>,
+}
+
+/// One suggestion as a reader of its note is shown it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteSuggestion {
+    pub suggestion: Id,
+    pub note: Id,
+    pub by: Id,
+    pub request: Option<Id>,
+    pub written: Moment,
+    pub state: SuggestionState,
+    /// The version it was written against.
+    pub at: Version,
+    /// The same characters in the text as it stands; `None`: they are gone, or new ones stand between them.
+    pub now: Option<TextRange>,
+    /// The words it takes the place of, as they were.
+    pub before: String,
+    pub insert: String,
+    pub reason: Option<String>,
+    pub settled_by: Option<Id>,
+}
+
+/// `notes.suggestion.reject`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestionRejectArgs {
+    pub suggestion: Id,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// One suggestion in `NoteHead`: no word of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestionPulse {
+    pub suggestion_id: Id,
+    pub state: SuggestionState,
+    pub by: Id,
+    /// When it was written, or settled.
+    pub at: Moment,
+}
+
+/// One request in `NoteHead`: no word of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestPulse {
+    pub request_id: Id,
+    pub state: RequestState,
+    pub addressed: Id,
+    pub mode: EditMode,
+    /// When it was written, or settled.
+    pub at: Moment,
+}
+
+/// What `notes.head.read` answers: where a note's text, requests and suggestions stand, and not one word of them.
+/// `revision` grows with every change of a request or a suggestion, also of one that is not among those given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteHead {
+    pub note: Id,
+    pub version: Version,
+    pub pin: Option<OpId>,
+    /// Who made the newest change of the text, and when, as `NoteSeen` says it.
+    pub editor: Id,
+    pub edited: Moment,
+    pub revision: u64,
+    pub last_suggestion_id: Option<Id>,
+    pub last_request_id: Option<Id>,
+    /// The version the last accepted suggestion or applied request left.
+    pub last_edit_version: Option<Version>,
+    /// The ones that moved last, the newest first.
+    pub suggestions: Vec<SuggestionPulse>,
+    pub requests: Vec<RequestPulse>,
+}
+
+/// `notes.attachment.view`: a note a message carries, and the version it was carried at where one was named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentArgs {
+    pub note: Id,
+    #[serde(default)]
+    pub pin: Option<Version>,
+}
+
+/// What `notes.attachment.view` answers: what a message shows of a live note this reader reads. No word of its text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteAttachmentView {
+    pub note: Id,
+    pub title: String,
+    pub kind: String,
+    pub place: Place,
+    /// The note stands at the call's own place, and for every reader of that place.
+    pub shared_at_place: bool,
+    /// Always true: a version that is none of the note's own line is refused, and nothing of the note is said.
+    pub pin_valid: bool,
+    /// The row that tells whether the note was erased (`kinds::WITNESS`). A note written before version 0.21.0 may
+    /// have none.
+    pub witness_key: RowKey,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. A job's
 /// verb reads nothing of its `args` and answers a count.
@@ -881,6 +1169,22 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Carried>(names::CARRIED);
     w.form::<FileMade>(names::FILE_MADE);
     w.form::<Pinned>(names::PINNED);
+    w.form::<EditRequestArgs>(names::EDIT_REQUEST_ARGS);
+    w.form::<EditRequestNamed>(names::EDIT_REQUEST_NAMED);
+    w.form::<EditRequestView>(names::EDIT_REQUEST_VIEW);
+    w.form::<EditRequestListArgs>(names::EDIT_REQUEST_LIST_ARGS);
+    w.form::<Vec<EditRequestSeen>>(names::EDIT_REQUESTS);
+    w.form::<EditRequestAnswerArgs>(names::EDIT_REQUEST_ANSWER_ARGS);
+    w.form::<EditRequestApplyArgs>(names::EDIT_REQUEST_APPLY_ARGS);
+    w.form::<DocumentEdited>(names::DOCUMENT_EDITED);
+    w.form::<SuggestArgs>(names::SUGGEST_ARGS);
+    w.form::<SuggestionNamed>(names::SUGGESTION_NAMED);
+    w.form::<SuggestionListArgs>(names::SUGGESTION_LIST_ARGS);
+    w.form::<Vec<NoteSuggestion>>(names::SUGGESTIONS);
+    w.form::<SuggestionRejectArgs>(names::SUGGESTION_REJECT_ARGS);
+    w.form::<NoteHead>(names::NOTE_HEAD);
+    w.form::<AttachmentArgs>(names::ATTACHMENT_ARGS);
+    w.form::<NoteAttachmentView>(names::ATTACHMENT_VIEW);
     w.form::<()>(names::CORE_FRAME);
     w.form::<u64>(names::COUNTED);
 }

@@ -10,6 +10,7 @@
 //! `core_pack_api::definition`.
 
 use super::{BuildArgs, Cut, Delta, Frame, FrameRef, FrameSection, LayoutEdit, LayoutEdits, Part};
+use crate::facet_overlay::BoardFacetOverlay;
 use core_pack_api::DecidedAt;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -57,6 +58,39 @@ pub struct ViewAsked {
     pub template: Option<Reference>,
     /// What this call says of the view, over everything else.
     pub call: Sparse,
+    /// The facet of the reader the frame is for. It only takes away: of the memories recalled it is shown its own and, as
+    /// its sharing says, its person's, and never a sibling's. Its frames are its own, and none is told as a delta: the
+    /// base may be another facet's.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "none_at_the_end"
+    )]
+    pub facet: Option<BoardFacetOverlay>,
+}
+
+/// Bytes from before this last field was there end where it would begin. Only an end reads as none: a facet that does
+/// not read would otherwise be answered as no facet, with all that it may not be shown.
+fn none_at_the_end<'de, D: Deserializer<'de>>(
+    from: D,
+) -> Result<Option<BoardFacetOverlay>, D::Error> {
+    if from.is_human_readable() {
+        return Option::deserialize(from);
+    }
+    struct Last;
+    impl<'de> Visitor<'de> for Last {
+        type Value = Option<BoardFacetOverlay>;
+        fn expecting(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            to.write_str("a facet, or the end")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut parts: A) -> Result<Self::Value, A::Error> {
+            match parts.next_element::<u8>().ok().flatten() {
+                None | Some(0) => Ok(None),
+                Some(1) => parts.next_element(),
+                Some(_) => Err(A::Error::custom("a byte that begins no facet")),
+            }
+        }
+    }
+    from.deserialize_tuple(2, Last)
 }
 
 /// The window a frame is fitted for, and whose it is.

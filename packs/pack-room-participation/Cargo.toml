@@ -26,6 +26,8 @@ postcard = { workspace = true }
 core-gate = { workspace = true }
 proofs-host = { workspace = true }
 # The real `talk` and `agent-dispatch`: the turns this pack hears and the wakes it writes (`tests/room/talk.rs`).
+# ... the agent's definition and its facets, which a run of one is resolved by (`tests/room/facets.rs`).
+pack-agent-definitions = { path = "../pack-agent-definitions" }
 pack-agent-dispatch = { path = "../pack-agent-dispatch" }
 pack-talk = { path = "../pack-talk" }
 # `tasks` gives the test agents the ground the claim door asks for (an open task of the turn's thread).

@@ -99,7 +99,11 @@ impl Reads<'_> {
 
     /// `leaf` with what it stands on, as a new launch may take it: whole, and with every definition of the chain on and
     /// not retired, but for the caller's own (`own`), which whoever runs it has judged.
-    fn to_launch(&self, leaf: Link, own: Option<Id>) -> Result<(Vec<Link>, Content), Refusal> {
+    pub(super) fn to_launch(
+        &self,
+        leaf: Link,
+        own: Option<Id>,
+    ) -> Result<(Vec<Link>, Content), Refusal> {
         let chain = self.chain(leaf, Fit::Whole)?;
         let content = content_of(&chain, Fit::Whole)?;
         for link in &chain {

@@ -125,6 +125,7 @@ impl OwnerWordsJudge {
         } else {
             has_words_texts(texts)
                 || crate::body::turn_files::holds_a_file(call, turn.room, turn_id)
+                || crate::body::turn_files::holds_a_note(call, turn.room, turn_id)
         };
         words.then_some(relayed)
     }

@@ -27,7 +27,8 @@ fn request(run: u32, landed: u32) -> SeatRun {
         run: RunRef::OfAgent { agent, n: run.into() },
         id: id(2000 + run), agent, landed,
         wakes: if run == 2 { vec![wake(0), wake(1)] } else { vec![] },
-        line: None, recipe: None, wrap_at: None, child: None, left: (landed > 0).then(Vec::new)
+        line: None, recipe: None, wrap_at: None, child: None, left: (landed > 0).then(Vec::new),
+        facet_id: None, model_slot: None,
     }
 }
 

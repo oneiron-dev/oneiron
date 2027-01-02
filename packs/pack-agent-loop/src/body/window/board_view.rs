@@ -7,6 +7,7 @@
 //! again at every try, so another route has its own figure. No name of a model is read for it.
 
 use super::encode;
+use crate::forms::agentdef::FacetResolvedOut;
 use crate::forms::{
     Bind, BoardAsked, BoardFrame, BoardPart, CallKind, OffersAsked, OffersWithContexts, SeatRun,
 };
@@ -16,6 +17,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
+use std::collections::BTreeSet;
 
 /// The id of the step a board frame is peeked for: the run and the step's number.
 const BOARD_STEP: Purpose = Purpose::new("loop.board.step");
@@ -55,6 +57,27 @@ const FOLLOWS: u8 = 1;
 /// it was made from. What follows is the record.
 type AfterFrame = (u8, String, Option<()>, Vec<RowKey>);
 
+/// The last field of what a peek is asked, the facet it is for: nothing at all for none, so that those bytes are what they
+/// were; else an option that holds it, its fields in the board's order. It is for the facet's skills and its lane of
+/// memory; the prompt tells its frames from those of its siblings.
+fn for_the_facet(facet: Option<&FacetResolvedOut>) -> Vec<u8> {
+    let Some(facet) = facet else {
+        return Vec::new();
+    };
+    let stamp = &facet.stamp;
+    let skills = facet.effective_skills.iter().map(|skill| &skill.name);
+    encode(&Some((
+        stamp.person,
+        &stamp.facet_id,
+        stamp.facet_key,
+        &stamp.display_name,
+        &facet.effective_prompt,
+        Some(skills.collect::<BTreeSet<_>>()),
+        facet.memory_sharing,
+        facet.revision,
+    )))
+}
+
 /// The window of the model a call bound so goes to, and the offer that names it. None: the read is refused, no offer is
 /// able, or the model's row states none.
 fn window(core: &dyn CoreCalls, bind: &Bind) -> Option<(u64, String)> {
@@ -86,6 +109,7 @@ pub(super) fn peek(
     source: &RowKey,
     bind: &Bind,
     opened: Option<Moment>,
+    facet: Option<&FacetResolvedOut>,
 ) -> Board {
     let step = match kept.last() {
         Some(last) if last.closed.is_none() => last.step,
@@ -108,9 +132,11 @@ pub(super) fn peek(
     let (turn, template) = (None::<u64>, None::<()>);
     let room = window(core, bind);
     let view = (of_a_turn, explain, room, turn, opened, template, [0_u8; 4]);
+    let mut args = encode(&(asked, FOLLOWS, view));
+    args.extend(for_the_facet(facet));
     // The board acts at the call's place (its verbs refuse a place named in the frame).
     let input = ActInput {
-        args: encode(&(asked, FOLLOWS, view)),
+        args,
         ..ActInput::default()
     };
     let answer = core.call_verb(&outside::BOARD_FRAME_PEEK, &input.encode());

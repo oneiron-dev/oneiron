@@ -118,7 +118,8 @@ pub mod words {
     /// opened, and the next try opens the next step from the rows as they stand (a name in the stored step only).
     pub const REQUEST_CHANGED: Name = Name::new("loop.request_changed");
     /// A child's run names a version of its definition that the view does not show: its instructions cannot ride,
-    /// so the model is not called, and the run fails.
+    /// so the model is not called, and the run fails. The same for a run of a facet that is not to be had whole, or
+    /// whose models do not admit the one it is asked to run on.
     pub const DEFINITION_NOT_SHOWN: Name = Name::new("loop.definition_not_shown");
     /// A step of a carried program names a verb of this pack's own: the step gives its work up with it, before any forward.
     pub const CARRY_OWN_PACK: Name = Name::new("loop.carry_own_pack");
@@ -230,6 +231,8 @@ pub mod outside {
     /// agent-definitions' read of what a run was started with, under the power of [`AGENTDEF_GET`]: a forked child's
     /// effective instructions, models and tool connectors.
     pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
+    /// agent-definitions' read of what a run of an active facet is given, under the power of [`AGENTDEF_GET`].
+    pub const AGENTDEF_FACET_RESOLVE: Name = Name::new("agentdef.facet.resolve");
     /// context-folding's read of a run's standing fold epoch and window plan.
     pub const FOLD_WINDOW: Name = Name::new("fold.window");
     /// The Gate's word for a verb no installed pack declares: an agent-definitions from before that read, or none.
@@ -249,6 +252,30 @@ pub mod outside {
     pub const CODEMODE_EXECUTE: Name = Name::new("codemode.execute");
     pub const CODEMODE_RESUME: Name = Name::new("codemode.resume");
     pub const NOTES_LIST: Name = Name::new("notes.list");
+    /// A wake caused by an edit request on a note: the delivery names ids alone, and the step is written from the note.
+    pub const NOTES_EDIT_DELIVERY: Name = Name::new("notes.edit_delivery");
+    /// The power that reads an edit request and the note's live head.
+    pub const NOTES_BRIEF_VIEW: Name = Name::new("notes.brief.view");
+    pub const NOTES_EDIT_REQUEST_READ: Name = Name::new("notes.edit_request.read");
+    pub const NOTES_EDIT_REQUEST_ANSWER: Name = Name::new("notes.edit_request.answer");
+    /// Under the power of [`NOTES_EDIT`].
+    pub const NOTES_EDIT_REQUEST_APPLY: Name = Name::new("notes.edit_request.apply");
+    pub const NOTES_EDIT: Name = Name::new("notes.edit");
+    pub const NOTES_SUGGEST: Name = Name::new("notes.suggest");
+    /// Under the power of [`NOTES_BRIEF_VIEW`].
+    pub const NOTES_SUGGESTION_LIST: Name = Name::new("notes.suggestion.list");
+    /// The notes pack's words for a settlement that wrote nothing and that other words, or an answer, may still make:
+    /// the passage is gone, or the text given is empty, too long or past a limit of the note.
+    pub const NOTES_MAY_BE_SAID_ANEW: [Name; 4] = [
+        Name::new("notes.suggestion_stale"),
+        Name::new("notes.anchor_invalid"),
+        Name::new("notes.refused_by_rule"),
+        Name::new("notes.too_long"),
+    ];
+    /// The notes pack's word for a request that waits no more.
+    pub const NOTES_REQUEST_SETTLED: Name = Name::new("notes.request_settled");
+    /// The notes pack's word for what a request does not allow: here, what its run may not ask for.
+    pub const NOTES_NOT_ALLOWED: Name = Name::new("notes.not_allowed");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
@@ -261,6 +288,8 @@ pub mod outside {
     /// Also reached by a one-try program at the door.
     pub const NOTES_CREATE: Name = Name::new("notes.create");
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
+    /// The author of a turn names the facet they spoke as; under the power of [`TALK_TURN_POST`].
+    pub const TALK_TURN_STAMP_FACET: Name = Name::new("talk.turn.stamp_facet");
 }
 
 #[cfg(test)]

@@ -1,7 +1,9 @@
-//! Task and room cursors have different durable forms, but the same single-use fence.
+//! Task, room and note cursors have different durable forms, but the same single-use fence.
 //! A reservation advances the fence. Only an answered try advances the landed count.
 
-use crate::forms::{Cause, CursorRow, RoomRunCursor, RunCursor, RunPhase, SeatEnd, SeatEnded};
+use crate::forms::{
+    Cause, CursorRow, NoteRunCursor, RoomRunCursor, RunCursor, RunPhase, SeatEnd, SeatEnded,
+};
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -12,8 +14,19 @@ use super::run_key;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
-    Task { task: Id, attempt: Id },
-    Room { room: Id, turn: Id },
+    Task {
+        task: Id,
+        attempt: Id,
+    },
+    Room {
+        room: Id,
+        turn: Id,
+    },
+    Note {
+        delivery_id: Id,
+        request: Id,
+        note: Id,
+    },
 }
 
 impl Origin {
@@ -21,6 +34,7 @@ impl Origin {
         match self {
             Self::Task { .. } => Kind::Task,
             Self::Room { .. } => Kind::Room,
+            Self::Note { .. } => Kind::Note,
         }
     }
 }
@@ -29,6 +43,7 @@ impl Origin {
 pub(super) enum Kind {
     Task,
     Room,
+    Note,
 }
 
 impl Kind {
@@ -36,6 +51,7 @@ impl Kind {
         match self {
             Self::Task => "",
             Self::Room => "room ",
+            Self::Note => "note ",
         }
     }
 
@@ -43,6 +59,7 @@ impl Kind {
         let why = match self {
             Self::Task => "stored run cursor identity does not match the proved run",
             Self::Room => "stored room run cursor identity does not match the proved wake",
+            Self::Note => "stored note run cursor identity does not match the proved delivery",
         };
         Refusal::new(words::UNREADABLE, why)
     }
@@ -70,6 +87,7 @@ impl Kind {
                         task: c.task,
                         attempt: c.attempt,
                     },
+                    facet_id: None,
                 },
                 sources: Vec::new(),
                 generation: c.generation,
@@ -88,8 +106,29 @@ impl Kind {
                         room: c.room,
                         turn: c.turn,
                     },
+                    facet_id: c.facet_id,
                 },
                 sources: c.sources,
+                generation: c.generation,
+                landed: c.landed,
+                sequence_fence: c.sequence_fence,
+                phase: c.phase,
+            },
+            (Self::Note, Ok(CursorRow::NoteRun(c))) => Cursor {
+                run: Run {
+                    id: c.run,
+                    agent: c.agent,
+                    place: c.place,
+                    wake: c.wake,
+                    cause: c.cause,
+                    origin: Origin::Note {
+                        delivery_id: c.delivery_id,
+                        request: c.request,
+                        note: c.note,
+                    },
+                    facet_id: None,
+                },
+                sources: Vec::new(),
                 generation: c.generation,
                 landed: c.landed,
                 sequence_fence: c.sequence_fence,
@@ -117,6 +156,8 @@ pub(super) struct Run {
     pub wake: Id,
     pub cause: Cause,
     pub origin: Origin,
+    /// The facet of the agent that runs; only a room's wake has one.
+    pub facet_id: Option<String>,
 }
 
 pub(super) struct Cursor {
@@ -139,6 +180,7 @@ impl From<Cursor> for CursorRow {
                     wake,
                     cause,
                     origin,
+                    facet_id,
                 },
             sources,
             generation,
@@ -169,6 +211,25 @@ impl From<Cursor> for CursorRow {
                 room,
                 turn,
                 sources,
+                generation,
+                landed,
+                sequence_fence,
+                phase,
+                facet_id,
+            }),
+            Origin::Note {
+                delivery_id,
+                request,
+                note,
+            } => Self::NoteRun(NoteRunCursor {
+                run,
+                agent,
+                place,
+                wake,
+                cause,
+                delivery_id,
+                request,
+                note,
                 generation,
                 landed,
                 sequence_fence,
@@ -210,6 +271,7 @@ impl Slot<'_> {
         sources: &[RowKey],
         owner_act: Id,
         seat: Option<Name>,
+        model_slot: Option<String>,
     ) -> Cursor {
         Cursor {
             run,
@@ -220,6 +282,7 @@ impl Slot<'_> {
             phase: RunPhase::Reserved {
                 owner_act,
                 seat,
+                model_slot,
                 left: self.left.map(<[u8]>::to_vec),
                 undone: self.undone.to_vec(),
             },

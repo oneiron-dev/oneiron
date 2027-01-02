@@ -5,6 +5,7 @@
 mod laboratory;
 
 mod archive;
+mod collab;
 mod ergonomics;
 mod fillers;
 mod gate;

@@ -35,6 +35,11 @@ impl CoreCalls for ReadOnly<'_> {
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &self.memory
     }
+    fn signature_stands(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Option<bool> {
+        Some(core_secret::signing::verify_ed25519_raw(
+            key, message, signature,
+        ))
+    }
     fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
         InnerCall::Refused(budget::unavailable())
     }

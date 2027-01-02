@@ -13,6 +13,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 
 const CALL_ID: Purpose = Purpose::new("loop.call.id");
 const SPEECH_ID: Purpose = Purpose::new("loop.speech.id");
+const STAMP_ID: Purpose = Purpose::new("loop.facet_stamp.id");
 
 /// The id a call of a step's program is made under: from the run, the step and the call's number in the step. The
 /// same three give the same id on every try, so the Gate's replay by the act's id gives a settled call its first
@@ -25,6 +26,11 @@ pub fn call_id(run: &Id, step: u64, call: u32) -> Id {
 /// post and the close is the same act, so the room holds one turn (sentence 5, with G60).
 pub fn speech_id(run: &Id, step: u64) -> Id {
     Id::of(SPEECH_ID, &[&run.to_stored(), &step.to_be_bytes()])
+}
+
+/// The id the facet of a step's speech is named under, beside [`speech_id`].
+pub fn stamp_id(run: &Id, step: u64) -> Id {
+    Id::of(STAMP_ID, &[&run.to_stored(), &step.to_be_bytes()])
 }
 
 /// What one call of a kept program met when the program ran again, in the program's order.

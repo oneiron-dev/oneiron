@@ -4,6 +4,7 @@
 //! keeps a locked note (one put for its writer alone) from every reader but its writer.
 
 mod carry_fields;
+mod collab;
 pub(crate) mod fills;
 pub(crate) mod hooks;
 mod jobs;
@@ -157,6 +158,18 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::ARTIFACT_CARRY => with_args!(fills::carry),
             n if n == &verbs::ARTIFACT_FILE => with_args!(fills::file),
             n if n == &verbs::ARTIFACT_PIN => with_args!(fills::pin),
+            n if n == &verbs::EDIT_REQUEST => with_args!(collab::edit_request),
+            n if n == &verbs::EDIT_REQUEST_READ => with_args!(collab::edit_request_read),
+            n if n == &verbs::EDIT_REQUEST_LIST => with_args!(collab::edit_request_list),
+            n if n == &verbs::EDIT_REQUEST_ANSWER => with_args!(collab::edit_request_answer),
+            n if n == &verbs::EDIT_REQUEST_APPLY => with_args!(collab::edit_request_apply),
+            n if n == &verbs::SUGGEST => with_args!(collab::suggest),
+            n if n == &verbs::SUGGESTION_LIST => with_args!(collab::suggestion_list),
+            n if n == &verbs::SUGGESTION_ACCEPT => with_args!(collab::suggestion_accept),
+            n if n == &verbs::SUGGESTION_REJECT => with_args!(collab::suggestion_reject),
+            n if n == &verbs::SUGGESTION_WITHDRAW => with_args!(collab::suggestion_withdraw),
+            n if n == &verbs::HEAD_READ => with_args!(collab::head_read),
+            n if n == &verbs::ATTACHMENT_VIEW => with_args!(collab::attachment_view),
             n if n == &verbs::TOMBSTONE_PROPOSED => jobs::proposed(&act),
             n if n == &job::AGE => jobs::age(&act, input),
             n if n == &job::TOMBSTONE_REVIEW => jobs::tombstone_review(&act, input),

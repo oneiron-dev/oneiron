@@ -80,14 +80,17 @@ impl KeptFrame {
 }
 
 /// A frame's id: the reader, the run, the step and the part, and the dispatch child the build is made in. One frame
-/// row stands for each part of a step; a child is never answered with a frame of its parent or of another child.
-pub(crate) fn id_of(call: &Call<'_>, run: Id, step: Id, part: Part) -> Id {
+/// row stands for each part of a step; a child is never answered with a frame of its parent or of another child, nor a
+/// facet with one of its person or of another facet (`facet`: its `cache_key_material`).
+pub(crate) fn id_of(call: &Call<'_>, run: Id, step: Id, part: Part, facet: Option<&[u8; 32]>) -> Id {
     let own = [call.cx.for_whom.id, run, step].map(|id| id.to_stored());
     let child = call.child_run().map(|child| child.to_stored());
     let part = [part as u8];
     let mut parts: Vec<&[u8]> = own.iter().map(|id| id.as_slice()).collect();
     parts.push(&part);
     parts.extend(child.as_ref().map(|child| child.as_slice()));
+    // A child's id has 33 bytes and this has 32, so neither is ever read as the other.
+    parts.extend(facet.map(|facet| facet.as_slice()));
     Id::of(PURPOSE_FRAME, &parts)
 }
 

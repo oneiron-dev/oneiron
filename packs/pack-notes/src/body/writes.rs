@@ -41,7 +41,7 @@ fn within(count: usize, what: &str) -> Result<(), Refusal> {
 }
 
 /// The bytes of a text a call would write on a note, where `notes.note.max_bytes` in force lets it.
-fn within_the_cap(act: &Act, text: &str) -> Result<u64, Refusal> {
+pub(super) fn within_the_cap(act: &Act, text: &str) -> Result<u64, Refusal> {
     let bytes = text.len() as u64;
     let cap = act.setting_int(&keys::NOTE_MAX_BYTES).unwrap_or(i64::MAX);
     if i64::try_from(bytes).map_or(true, |bytes| bytes > cap) {
@@ -122,9 +122,10 @@ pub(super) struct NoteWrite {
 impl Act<'_> {
     // The row kind fixes who may read the note for its lifetime, even after a kind setting changes.
     pub(super) fn put_note(&self, stored_as: &Name, write: NoteWrite) -> Result<(Id, Batch), Refusal> {
+        let place = write.place;
         let new = NewEntity {
             origin: write.origin,
-            place: write.place,
+            place,
             label: write.title,
             fields: write.fields,
             level: level::PRIVATE,
@@ -138,7 +139,8 @@ impl Act<'_> {
             &self.write_context(),
             new,
         )?;
-        Ok((note, batch))
+        let witness = self.witness_in_batch(note, place, &batch)?;
+        Ok((note, batch.and(witness)))
     }
 
     fn written_pin(&self, note: Id, batch: &Batch) -> Option<OpId> {
@@ -278,11 +280,7 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     let Some((from, to, insert)) = changed_span(&read.text, &args.text) else {
         return wrote(&Edited { note: note.id, bytes, pin: read.version.pin() }, Batch::new());
     };
-    let source = match act.writer().class {
-        WriterClass::Human => Source::UserStated,
-        WriterClass::Agent => Source::Generated,
-        _ => Source::ToolOutput,
-    };
+    let source = act.edit_source();
     if action == EditAction::ForkDraft {
         // Approval replaces the parent later. Until then keep its head and its readers intact.
         let mut fields = note.copied_fields(None);
@@ -343,7 +341,8 @@ pub fn seal(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
         approved_by: None,
         superseded_by: None,
     };
-    wrote(&state, act.put_on_note(kinds::SEAL, &note, "/seal", &row)?)
+    let sealed = act.put_on_note(kinds::SEAL, &note, "/seal", &row)?;
+    wrote(&state, sealed.and(act.close_open_requests_and_bump_token(&note)?))
 }
 
 /// `notes.approve`: sets a note's granted seal (held by the vault's Owner and whoever a Grant names for it at
@@ -374,7 +373,9 @@ pub fn approve(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
         approved_by: Some(approved_by),
         superseded_by: None,
     };
-    let mut batch = act.put_on_note(kinds::SEAL, &note, "/seal", &seal)?;
+    let mut batch = act
+        .put_on_note(kinds::SEAL, &note, "/seal", &seal)?
+        .and(act.close_open_requests_and_bump_token(&note)?);
     if let Some(parent) = note.fork_of() {
         batch = supersede(act, batch, parent, note.id)?;
     }
@@ -406,13 +407,14 @@ fn supersede(act: &Act, mut batch: Batch, mut parent: Id, successor: Id) -> Resu
             &act.write_context(),
             &note_key(parent),
         )?);
+        batch = batch.and(act.close_open_requests_and_bump_token(&prev)?);
     } else if let Some(prev) = act.archived_note(parent)
         && let Some(seal) = replacement()
     {
         let key = hangs_on(kinds::SEAL, parent, "/seal");
         let draft = Draft::in_form(key, kinds::SEAL, prev.row.place, &seal)
             .map_err(|_| by_rule("the seal row does not encode"))?;
-        batch = batch.put(draft);
+        batch = batch.put(draft).and(act.close_left_open(&prev)?);
     }
     Ok(batch)
 }
@@ -432,7 +434,10 @@ pub fn archive(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     }
     wrote(
         &NoteState { note: note.id, status: Status::Archived },
-        act.core.memory().archive(act.view, &act.write_context(), &note_key(note.id))?,
+        act.core
+            .memory()
+            .archive(act.view, &act.write_context(), &note_key(note.id))?
+            .and(act.close_open_requests_and_bump_token(&note)?),
     )
 }
 
@@ -461,7 +466,11 @@ pub fn restore(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
             ));
         }
     }
-    let mut batch = act.core.memory().restore(act.view, &act.write_context(), &key)?;
+    let mut batch = act
+        .core
+        .memory()
+        .restore(act.view, &act.write_context(), &key)?
+        .and(act.close_left_open(&note)?);
     // A note the job archived: its time counts from this restore, so the next run does not archive it at once.
     if let Some(aged) = act.view.get(&hangs_on(kinds::AGED, note.id, "/aged")).and_then(|row| row.read_in_form::<AgedRow>().ok()) {
         batch = batch.put(act.aged_draft(&note, &AgedRow { restored_at: Some(act.cx.at), proposed_at: None, proposed_days: None, ..aged })?);

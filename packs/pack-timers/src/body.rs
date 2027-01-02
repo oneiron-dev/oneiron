@@ -677,6 +677,7 @@ fn wake_frame(timer: &Timer, occurrence: &RowKey) -> Vec<u8> {
         class: None,
         job: None,
         from: Some(timer_key(timer.id)),
+        facet_id: None,
     };
     ActInput {
         args: encode(&wake),

@@ -128,6 +128,7 @@ impl InProgramGuest for Guest {
                     class: None,
                     job: None,
                     from: None,
+                    facet_id: None,
                 };
                 (Name::new("dispatch.wake"), encode(&args))
             }

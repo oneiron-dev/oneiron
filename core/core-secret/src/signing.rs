@@ -391,6 +391,25 @@ pub fn classical_part_verifies(classical: &PublicKey, purpose: Purpose, message:
     record.verify_one(&signed_bytes_dual(purpose, message), &policy, &signer, &key).is_ok()
 }
 
+/// Whether `signature` is an Ed25519 signature of `key` over exactly `message`, by RFC 8032 read strictly: for bytes
+/// that somebody outside signed with a tool of their own. False, and never a panic, for a key that is not 32 bytes or a
+/// signature that is not 64, for a key or an `R` of small order, and for a key, an `R` or an `S` that is not in its one
+/// canonical encoding. No purpose is mixed in: what the core itself signs is checked by [`verify_verdict`].
+pub fn verify_ed25519_raw(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    is_canonical_ed25519_key(key)
+        && leaf_crypto::VerifyingKey::from_bytes(SuiteId::SIG_ED25519_V1, key)
+            .is_ok_and(|key| key.verify_message(message, signature))
+}
+
+/// Whether the 32 bytes encode a `y` below the field's prime, 2^255 - 19. The leaf's reader takes the few above it as
+/// well, so one key would have two names.
+fn is_canonical_ed25519_key(key: &[u8]) -> bool {
+    let Ok([low, middle @ .., high]) = <&[u8; 32]>::try_from(key) else {
+        return false;
+    };
+    high & 0x7f != 0x7f || middle.iter().any(|byte| *byte != 0xff) || *low < 0xed
+}
+
 fn verify_dual(keys: &SignerKeys, purpose: Purpose, message: &[u8], record: &[u8]) -> Option<DualSuite> {
     let record = leaf_crypto::SignatureRecord::parse(record).ok()?;
     let dual = DualSuite::of_leaf(record.suite())?;

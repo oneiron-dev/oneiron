@@ -146,6 +146,7 @@ fn wake_shown(wake: u8, at: u64) -> WakeShown {
         at: Moment(at),
         place: Place::whole_world(tid(98)),
         job: None,
+        facet_id: None,
     }
 }
 
@@ -161,6 +162,8 @@ fn seat_run_agent(n: u64) -> SeatRun {
         wrap_at: None,
         child: None,
         left: None,
+        facet_id: None,
+        model_slot: None,
     }
 }
 
@@ -965,6 +968,7 @@ fn real_vault_read_check_sighted_history_and_withheld_room() {
         class: None,
         job: None,
         from: None,
+        facet_id: None,
     };
     let woken: Woken = vault.owner(dispatch::WAKE, &wake, place);
     let inbox = InboxArgs {

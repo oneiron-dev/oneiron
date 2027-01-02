@@ -59,6 +59,10 @@ fn declaration_validates_and_matches_body_pin() {
         crate::outside::CODEMODE_RESUME,
         crate::outside::NOTES_CREATE,
         crate::outside::NOTES_LIST,
+        crate::outside::NOTES_BRIEF_VIEW,
+        crate::outside::NOTES_EDIT_REQUEST_ANSWER,
+        crate::outside::NOTES_SUGGEST,
+        crate::outside::NOTES_EDIT,
         crate::outside::TALK_TURN_POST,
         crate::outside::TALK_READ_ROOM,
         crate::outside::TALK_READ_TURN,
@@ -101,6 +105,7 @@ fn wake_for(agent: Id, kind: Name, row: RowKey) -> WakeArgs {
         class: None,
         job: None,
         from: None,
+        facet_id: None,
     }
 }
 
@@ -203,6 +208,7 @@ mod inbox {
             woken_by: agent,
             woken_at: Moment(at),
             place,
+            facet_id: None,
         }
     }
 
@@ -431,12 +437,13 @@ mod hold_defect_unit_tests {
     use crate::body::wake::{run_key, wake_key};
     use crate::forms::*;
     use crate::room::{conversation_of, message_row_key, turn_row_key};
-    use crate::{body, holder_run_id, outside, room_run_id, verbs, words};
+    use crate::{body, holder_run_id, note_run_id, outside, room_run_id, verbs, words};
     use core_pack_api::base::register::{Name, Refusal};
-    use core_pack_api::rows::conversation::{MessageBody, SessionId, TurnBody, TurnId};
+    use core_pack_api::document::Version;
+    use core_pack_api::rows::conversation::{MessageBody, SessionId, TABLE_TURN, TurnBody, TurnId};
     use core_pack_api::rows::form;
     use core_pack_api::rows::memory::{
-        Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
+        Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, TABLE_ENTITY, WriteContext,
     };
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{
@@ -446,11 +453,13 @@ mod hold_defect_unit_tests {
         ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, HeldAct, InnerCall,
         PortAnswer, PortCall,
     };
-    use forms_agentdef::SeatOf;
+    use forms_agentdef::{FacetResolvedOut, FacetStamp, SeatOf, VersionRef};
     use forms_talk::{
-        End, Message, MessageKept, MessageSeen, RoomPage, Turn, TurnKept, TurnRead, TurnSeen,
+        End, Message, MessageKept, MessageSeen, NotePartFacts, NotePartSeen, NotePartState,
+        RoomPage, Turn, TurnKept, TurnNotes, TurnRead, TurnSeen,
     };
     use forms_tasks::{TaskRef, TaskSeen};
+    use pack_notes::forms::{EditMode, EditRequestSeen, EditRequestView, RequestState};
     use proofs_host::models::{Rows, call_of_a_person, encode, id, stamp};
     use proofs_host::{decode, frame};
     use serde::Serialize;
@@ -507,6 +516,7 @@ mod hold_defect_unit_tests {
     struct Door {
         cx: ActContext,
         wake: AdvanceWake,
+        facet_id: Option<String>,
         rows: RefCell<Rows>,
         reads: BTreeMap<Name, Vec<u8>>,
         seat_reads: Cell<usize>,
@@ -524,6 +534,7 @@ mod hold_defect_unit_tests {
             let mut door = Self {
                 cx: call_of_a_person(desk(), 100, Default::default()),
                 wake,
+                facet_id: None,
                 rows: RefCell::default(),
                 reads: BTreeMap::new(),
                 seat_reads: Cell::new(0),
@@ -678,6 +689,162 @@ mod hold_defect_unit_tests {
             door
         }
 
+        /// The room door, asked as the facet `lab`, which `agentdef` gives with a seat and a model of its own.
+        fn facet() -> Self {
+            let mut door = Self::room();
+            door.facet_id = Some("lab".into());
+            door.resolves(SEAT_B, "big");
+            let (key, wake) = door.wake_of_the_facet();
+            door.put(key, &CursorRow::Wake(wake));
+            door
+        }
+
+        fn resolves(&mut self, seat: Name, model: &str) {
+            let person = self.cx.actor.id;
+            let resolved = FacetResolvedOut {
+                made: VersionRef {
+                    definition: id("definition"),
+                    version: 1,
+                },
+                revision: 1,
+                effective_prompt: String::new(),
+                effective_skills: Vec::new(),
+                effective_models: None,
+                effective_ceiling: Default::default(),
+                effective_authority: None,
+                seat,
+                model_slot: Some(model.into()),
+                memory_sharing: Default::default(),
+                qualified_handle: "mira:lab".into(),
+                stamp: FacetStamp {
+                    person,
+                    facet_id: "lab".into(),
+                    facet_key: id("lab"),
+                    display_name: "Lab".into(),
+                    avatar: Default::default(),
+                },
+            };
+            self.reads
+                .insert(outside::AGENTDEF_FACET_RESOLVE, encode(&resolved));
+        }
+
+        fn wake_of_the_facet(&self) -> (RowKey, WakeRecord) {
+            let AdvanceWake::Room { room, turn } = self.wake else {
+                panic!("a facet has no task")
+            };
+            let cause = Cause {
+                kind: TABLE_TURN,
+                row: turn_row_key(room, turn),
+            };
+            let agent = self.cx.actor.id;
+            let wake = crate::facet_wake_id(&agent, &cause, Some("lab"));
+            let record = WakeRecord {
+                wake,
+                agent,
+                cause,
+                line: None,
+                class: None,
+                job: None,
+                from: None,
+                woken_by: agent,
+                woken_at: Moment(1),
+                place: self.cx.place,
+                facet_id: Some("lab".into()),
+            };
+            (wake_key(wake), record)
+        }
+
+        /// An open request to this door's actor, delivered as the notes pack delivers it.
+        fn note() -> Self {
+            let (request, note) = (id("request"), id("note"));
+            let wake = AdvanceWake::Note {
+                delivery_id: id("delivery"),
+                request,
+                note,
+            };
+            let mut door = Self::new(wake);
+            door.put(RowKey::by_id(TABLE_ENTITY, note), &"a note");
+            door.deliver(|_| {});
+            door.ask(|_| {});
+            door
+        }
+
+        fn delivery(&self) -> RowKey {
+            let agent = self.cx.actor.id.to_stored();
+            let key = [agent, id("delivery").to_stored()].concat();
+            RowKey::new(outside::NOTES_EDIT_DELIVERY, key)
+        }
+
+        fn deliver(&self, edit: impl FnOnce(&mut super::NoteDelivered)) {
+            let agent = self.cx.actor.id;
+            let mut row = super::NoteDelivered {
+                contract: "notes.edit_request.deliver".into(),
+                delivery_id: id("delivery"),
+                request: id("request"),
+                note: id("note"),
+                sender: agent,
+                recipient: agent,
+            };
+            edit(&mut row);
+            self.put(self.delivery(), &row);
+        }
+
+        fn ask(&mut self, edit: impl FnOnce(&mut EditRequestSeen)) {
+            let agent = self.cx.actor.id;
+            let mut request = EditRequestSeen {
+                request: id("request"),
+                note: id("note"),
+                by: agent,
+                for_whom: agent,
+                addressed: agent,
+                instruction: "make it shorter".into(),
+                mode: EditMode::Direct,
+                follows: None,
+                written: Moment(1),
+                state: RequestState::Open,
+                settled_at: None,
+                offset: 0,
+                len: 1,
+                at: Version::default(),
+                now: None,
+                before: "the words".into(),
+                answer: None,
+                suggestion: None,
+                applied_version: None,
+                applied_by: None,
+            };
+            edit(&mut request);
+            let view = EditRequestView {
+                request,
+                selected_text: "the words".into(),
+                before_context: String::new(),
+                after_context: String::new(),
+            };
+            self.reads
+                .insert(outside::NOTES_EDIT_REQUEST_READ, encode(&view));
+        }
+
+        /// Talk's answer to a read of the turn, with these notes among its parts.
+        fn with_notes(&mut self, states: Vec<NotePartState>) {
+            let verb = outside::TALK_READ_TURN;
+            let read: TurnRead = decode(&self.reads[&verb]);
+            let parts = states.into_iter().enumerate();
+            let parts = parts.map(|(at, state)| NotePartSeen {
+                part: id("part"),
+                order: 0,
+                slot: at as u32,
+                state,
+            });
+            let notes = vec![TurnNotes {
+                turn: id("turn"),
+                parts: parts.collect(),
+            }];
+            // No relay, no file and no view stand between the turn and its notes.
+            let nothing: [Vec<()>; 2] = [vec![], vec![]];
+            self.reads
+                .insert(verb, encode(&(read, None::<()>, nothing, notes)));
+        }
+
         fn run_id(&self) -> Id {
             let agent = &self.cx.actor.id;
             let place = &self.cx.place;
@@ -685,7 +852,14 @@ mod hold_defect_unit_tests {
                 AdvanceWake::Task { .. } => {
                     holder_run_id(agent, place, &TASK.seen.attempt.unwrap())
                 }
-                AdvanceWake::Room { room, turn } => room_run_id(agent, place, &room, &turn),
+                AdvanceWake::Room { room, turn } => {
+                    crate::facet_room_run_id(agent, place, &room, &turn, self.facet_id.as_deref())
+                }
+                AdvanceWake::Note {
+                    delivery_id,
+                    request,
+                    note,
+                } => note_run_id(agent, place, &delivery_id, &request, &note),
             }
         }
 
@@ -699,6 +873,7 @@ mod hold_defect_unit_tests {
             let (counts, phase) = match self.cursor() {
                 CursorRow::Run(c) => ((c.generation, c.landed, c.sequence_fence), c.phase),
                 CursorRow::RoomRun(c) => ((c.generation, c.landed, c.sequence_fence), c.phase),
+                CursorRow::NoteRun(c) => ((c.generation, c.landed, c.sequence_fence), c.phase),
                 CursorRow::Wake(_) => panic!("expected a run"),
             };
             assert_eq!(counts, (generation, landed, fence));
@@ -721,6 +896,7 @@ mod hold_defect_unit_tests {
             let request = AdvanceRequest {
                 wake: self.wake.clone(),
                 expected,
+                facet_id: self.facet_id.clone(),
             };
             self.call(&verbs::ADVANCE, &frame(encode(&request)))
         }
@@ -768,7 +944,9 @@ mod hold_defect_unit_tests {
             let held = self.hold_unknown
                 && matches!(
                     mov,
-                    CursorMove::SettleUnknown { .. } | CursorMove::SettleRoomUnknown { .. }
+                    CursorMove::SettleUnknown { .. }
+                        | CursorMove::SettleRoomUnknown { .. }
+                        | CursorMove::SettleNoteUnknown { .. }
                 );
             self.moves.borrow_mut().push(mov);
             if held {
@@ -821,6 +999,33 @@ mod hold_defect_unit_tests {
 
         fn memory(&self) -> &dyn MemoryCalls {
             self
+        }
+    }
+
+    #[test]
+    fn two_facets_of_one_agent_run_as_that_agent_each_on_its_own_seat_and_model() {
+        use crate::body::seat::{RunsOn, resolve_for_facet};
+        let mut door = Door::room();
+        let agent = door.cx.actor.id;
+        let on = |seat: Name, model: Option<&str>| RunsOn {
+            agent,
+            seat,
+            model_slot: model.map(str::to_owned),
+        };
+        let runs_on = |door: &Door, seat: Option<Name>, model: Option<&str>| {
+            resolve_for_facet(door, agent, seat, model.map(str::to_owned))
+        };
+        let lab = runs_on(&door, Some(SEAT_B), Some("big")).unwrap();
+        let daily = runs_on(&door, None, Some("small")).unwrap();
+        assert_eq!(lab, on(SEAT_B, Some("big")));
+        assert_eq!(daily, on(SEAT_A, Some("small")));
+        assert_eq!(runs_on(&door, None, None).unwrap(), on(SEAT_A, None));
+        for (is_on, retired, word) in [
+            (false, false, outside::AGENTDEF_OFF),
+            (true, true, outside::AGENTDEF_RETIRED),
+        ] {
+            door.bind(SEAT_A, is_on, retired);
+            assert_eq!(runs_on(&door, Some(SEAT_B), None).unwrap_err().word, word);
         }
     }
 
@@ -906,7 +1111,7 @@ mod hold_defect_unit_tests {
             after_ms in 1..=u64::MAX,
             left in proptest::collection::vec(proptest::num::u8::ANY, 0..64),
         ) {
-            for mut door in [Door::task(), Door::room()] {
+            for mut door in [Door::task(), Door::room(), Door::note()] {
                 door.refused(1, words::EXPECTED_MISMATCH);
                 door.reserve(0);
                 door.cx.act = id("other");
@@ -956,7 +1161,7 @@ mod hold_defect_unit_tests {
     #[test]
     fn failed_seat_is_never_resent() {
         for resumed in [false, true] {
-            for mut door in [Door::task(), Door::room()] {
+            for mut door in [Door::task(), Door::room(), Door::note()] {
                 let failure = PortAnswer::Refused(Refusal::new(words::SEAT_GAVE_BACK, "give back"));
                 if resumed {
                     door.reserve(0);
@@ -992,7 +1197,7 @@ mod hold_defect_unit_tests {
                 u64::MAX,
             ),
         ] {
-            for mut door in [Door::task(), Door::room()] {
+            for mut door in [Door::task(), Door::room(), Door::note()] {
                 let parked = ended(park(after_ms));
                 door.answer = PortAnswer::Answered(encode(&parked));
                 door.expect_advance(0, &parked);
@@ -1014,7 +1219,7 @@ mod hold_defect_unit_tests {
 
     #[test]
     fn a_corrupt_first_answer_fences_the_run_even_when_settlement_never_holds() {
-        for mut door in [Door::task(), Door::room()] {
+        for mut door in [Door::task(), Door::room(), Door::note()] {
             door.answer = PortAnswer::Answered(vec![0xff]);
             assert_eq!(door.advance(0).unwrap_err().word, words::OUTCOME_UNKNOWN);
             assert_eq!(door.phase(2, 0, 1), RunPhase::Unknown);
@@ -1031,7 +1236,7 @@ mod hold_defect_unit_tests {
         for bytes in [vec![], vec![0xff, 0xff], trailing] {
             let corrupt = PortAnswer::Answered(bytes);
             for resumed in [false, true] {
-                for mut door in [Door::task(), Door::room()] {
+                for mut door in [Door::task(), Door::room(), Door::note()] {
                     if resumed {
                         door.reserve(0);
                         door.prior = Some((SEAT_A, corrupt.clone()));
@@ -1073,6 +1278,84 @@ mod hold_defect_unit_tests {
         }
     }
 
+    /// What a try was reserved on is what it is handed to, also after the facet is changed; the next try takes the change.
+    #[test]
+    fn a_facets_run_keeps_the_seat_and_model_it_was_reserved_on_and_takes_up_only_its_own_wakes() {
+        let mut door = Door::facet();
+        assert!(door.advance(0).unwrap().waits_on.is_some());
+        door.resolves(SEAT_A, "small");
+        let other = WakeRecord {
+            wake: id("plain"),
+            facet_id: None,
+            ..door.wake_of_the_facet().1
+        };
+        let own = WakeRecord {
+            wake: id("own"),
+            ..other.clone()
+        };
+        let own = WakeRecord {
+            facet_id: Some("lab".into()),
+            ..own
+        };
+        for wake in [&other, &own] {
+            door.put(wake_key(wake.wake), &CursorRow::Wake(wake.clone()));
+        }
+        let undone = vec![other.wake, own.wake];
+        let parked = SeatEnded {
+            undone,
+            ..ended(park(0))
+        };
+        door.answer = PortAnswer::Answered(encode(&parked));
+        door.advance(0).unwrap();
+        door.answer = PortAnswer::Answered(encode(&ended(SeatEnd::Ended)));
+        door.cx.act = id("next");
+        door.advance(1).unwrap();
+        let runs = door.runs.take();
+        let ran: Vec<_> = runs
+            .iter()
+            .map(|(seat, run)| {
+                (
+                    seat.clone(),
+                    run.facet_id.as_deref(),
+                    run.model_slot.as_deref(),
+                    run.wakes.len(),
+                )
+            })
+            .collect();
+        let lab = Some("lab");
+        assert_eq!(
+            ran,
+            [
+                (SEAT_B, lab, Some("big"), 1),
+                (SEAT_B, lab, Some("big"), 1),
+                (SEAT_A, lab, Some("small"), 2)
+            ]
+        );
+        assert_eq!(runs[2].1.wakes[1].wake, own.wake);
+    }
+
+    #[test]
+    fn a_facet_that_no_wake_stands_for_or_that_is_no_slug_is_not_run() {
+        let mut door = Door::facet();
+        let (key, wake) = door.wake_of_the_facet();
+        door.rows.borrow_mut().0.remove(&key);
+        door.refused(0, words::NOT_WOKEN);
+        // A wake of the agent itself is none of its facet.
+        door.put(
+            key,
+            &CursorRow::Wake(WakeRecord {
+                facet_id: None,
+                ..wake
+            }),
+        );
+        door.refused(0, words::NOT_WOKEN);
+        for name in ["", "Lab", "../lab", "a/b"] {
+            door.facet_id = Some(name.into());
+            door.refused(0, words::UNREADABLE);
+        }
+        assert!(door.moves.borrow().is_empty());
+    }
+
     #[test]
     fn a_held_try_replays_only_the_original_seat_after_rebind_retirement_or_switch_off() {
         for (on, retired, end, word) in [
@@ -1081,7 +1364,7 @@ mod hold_defect_unit_tests {
             (true, false, SeatEnd::Ended, words::RUN_ENDED),
         ] {
             let seat = ended(end);
-            for mut door in [Door::task(), Door::room()] {
+            for mut door in [Door::task(), Door::room(), Door::note()] {
                 door.reserve(0);
                 door.bind(SEAT_B, on, retired);
                 door.prior = Some((SEAT_A, PortAnswer::Answered(encode(&seat))));
@@ -1179,13 +1462,244 @@ mod hold_defect_unit_tests {
             let room = AdvanceRequest {
                 wake: AdvanceWake::Room { room: id("room"), turn: id("turn") },
                 expected,
+                facet_id: None,
             };
             let bytes = encode(&room);
             assert_eq!(bytes[0], 0);
             assert!(postcard::from_bytes::<Advance>(&bytes).is_err());
             assert_eq!(decode::<AdvanceRequest>(&bytes), room);
+            let note = AdvanceRequest {
+                wake: AdvanceWake::Note {
+                    delivery_id: id("delivery"),
+                    request: id("request"),
+                    note: id("note"),
+                },
+                expected,
+                facet_id: None,
+            };
+            let bytes = encode(&note);
+            assert_eq!(bytes[0], 0);
+            assert!(postcard::from_bytes::<Advance>(&bytes).is_err());
+            assert_eq!(decode::<AdvanceRequest>(&bytes), note);
+            // An edit request is asked of the agent itself: a facet of it is refused in either form, and never dropped.
+            let of_a_facet = AdvanceRequest {
+                facet_id: Some("lab".into()),
+                ..note.clone()
+            };
+            assert!(postcard::to_allocvec(&of_a_facet).is_err());
+            assert!(serde_json::to_string(&of_a_facet).is_err());
+            let bytes = encode(&("", &note.wake, expected, Some("lab")));
+            assert!(postcard::from_bytes::<AdvanceRequest>(&bytes).is_err());
+            let mut text = serde_json::to_value(&note).unwrap();
+            text["facet_id"] = "lab".into();
+            assert!(serde_json::from_value::<AdvanceRequest>(text).is_err());
+            for said in [room, note] {
+                let text = serde_json::to_string(&said).unwrap();
+                assert_eq!(serde_json::from_str::<AdvanceRequest>(&text).unwrap(), said);
+            }
         }
     }
+
+    #[test]
+    fn a_note_run_begins_only_on_its_agents_own_open_request() {
+        let mut door = Door::note();
+        let edits: [fn(&mut super::NoteDelivered); 6] = [
+            |row| row.contract = "notes.edit_request".into(),
+            |row| row.recipient = id("other"),
+            |row| row.sender = id("other"),
+            |row| row.delivery_id = id("other"),
+            |row| row.request = id("other"),
+            |row| row.note = id("other"),
+        ];
+        for edit in edits {
+            door.deliver(edit);
+            door.refused(0, words::NOT_WOKEN);
+        }
+        door.deliver(|_| {});
+        let key = door.delivery();
+        door.rows.get_mut().0.get_mut(&key).unwrap().place = Place::whole_world(id("off"));
+        door.refused(0, words::NOT_WOKEN);
+        door.rows.get_mut().0.remove(&key);
+        door.refused(0, words::NOT_WOKEN);
+        door.deliver(|_| {});
+
+        let edits: [fn(&mut EditRequestSeen); 3] = [
+            |asked| asked.request = id("other"),
+            |asked| asked.note = id("other"),
+            |asked| asked.addressed = id("other"),
+        ];
+        for edit in edits {
+            door.ask(edit);
+            door.refused(0, words::AMBIGUOUS_FACT);
+        }
+        for state in [
+            RequestState::Suggested,
+            RequestState::Answered,
+            RequestState::Applied,
+            RequestState::Closed,
+        ] {
+            door.ask(|asked| asked.state = state);
+            door.refused(0, words::STALE_ATTEMPT);
+        }
+        door.ask(|_| {});
+        let note = RowKey::by_id(TABLE_ENTITY, id("note"));
+        let row = door.rows.get_mut().0.remove(&note).unwrap();
+        door.refused(0, words::NOT_HOLDER);
+        door.rows.get_mut().0.insert(note.clone(), row);
+        assert!(door.moves.borrow().is_empty());
+
+        // A run that stands goes on once its request is settled, and never once it is closed.
+        let parked = ended(park(0));
+        door.answer = PortAnswer::Answered(encode(&parked));
+        door.expect_advance(0, &parked);
+        let (_, sent) = door.runs.borrow()[0].clone();
+        assert_eq!(sent.line, Some(note.clone()));
+        assert_eq!(sent.wakes[0].wake, id("delivery"));
+        assert_eq!(sent.wakes[0].cause.row, key);
+        let CursorMove::PrepareNote { source, .. } = door.moves.borrow()[0].clone() else {
+            panic!("expected a note's run")
+        };
+        assert_eq!(source, note);
+        door.cx.act = id("next");
+        door.ask(|asked| asked.state = RequestState::Closed);
+        door.refused(1, words::STALE_ATTEMPT);
+        door.ask(|asked| asked.state = RequestState::Applied);
+        let done = ended(SeatEnd::Ended);
+        door.answer = PortAnswer::Answered(encode(&done));
+        door.expect_advance(1, &done);
+    }
+
+    #[test]
+    fn a_turn_that_only_shows_a_note_wakes_its_room_run() {
+        let shown = |note| {
+            NotePartState::Shown(NotePartFacts {
+                note,
+                pin: None,
+                title: "Plan".into(),
+                kind: None,
+            })
+        };
+        let note = RowKey::by_id(TABLE_ENTITY, id("note"));
+        for with_a_message in [true, false] {
+            let mut door = Door::room();
+            let verb = outside::TALK_READ_TURN;
+            let mut read: TurnRead = decode(&door.reads[&verb]);
+            let messages = &mut read.turn.as_mut().unwrap().messages;
+            messages[0].text = Some(String::new());
+            if !with_a_message {
+                messages.clear();
+            }
+            let bare = encode(&read);
+            door.reads.insert(verb.clone(), bare.clone());
+            door.refused(0, words::STALE_ATTEMPT);
+            // What is withheld, what is erased and what the view does not hold were not said to this reader.
+            for states in [
+                vec![NotePartState::Withheld, NotePartState::Erased],
+                vec![shown(id("note"))],
+            ] {
+                door.reads.insert(verb.clone(), bare.clone());
+                door.with_notes(states);
+                door.refused(0, words::STALE_ATTEMPT);
+            }
+            door.put(note.clone(), &"a note");
+            door.reads.insert(verb.clone(), bare.clone());
+            door.with_notes(vec![
+                NotePartState::Withheld,
+                shown(id("note")),
+                shown(id("note")),
+            ]);
+            door.reserve(0);
+            let CursorRow::RoomRun(run) = door.cursor() else {
+                panic!("expected a room run")
+            };
+            assert_eq!(run.sources.len(), if with_a_message { 3 } else { 2 });
+            assert_eq!(run.sources.last(), Some(&note));
+        }
+
+        // A turn of words keeps its run when a note of it is shown to the agent only later.
+        let mut door = Door::room();
+        let parked = ended(park(0));
+        door.answer = PortAnswer::Answered(encode(&parked));
+        door.expect_advance(0, &parked);
+        door.put(note, &"a note");
+        door.with_notes(vec![shown(id("note"))]);
+        door.cx.act = id("next");
+        door.expect_advance(1, &parked);
+    }
+
+    #[test]
+    fn note_run_id_binds_each_of_its_parts_and_is_no_other_runs() {
+        let [a, d, r, n, x] = ["a", "d", "r", "n", "x"].map(id);
+        let [p1, p2] = ["w1", "w2"].map(|w| Place::whole_world(id(w)));
+        let ids = [
+            note_run_id(&a, &p1, &d, &r, &n),
+            note_run_id(&x, &p1, &d, &r, &n),
+            note_run_id(&a, &p2, &d, &r, &n),
+            note_run_id(&a, &p1, &x, &r, &n),
+            note_run_id(&a, &p1, &d, &x, &n),
+            note_run_id(&a, &p1, &d, &r, &x),
+            room_run_id(&a, &p1, &r, &n),
+            holder_run_id(&a, &p1, &d),
+        ];
+        assert_eq!(std::collections::BTreeSet::from(ids).len(), ids.len());
+    }
+
+    #[test]
+    fn a_facet_is_in_the_bytes_and_the_ids_only_where_one_is_named() {
+        let agent = id("agent");
+        let cause = TASK.wake.cause.clone();
+        let wake = |facet| crate::facet_wake_id(&agent, &cause, facet);
+        let run =
+            |facet| crate::facet_room_run_id(&agent, &desk(), &id("room"), &id("turn"), facet);
+        assert_eq!(wake(None), crate::wake_id(&agent, &cause));
+        assert_eq!(
+            run(None),
+            room_run_id(&agent, &desk(), &id("room"), &id("turn"))
+        );
+        let named = [None, Some("lab"), Some("daily")];
+        for ids in [named.map(wake), named.map(run)] {
+            assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        }
+
+        let plain = AdvanceRequest {
+            wake: AdvanceWake::Room {
+                room: id("room"),
+                turn: id("turn"),
+            },
+            expected: 3,
+            facet_id: None,
+        };
+        let faceted = AdvanceRequest {
+            facet_id: Some("lab".into()),
+            ..plain.clone()
+        };
+        let bytes = encode(&faceted);
+        assert_eq!(
+            bytes,
+            [encode(&plain), vec![1, 3], b"lab".to_vec()].concat()
+        );
+        assert_eq!(decode::<AdvanceRequest>(&bytes), faceted);
+        // Bytes cut inside the facet are refused, and never read as a request with none.
+        for cut in encode(&plain).len() + 1..bytes.len() {
+            assert!(
+                postcard::from_bytes::<AdvanceRequest>(&bytes[..cut]).is_err(),
+                "{cut}"
+            );
+        }
+        for request in [&plain, &faceted] {
+            let json = serde_json::to_value(request).unwrap();
+            assert_eq!(json.get("facet_id").is_some(), request.facet_id.is_some());
+            assert_eq!(
+                &serde_json::from_value::<AdvanceRequest>(json).unwrap(),
+                request
+            );
+        }
+        let mut of_a_task =
+            serde_json::to_value(AdvanceRequest::from(Advance { cause, expected: 0 })).unwrap();
+        of_a_task["facet_id"] = "lab".into();
+        assert!(serde_json::from_value::<AdvanceRequest>(of_a_task).is_err());
+    }
+
     #[test]
     fn room_run_id_binds_actor_place_room_turn_and_separates_from_holder_run_id() {
         let [a1, a2, r1, r2, t1, t2] = ["a1", "a2", "r1", "r2", "t1", "t2"].map(id);
@@ -1272,4 +1786,104 @@ fn p20_dispatch_admits_one_durable_delivery_for_only_its_structured_recipient() 
         assert_eq!(replay.batch, core_pack_api::rows::store::Batch::new());
     }
     assert!(inbox(page.cursor).wakes.is_empty());
+}
+
+/// One `notes.edit_delivery` row, as the notes pack writes it.
+#[derive(Clone, serde::Serialize)]
+struct NoteDelivered {
+    contract: String,
+    delivery_id: Id,
+    request: Id,
+    note: Id,
+    sender: Id,
+    recipient: Id,
+}
+
+#[test]
+fn the_inbox_gives_a_notes_delivery_to_its_recipient_alone_by_ids() {
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::{Batch, Draft};
+    use proofs_host::decode;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
+
+    let here = Place::whole_world(id("desk"));
+    let cx = call_of_a_person(here, 10, Default::default());
+    let agent = cx.actor.id;
+    let kind = crate::outside::NOTES_EDIT_DELIVERY;
+    let mut rows = Rows::default();
+    let mut keys = Vec::new();
+    for label in ["good", "contract", "recipient", "sender", "key", "place"] {
+        let wrong = |what: &str, good: Id| if label == what { id("wrong") } else { good };
+        let delivery_id = id(label);
+        let row = NoteDelivered {
+            contract: if label == "contract" {
+                "@person notes.edit_request.deliver"
+            } else {
+                "notes.edit_request.deliver"
+            }
+            .into(),
+            delivery_id: wrong("key", delivery_id),
+            request: id("request"),
+            note: id("note"),
+            sender: wrong("sender", stamp(label).who),
+            recipient: wrong("recipient", agent),
+        };
+        let key = RowKey::new(
+            kind.clone(),
+            [agent.to_stored(), delivery_id.to_stored()].concat(),
+        );
+        let place = if label == "place" {
+            Place::whole_world(id("off"))
+        } else {
+            here
+        };
+        let draft = Draft::in_form(key.clone(), kind.clone(), place, &row).unwrap();
+        rows.0.insert(key.clone(), draft.stamped(&stamp(label)).1);
+        keys.push(key);
+    }
+    let dispatch = body();
+    let args = InboxArgs {
+        agent,
+        cursor: vec![],
+        size: None,
+    };
+    let core = BodyAlone::new(&dispatch, cx.clone(), rows.clone(), Vec::new());
+    let page: InboxShown = decode(&core.call(&verbs::INBOX, encode(&args)).unwrap().output);
+    let [wake] = page.wakes.as_slice() else {
+        panic!("one wake: {page:?}")
+    };
+    let cause = Cause {
+        kind: kind.clone(),
+        row: keys[0].clone(),
+    };
+    assert_eq!((wake.wake, &wake.cause), (id("good"), &cause));
+    assert_eq!(wake.from, Some(RowKey::by_id(TABLE_ENTITY, id("note"))));
+    assert_eq!((wake.class, wake.place), (MessageClass::FollowUp, here));
+
+    // `dispatch.wake` acknowledges the delivery that stands and makes none.
+    for (at, key) in keys.iter().enumerate() {
+        let asked = core.call(
+            &verbs::WAKE,
+            encode(&wake_for(agent, kind.clone(), key.clone())),
+        );
+        if at == 0 {
+            let answer = asked.unwrap();
+            assert_eq!(decode::<Woken>(&answer.output).wake, wake.wake);
+            assert_eq!(answer.batch, Batch::new());
+        } else {
+            assert_eq!(asked.unwrap_err().word, crate::words::NOT_ALLOWED);
+        }
+    }
+
+    // Nobody else is given it: neither another agent in its own inbox, nor a reader the agent's own powers do not admit.
+    let mut other = cx;
+    other.actor.id = id("another");
+    let core = BodyAlone::new(&dispatch, other, rows, Vec::new());
+    let own = InboxArgs {
+        agent: id("another"),
+        ..args.clone()
+    };
+    let page: InboxShown = decode(&core.call(&verbs::INBOX, encode(&own)).unwrap().output);
+    assert!(page.wakes.is_empty());
+    assert!(core.call(&verbs::INBOX, encode(&args)).is_err());
 }

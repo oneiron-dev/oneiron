@@ -13,3 +13,8 @@ one branch, `await help("verb.name")` gives a signature, `await help({ search: "
 Answers use short model IDs (`no1`, `pr1`), valid as inputs.
 
 Each step is kept as `loop.step` (opened before its request leaves, closed with the reply) and read with `loop.steps`.
+
+An edit request on a note wakes a run of its own. The new turn shows the instruction, the passage and a little of the text
+around it, and it is settled once: `rest()`, and on the next line one JSON object, `{"apply": "..."}` or `{"suggest": "..."}` by the
+request's mode, or `{"answer": "..."}`. A program of such a run only reads the note; its `input` is JSON with the
+`request` and the `note`. What is said reaches no room.

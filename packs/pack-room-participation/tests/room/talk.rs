@@ -38,7 +38,7 @@ fn rel_place(tag: &str) -> Place {
     Place { relationship: Axis::One(id(tag)), ..home() }
 }
 
-fn with_talk(talk: impl CompiledBody + Send + Sync + 'static) -> Build {
+pub(crate) fn with_talk(talk: impl CompiledBody + Send + Sync + 'static) -> Build {
     with_dispatch(Build::default().with_pack(pack_talk::declaration(), talk))
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_pack(declaration(), body())
@@ -151,7 +151,7 @@ impl Scene {
     }
 }
 
-fn in_thread(room: Id, thread: Option<Id>, head: Option<Id>) -> TurnPlacing {
+pub(crate) fn in_thread(room: Id, thread: Option<Id>, head: Option<Id>) -> TurnPlacing {
     TurnPlacing {
         room,
         thread,
@@ -165,7 +165,12 @@ fn in_thread(room: Id, thread: Option<Id>, head: Option<Id>) -> TurnPlacing {
     }
 }
 
-fn addressed(room: Id, thread: Option<Id>, head: Option<Id>, people: &[LetIn]) -> TurnPlacing {
+pub(crate) fn addressed(
+    room: Id,
+    thread: Option<Id>,
+    head: Option<Id>,
+    people: &[LetIn],
+) -> TurnPlacing {
     TurnPlacing {
         addressed: people.iter().map(|p| Addressed::Person(p.person.0)).collect(),
         ..in_thread(room, thread, head)
@@ -181,7 +186,7 @@ fn start_thread(vault: &mut Vault, by: Option<KeyHandle>, room: Id, place: Place
     thread
 }
 
-fn said(placing: TurnPlacing) -> PostArgs {
+pub(crate) fn said(placing: TurnPlacing) -> PostArgs {
     let text = "Can you look at the pump?".into();
     PostArgs { placing, parts: vec![PartArgs { text, quote: None }], end: End::Complete, level: None }
 }
@@ -225,7 +230,7 @@ fn post_at(
     }
 }
 
-fn stored_wakes(vault: &mut Vault) -> BTreeMap<RowKey, Row> {
+pub(crate) fn stored_wakes(vault: &mut Vault) -> BTreeMap<RowKey, Row> {
     vault
         .rows_and_reopen()
         .into_iter()

@@ -8,6 +8,7 @@ use super::turn::{
 };
 use super::{RoomBody, encode, offer, over_bound, roster, task};
 use crate::claim_line::{Line, PostOnALine, PostRead, SkipFor, guard_agent_post};
+use crate::facet_wake::facets_by_agent;
 use crate::forms::{CardRef, Cause, TurnPlacing, WakeArgs, Wakes};
 use crate::posture::PostureMode;
 use crate::speech_grounds::{self, ActorClass, AnsweredTurn, SpeechFacts};
@@ -25,13 +26,52 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, HeldAct, HookOutcome,
     HookPoint, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
 };
-use forms_talk::{ReadThreadsArgs, ThreadsRead};
+use forms_talk::{ReadThreadsArgs, ThreadsRead, TurnFacetsArgs, TurnFacetsOut};
 use std::collections::{BTreeMap, BTreeSet};
 
-enum RosterRead {
-    Values(RoomValues<Id>),
+/// What another pack answers about a turn. `Absent`: nothing is at hand, and the turn wakes nobody.
+enum Asked<T> {
+    Values(T),
     Absent,
     Held(HeldAct),
+}
+
+/// The facets a turn names: a turn names only people, and `talk` keeps beside it which facets of them were meant. A
+/// refusal stops the stretch, which is then heard again: woken as no facet, an agent would answer as somebody else.
+fn named_facets(
+    core: &dyn CoreCalls,
+    row: &Row,
+    turn: &StampedTurn,
+) -> Result<Asked<BTreeMap<Id, BTreeSet<String>>>, Refusal> {
+    let args = TurnFacetsArgs {
+        room: turn.room,
+        turns: vec![turn.id],
+    };
+    let input = ActInput {
+        place: Some(row.place),
+        args: encode(&args),
+        ..ActInput::default()
+    };
+    let bytes = match core.call_verb(&leans_on::TALK_READ_TURN_FACETS, &input.encode()) {
+        InnerCall::Done(bytes) => bytes,
+        InnerCall::DoneNotAtHand(_) => return Ok(Asked::Absent),
+        InnerCall::Held(held) => return Ok(Asked::Held(held)),
+        // Another pack keeps the turns here, and its turns name people alone.
+        InnerCall::Refused(refusal) if refusal.word == leans_on::NO_SUCH_VERB => {
+            return Ok(Asked::Values(BTreeMap::new()));
+        }
+        InnerCall::Refused(refusal) => return Err(refusal),
+    };
+    let read: TurnFacetsOut = postcard::from_bytes(&bytes)
+        .map_err(|_| super::unreadable("the facets of a turn do not decode as TurnFacetsOut"))?;
+    let of_the_turn = read
+        .rows
+        .into_iter()
+        .filter(|facets| facets.turn == turn.id);
+    let mentions: Vec<_> = of_the_turn
+        .flat_map(|facets| facets.addressed_facets)
+        .collect();
+    Ok(Asked::Values(facets_by_agent(&mentions)))
 }
 
 /// The hearing can see the answered turn without being shown its message rows. Ask Talk's
@@ -143,7 +183,7 @@ fn room_values(
     core: &dyn CoreCalls,
     row: &Row,
     post: &PostedTurn,
-) -> Result<RosterRead, Refusal> {
+) -> Result<Asked<RoomValues<Id>>, Refusal> {
     let turn = &post.turn;
     let query = ScopeRosterQuery {
         of: turn.room,
@@ -157,15 +197,15 @@ fn room_values(
     };
     let bytes = match core.call_verb(&READ_ROSTER, &input.encode()) {
         InnerCall::Done(bytes) => bytes,
-        InnerCall::DoneNotAtHand(_) => return Ok(RosterRead::Absent),
-        InnerCall::Held(held) => return Ok(RosterRead::Held(held)),
+        InnerCall::DoneNotAtHand(_) => return Ok(Asked::Absent),
+        InnerCall::Held(held) => return Ok(Asked::Held(held)),
         InnerCall::Refused(refusal) => return Err(refusal),
     };
     let roster: Option<ScopeRoster> = postcard::from_bytes(&bytes).map_err(|_| {
         super::unreadable("the roster's answer does not decode as Option<ScopeRoster>")
     })?;
     let Some(roster) = roster else {
-        return Ok(RosterRead::Absent);
+        return Ok(Asked::Absent);
     };
     let wakeable = roster::standing_agents(&roster);
     let speaker_is_human = roster.member(&turn.author).is_none_or(|m| !m.agent);
@@ -175,6 +215,15 @@ fn room_values(
         .copied()
         .filter(|id| wakeable.contains(id))
         .collect();
+    let named_facets = if named_agents.is_empty() {
+        BTreeMap::new()
+    } else {
+        match named_facets(core, row, turn)? {
+            Asked::Values(facets) => facets,
+            Asked::Absent => return Ok(Asked::Absent),
+            Asked::Held(held) => return Ok(Asked::Held(held)),
+        }
+    };
     let explicitly_addressed = !turn.addressed_to.is_empty();
     let thread_participants = if post.end == forms_talk::End::Complete
         && turn.thread.is_some()
@@ -193,13 +242,14 @@ fn room_values(
         .into_iter()
         .filter(|id| wakeable.contains(id))
         .collect();
-    Ok(RosterRead::Values(RoomValues {
+    Ok(Asked::Values(RoomValues {
         explicitly_addressed,
         thread_participants,
         watchers: watchers(body, cx, core, row, &wakeable),
         wakeable,
         speaker_is_human,
         named_agents,
+        named_facets,
         answers_turn_of,
         task_holders,
         unnamed_wake: UnnamedWake::Nobody,
@@ -232,9 +282,9 @@ pub(crate) fn heard(
         let turn = &post.turn;
         stands_at.insert(turn.id, (change.key.clone(), row.place, turn.room, turn.thread));
         let room = match room_values(body, cx, view, core, &row, &post)? {
-            RosterRead::Values(room) => room,
-            RosterRead::Absent => continue,
-            RosterRead::Held(held) => return Ok(Answer::waiting_on(held)),
+            Asked::Values(room) => room,
+            Asked::Absent => continue,
+            Asked::Held(held) => return Ok(Answer::waiting_on(held)),
         };
         let stands_in = (turn.room, turn.thread);
         stretch.push(HeardTurn { turn: turn.id, stands_in, speaker: turn.author, room });
@@ -256,8 +306,8 @@ pub(crate) fn heard(
             }
             _ => None,
         };
-        // The wake is asked at the place of its cause row; its id is the fingerprint of the agent and the cause, so
-        // a turn heard twice gives no second wake.
+        // The wake is asked at the place of its cause row; its id is the fingerprint of the agent, its facet
+        // and the cause, so a turn heard twice gives no second wake.
         let cause = Cause {
             kind: TABLE_TURN,
             row: key.clone(),
@@ -269,6 +319,7 @@ pub(crate) fn heard(
             class: None,
             job: None,
             from: None,
+            facet_id: wake.facet_id.clone(),
         };
         match core.call_verb(&leans_on::DISPATCH_WAKE, &ActInput { place: Some(*place), args: encode(&args), ..ActInput::default() }.encode()) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => asked += 1,

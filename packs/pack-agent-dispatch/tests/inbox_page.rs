@@ -43,6 +43,7 @@ fn the_inbox_page_at_100000_wakes_costs_at_most_twice_the_page_at_1000() {
             class: None,
             job: None,
             from: from.clone(),
+            facet_id: None,
         };
         let (mut written, mut last) = (0, None);
         for lot in causes.collect::<Vec<_>>().chunks(1_000) {

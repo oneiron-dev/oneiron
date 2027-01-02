@@ -1510,6 +1510,7 @@ impl Act<'_> {
             class: None,
             job: None,
             from: Some(task_key(task.id)),
+            facet_id: None,
         };
         let input = ActInput {
             place: Some(task.place),

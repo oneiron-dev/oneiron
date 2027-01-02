@@ -94,6 +94,14 @@ pub struct SeatRun {
     pub wrap_at: Option<Moment>,
     pub child: Option<ChildStart>,
     pub left: Option<Vec<u8>>,
+    /// The facet of the agent this run is of (`lab` of `@mira:lab`); `None`: the agent with no facet named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub facet_id: Option<String>,
+    /// The model that facet names. Given only beside `facet_id`: the two are the end of the form, in this order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub model_slot: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +148,11 @@ pub struct WakeArgs {
     pub class: Option<u8>,
     pub job: Option<u8>,
     pub from: Option<RowKey>,
+    /// The facet the agent is woken as: a slug, as `talk.read.turn_facets` gives it. Two facets of one agent are two
+    /// wakes of one cause; `None` is the wake of the agent itself, as before there were facets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub facet_id: Option<String>,
 }
 
 // ---- dispatch.inbox ----
@@ -178,7 +191,7 @@ pub struct InboxShown {
 /// A wake that waits: its cause, how it is meant to reach the agent (`class`, a follow-up where
 /// whoever asked for it said none), the row it stands on where that is not the cause's own (`from`: the
 /// task of a report, the timer of a firing), and when and at which place it was recorded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct WakeShown {
     pub wake: Id,
     pub cause: Cause,
@@ -190,11 +203,57 @@ pub struct WakeShown {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
     pub job: Option<u8>,
+    /// The facet of the agent it wakes, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub facet_id: Option<String>,
+}
+
+impl Serialize for WakeShown {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            wake: &'a Id,
+            cause: &'a Cause,
+            class: MessageClass,
+            from: &'a Option<RowKey>,
+            at: Moment,
+            place: &'a Place,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            job: Option<u8>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            facet_id: &'a Option<String>,
+        }
+        if self.facet_id.is_some() && !to.is_human_readable() {
+            // Bytes name no field: before a facet the job is written also where there is none.
+            let shown = (
+                &self.wake,
+                &self.cause,
+                self.class,
+                &self.from,
+                self.at,
+                &self.place,
+            );
+            return (shown, self.job, &self.facet_id).serialize(to);
+        }
+        Shown {
+            wake: &self.wake,
+            cause: &self.cause,
+            class: self.class,
+            from: &self.from,
+            at: self.at,
+            place: &self.place,
+            job: self.job,
+            facet_id: &self.facet_id,
+        }
+        .serialize(to)
+    }
 }
 
 // Postcard has no boundary between wakes, or between the last wake and the cursor. Only a
 // standalone wake can read its own tail. Keep the page's original bytes and append the jobs
-// in wake order after the cursor, only if at least one wake has a job.
+// in wake order after the cursor, only if at least one wake has a job or a facet, and then the
+// facets in the same way, only if at least one wake has a facet.
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "InboxShown")]
 struct InboxFields {
@@ -204,7 +263,9 @@ struct InboxFields {
 
 impl Serialize for InboxShown {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        if to.is_human_readable() || self.wakes.iter().all(|w| w.job.is_none()) {
+        let facets = self.wakes.iter().any(|w| w.facet_id.is_some());
+        let jobs = self.wakes.iter().any(|w| w.job.is_some());
+        if to.is_human_readable() || !(facets || jobs) {
             return InboxFields::serialize(self, to);
         }
         let wakes: Vec<_> = self
@@ -213,7 +274,11 @@ impl Serialize for InboxShown {
             .map(|w| (&w.wake, &w.cause, w.class, &w.from, w.at, &w.place))
             .collect();
         let jobs: Vec<_> = self.wakes.iter().map(|w| w.job).collect();
-        (wakes, &self.cursor, jobs).serialize(to)
+        if !facets {
+            return (wakes, &self.cursor, jobs).serialize(to);
+        }
+        let facets: Vec<_> = self.wakes.iter().map(|w| &w.facet_id).collect();
+        (wakes, &self.cursor, jobs, facets).serialize(to)
     }
 }
 
@@ -228,14 +293,22 @@ impl<'de> Deserialize<'de> for InboxShown {
             cursor: Vec<InboxMark>,
             #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
             jobs: Vec<Option<u8>>,
+            #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+            facets: Vec<Option<String>>,
         }
         let Page {
             wakes,
             cursor,
             jobs,
+            facets,
         } = Page::deserialize(from)?;
         if !jobs.is_empty() && jobs.len() != wakes.len() {
             return Err(serde::de::Error::custom("expected one job option per wake"));
+        }
+        if !facets.is_empty() && facets.len() != wakes.len() {
+            return Err(serde::de::Error::custom(
+                "expected one facet option per wake",
+            ));
         }
         let mut wakes: Vec<_> = wakes
             .into_iter()
@@ -247,10 +320,14 @@ impl<'de> Deserialize<'de> for InboxShown {
                 at,
                 place,
                 job: None,
+                facet_id: None,
             })
             .collect();
         for (wake, job) in wakes.iter_mut().zip(jobs) {
             wake.job = job;
+        }
+        for (wake, facet_id) in wakes.iter_mut().zip(facets) {
+            wake.facet_id = facet_id;
         }
         Ok(Self { wakes, cursor })
     }

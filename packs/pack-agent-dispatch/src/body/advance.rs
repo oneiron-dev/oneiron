@@ -1,10 +1,11 @@
-//! A task holder or a room wake can advance one reserved try. Reconcile an earlier
+//! A task holder, a room wake or a note's edit request can advance one reserved try. Reconcile an earlier
 //! fill first, then recheck the live wake before any new hand-over.
 
 mod cursor;
 mod movement;
+mod note;
 
-use super::seat::{self, SeatHandover};
+use super::seat::{self, RunsOn, SeatHandover};
 use super::wake::{
     TaskFact, TaskFactRow, memory_writer, message_class_from_u8, parse_task_fact_cause, read_wake,
     run_key,
@@ -15,7 +16,9 @@ use crate::forms::{
     RunRef, SeatEnd, SeatEnded, SeatRun, WakeCarried,
 };
 use crate::room::{RoomProofOutcome, prove_room_wake, turn_row_key};
-use crate::{holder_run_id, kinds, outside, room_run_id, verbs, wake_id, words};
+use crate::{
+    facet_room_run_id, facet_wake_id, holder_run_id, kinds, outside, verbs, wake_id, words,
+};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::TABLE_TURN;
@@ -25,6 +28,8 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use cursor::{Cursor, Origin, Run, Settlement};
 use forms_tasks::{TaskRef, TaskSeen, TaskState};
 use movement::Sources;
+use serde::{Serialize, de::DeserializeOwned};
+use std::borrow::Cow;
 
 struct Visit<'a> {
     cx: &'a ActContext,
@@ -38,7 +43,7 @@ struct Reservation {
     generation: u64,
     landed: u64,
     left: Option<Vec<u8>>,
-    filler: Name,
+    runs_on: RunsOn,
 }
 
 struct Delivery {
@@ -58,7 +63,7 @@ enum Start {
 }
 
 impl RunPhase {
-    fn seat(&self) -> Option<Name> {
+    pub(super) fn seat(&self) -> Option<Name> {
         match self {
             Self::Reserved { seat, .. } | Self::Idle { seat, .. } | Self::Terminal { seat, .. } => {
                 seat.clone()
@@ -156,26 +161,31 @@ fn call_cursor_move(
     }
 }
 
-fn call_tasks_get(core: &dyn CoreCalls, task: Id) -> Result<TaskSeen, Refusal> {
+/// One read of another pack's, as the caller: its answer may hold more than `T` at its end.
+fn call_read<T: DeserializeOwned>(
+    core: &dyn CoreCalls,
+    verb: &Name,
+    args: &impl Serialize,
+) -> Result<T, Refusal> {
     let input = ActInput {
-        args: encode(&TaskRef { task }),
+        args: encode(args),
         ..ActInput::default()
     }
     .encode();
-    let bytes = match core.call_verb(&outside::TASKS_GET, &input) {
+    let bytes = match core.call_verb(verb, &input) {
         InnerCall::Done(bytes) => bytes,
         InnerCall::Refused(refusal) => return Err(refusal),
         InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => {
             return Err(Refusal::new(
                 words::UNREADABLE,
-                "tasks.get did not return a live answer",
+                format!("{verb} did not return a live answer"),
             ));
         }
     };
-    let (seen, _) = postcard::take_from_bytes::<TaskSeen>(&bytes).map_err(|_| {
+    let (seen, _) = postcard::take_from_bytes(&bytes).map_err(|_| {
         Refusal::new(
             words::UNREADABLE,
-            "the answer of tasks.get does not decode as TaskSeen",
+            format!("the answer of {verb} does not decode"),
         )
     })?;
     Ok(seen)
@@ -270,8 +280,16 @@ pub(crate) fn run_advance(
         agent: actor_id,
     };
     match req.wake {
+        // The form refuses a facet of a task and of a note's edit request, so none is passed over here.
         AdvanceWake::Task { cause } => run_advance_task(&visit, cause, req.expected),
-        AdvanceWake::Room { room, turn } => run_advance_room(&visit, room, turn, req.expected),
+        AdvanceWake::Room { room, turn } => {
+            run_advance_room(&visit, room, turn, req.facet_id, req.expected)
+        }
+        AdvanceWake::Note {
+            delivery_id,
+            request,
+            note,
+        } => note::run_advance_note(&visit, delivery_id, request, note, req.expected),
     }
 }
 
@@ -363,13 +381,15 @@ fn run_advance_task(visit: &Visit<'_>, cause: Cause, expected: u64) -> Result<An
             task: parsed.task,
             attempt,
         },
+        facet_id: None,
     };
     let existing = match visit.begin(&run, expected)? {
         Start::Replay(answer) => return Ok(answer),
         Start::Send(existing) => existing,
     };
     let source = RowKey::by_id(TABLE_ENTITY, parsed.task);
-    let seen = call_tasks_get(core, parsed.task)?;
+    let task = TaskRef { task: parsed.task };
+    let seen: TaskSeen = call_read(core, &outside::TASKS_GET, &task)?;
     if seen.task != parsed.task {
         return Err(Refusal::new(
             words::AMBIGUOUS_FACT,
@@ -414,6 +434,7 @@ fn run_advance_room(
     visit: &Visit<'_>,
     room: Id,
     turn: Id,
+    facet_id: Option<String>,
     expected: u64,
 ) -> Result<Answer, Refusal> {
     let Visit {
@@ -423,22 +444,41 @@ fn run_advance_room(
         agent,
         ..
     } = *visit;
+    let facet = facet_id.as_deref();
+    wake::facet_named(facet)?;
     let cause = Cause {
         kind: TABLE_TURN,
         row: turn_row_key(room, turn),
     };
     let run = Run {
-        id: room_run_id(&agent, &cx.place, &room, &turn),
+        id: facet_room_run_id(&agent, &cx.place, &room, &turn, facet),
         agent,
         place: cx.place,
-        wake: wake_id(&agent, &cause),
+        wake: facet_wake_id(&agent, &cause, facet),
         cause,
         origin: Origin::Room { room, turn },
+        facet_id,
     };
     let existing = match visit.begin(&run, expected)? {
         Start::Replay(answer) => return Ok(answer),
         Start::Send(existing) => existing,
     };
+    // The turn names the agent and not its facet (`talk` keeps those beside the turn), so that this facet was asked for
+    // is proved by the wake the room recorded of it.
+    if run.facet_id.is_some() {
+        let woken = read_wake(view, run.wake)?.is_some_and(|woken| {
+            woken.agent == run.agent
+                && woken.cause == run.cause
+                && woken.facet_id == run.facet_id
+                && woken.place == run.place
+        });
+        if !woken {
+            return Err(Refusal::new(
+                words::NOT_WOKEN,
+                "no wake of this facet stands for this turn",
+            ));
+        }
+    }
     // Only a new run must start at the head. Every send must still prove visibility.
     let proved = match prove_room_wake(cx, view, core, room, turn, existing.is_none())? {
         RoomProofOutcome::Proved(proved) => proved,
@@ -449,13 +489,22 @@ fn run_advance_room(
         caused_by: proved.author,
         line: None,
     };
-    visit.send(
-        run,
-        existing,
-        expected,
-        Sources::Room(&proved.sources),
-        delivery,
-    )
+    let sources = room_sources(existing.as_ref(), &proved.sources);
+    visit.send(run, existing, expected, Sources::Room(&sources), delivery)
+}
+
+/// The sources a room run's cursor is written from. A run that stands keeps the ones it began with, when all that is
+/// new is a note of the turn this reader is shown only now: every source it began with must still be proved.
+fn room_sources<'a>(existing: Option<&Cursor>, proved: &'a [RowKey]) -> Cow<'a, [RowKey]> {
+    if let Some(cursor) = existing
+        && cursor.sources.iter().all(|key| proved.contains(key))
+        && proved
+            .iter()
+            .all(|key| key.table == TABLE_ENTITY || cursor.sources.contains(key))
+    {
+        return Cow::Owned(cursor.sources.clone());
+    }
+    Cow::Borrowed(proved)
 }
 
 impl Visit<'_> {
@@ -556,6 +605,10 @@ impl Visit<'_> {
                 source = RowKey::by_id(TABLE_ENTITY, task);
                 Sources::Task(&source)
             }
+            Origin::Note { note, .. } => {
+                source = RowKey::by_id(TABLE_ENTITY, note);
+                Sources::Note(&source)
+            }
             Origin::Room { .. } => {
                 keys = cursor.sources.clone();
                 Sources::Room(&keys)
@@ -576,13 +629,23 @@ impl Visit<'_> {
             Some(Cursor {
                 generation,
                 landed,
-                phase: RunPhase::Reserved { seat, left, .. },
+                phase:
+                    RunPhase::Reserved {
+                        seat,
+                        model_slot,
+                        left,
+                        ..
+                    },
                 ..
             }) => Reservation {
                 generation: *generation,
                 landed: *landed,
                 left: left.clone(),
-                filler: seat.clone().unwrap_or(outside::LOOP_PACK),
+                runs_on: RunsOn {
+                    agent: self.agent,
+                    seat: seat.clone().unwrap_or(outside::LOOP_PACK),
+                    model_slot: model_slot.clone(),
+                },
             },
             _ => match self.reserve(&run, existing.as_ref(), sources, expected)? {
                 Ok(reserved) => reserved,
@@ -607,6 +670,7 @@ impl Visit<'_> {
                 self.cx,
                 self.view,
                 self.agent,
+                run.facet_id.as_deref(),
                 cursor.phase.pending(),
                 &mut wakes,
             )?;
@@ -625,8 +689,10 @@ impl Visit<'_> {
             wrap_at: None,
             child: None,
             left: reservation.left,
+            facet_id: run.facet_id,
+            model_slot: reservation.runs_on.model_slot,
         };
-        let outcome = seat::run_seat(self.core, reservation.filler, &request);
+        let outcome = seat::run_seat(self.core, reservation.runs_on.seat, &request);
         self.complete(
             run.id,
             Attempt::New(reservation.generation),

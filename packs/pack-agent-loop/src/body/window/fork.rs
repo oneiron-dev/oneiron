@@ -69,7 +69,7 @@ fn child_of(run: &SeatRun) -> Option<Id> {
 }
 
 /// The key of a version's entity, by agent-definitions' own rule (its `version_key`).
-fn version_key(made: &VersionRef) -> RowKey {
+pub(super) fn version_key(made: &VersionRef) -> RowKey {
     let origin = format!("{}/v{}", made.definition.to_hex(), made.version);
     let version = EntityId::of(&[b"agentdef.definition", origin.as_bytes()]);
     RowKey::by_id(TABLE_ENTITY, version.0)

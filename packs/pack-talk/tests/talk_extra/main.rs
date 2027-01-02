@@ -30,6 +30,7 @@ mod talk_edit_history_and_purge;
 mod talk_last_activity;
 mod thread_reply_with_no_head;
 mod tool_event_wake;
+mod turn_facets;
 mod turn_models_making_receipt;
 mod wake_clock_by_exact_place;
 mod wake_settles_and_gates;

@@ -563,6 +563,7 @@ pub trait CoreCalls {
     calls_producer::methods!();
     calls_scan::methods!();
     calls_settings::methods!();
+    calls_signatures::methods!();
     calls_talk::methods!();
     calls_text::methods!();
     calls_verbs::methods!();

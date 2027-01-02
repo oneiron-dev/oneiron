@@ -130,7 +130,11 @@ impl<'a> Reads<'a> {
     }
 
     /// The rows of a table of the pack's own under a key prefix.
-    fn scanned(&self, table: &Name, prefix: &[u8]) -> impl Iterator<Item = Row> + use<'a> {
+    pub(super) fn scanned(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+    ) -> impl Iterator<Item = Row> + use<'a> {
         let place = self.cx.place;
         let rows = self
             .view

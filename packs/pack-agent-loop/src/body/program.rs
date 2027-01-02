@@ -1,23 +1,32 @@
 //! The seat keeps the healed reply before making any call that could wait. Only a waiting
 //! step can advance here: Execute has no run yet, Resume names the one Code Mode already
-//! journalled, and Post never enters Code Mode again.
+//! journalled, Post and Stamp never enter Code Mode again, and SettleNote never enters it at all.
 
+use super::note::NoteTarget;
 use super::talk::ReplyTo;
-use super::{encode, steps};
-use crate::forms::{SeatRun, StepClosed, StepEnd};
-use crate::replay::speech_id;
+use super::{encode, facet, steps};
+use crate::forms::{Replied, SeatRun, StepClosed, StepEnd};
+use crate::replay::{speech_id, stamp_id};
 use crate::{keys, outside, verbs, words};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
+use core_pack_api::rows::store::View;
 use core_pack_api::{
     ActContext, ActInput, ArmersProgramLanguage, CoreCalls, HeldAct, InnerCall, PlaceFrom, Version,
 };
-use forms_talk::{End, PartArgs, PostArgs, Posted, ReadRoomArgs, RoomPage, TurnPlacing};
+use forms_talk::{
+    End, FacetStamp, PartArgs, PostArgs, Posted, ReadRoomArgs, RoomPage, TurnPlacing,
+    TurnStampFacetArgs,
+};
 use serde::{Deserialize, Serialize};
 
 const REVIEW_NEEDED: Name = Name::new("codemode.review_needed");
 const PACK_LIST_VERBS: Name = Name::new("pack.list_verbs");
+/// The kind of the record Code Mode keeps of a run, and the field of it that lists the run's imports.
+const CODEMODE_RUN: Name = Name::new("codemode.run");
+const RUN_IMPORTS: &str = "imports";
 
 // The postcard fields of pack.list_verbs (VerbListed), as read by Code Mode's caller surface.
 #[derive(Deserialize)]
@@ -85,6 +94,7 @@ pub(super) fn prepare(
     run: &SeatRun,
     closed: &mut StepClosed,
     room: bool,
+    note: Option<&NoteTarget>,
 ) -> Vec<u8> {
     let reply = closed.replied.as_ref().expect("the model answered");
     if reply.heal.refusal.is_some() {
@@ -92,7 +102,16 @@ pub(super) fn prepare(
         return Vec::new();
     }
     if reply.program.is_none() {
-        closed.end = after_success(closed, room);
+        match note.zip(settles_with(reply)) {
+            Some((note, said)) => match note.settlement(said) {
+                Ok((on, _)) => closed.end = StepEnd::Waits { on },
+                Err(told) => {
+                    closed.console = told;
+                    closed.end = StepEnd::Ran;
+                }
+            },
+            None => closed.end = after_success(closed, room),
+        }
     } else if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
         closed.end = StepEnd::NotCarried;
     } else {
@@ -107,6 +126,12 @@ pub(super) fn prepare(
         }
     }
     Vec::new()
+}
+
+/// What a rest settles an edit request with: its words, where they are an object. Any other word of it reaches nobody.
+fn settles_with(reply: &Replied) -> Option<&str> {
+    let said = reply.speech.as_deref()?.trim();
+    (reply.program.is_none() && said.starts_with('{')).then_some(said)
 }
 
 fn after_success(closed: &StepClosed, room: bool) -> StepEnd {
@@ -172,9 +197,14 @@ pub(super) enum Pending<'a> {
 }
 
 pub(super) enum Action<'a> {
-    Execute(&'a str),
+    /// The program, and what it is given as its `input`.
+    Execute(&'a str, &'a [u8]),
     Resume(Id),
     Post(&'a str),
+    /// This turn is posted and waits for the name of the facet that spoke it.
+    Stamp(Id),
+    /// What the model settles the edit request of its wake with.
+    SettleNote(&'a str),
 }
 
 pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
@@ -186,12 +216,20 @@ pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
         (name, []) if *name == verbs::MOMENT_REPLY => return Some(Pending::MomentReply),
         (name, _) if *name == verbs::MOMENT_REST => return Some(Pending::MomentRest),
         (name, []) if *name == outside::CODEMODE_EXECUTE => {
-            Action::Execute(reply.program.as_deref()?)
+            Action::Execute(reply.program.as_deref()?, &[])
         }
         (name, [run]) if *name == REVIEW_NEEDED || *name == outside::CODEMODE_RESUME => {
             Action::Resume(*run)
         }
         (name, _) if *name == outside::TALK_TURN_POST => Action::Post(reply.speech.as_deref()?),
+        (name, _) if *name == outside::TALK_TURN_STAMP_FACET => Action::Stamp(closed.turn?),
+        (name, [])
+            if *name == outside::NOTES_EDIT_REQUEST_APPLY
+                || *name == outside::NOTES_SUGGEST
+                || *name == outside::NOTES_EDIT_REQUEST_ANSWER =>
+        {
+            Action::SettleNote(settles_with(reply)?)
+        }
         _ => return None,
     };
     Some(Pending::Program(action))
@@ -214,7 +252,36 @@ pub(super) struct RoomTarget<'a> {
     pub last_posted: Option<Id>,
 }
 
-impl Action<'_> {
+impl<'a> Action<'a> {
+    pub(super) fn with_input(self, input: &'a [u8]) -> Self {
+        match self {
+            Self::Execute(code, _) => Self::Execute(code, input),
+            other => other,
+        }
+    }
+
+    /// Whether the action stays within `only`. A run that Code Mode keeps calls what it was started with, so its
+    /// record is looked at before it goes on: one started with more, or whose list is not shown or empty (Code Mode's
+    /// word for everything granted), does not go on. What is executed anew is cut to `only` in [`Self::advance`].
+    pub(super) fn keeps_to(&self, only: &[Name], view: &dyn View, core: &dyn CoreCalls) -> bool {
+        match self {
+            // A settlement is bound to the run's own request where it is made, in [`Self::advance`].
+            Self::Execute(..) | Self::SettleNote(_) => true,
+            Self::Post(_) | Self::Stamp(_) => false,
+            Self::Resume(run) => core
+                .memory()
+                .read_row(view, &record_key(RecordId(*run)))
+                .filter(|row| row.kind == CODEMODE_RUN)
+                .and_then(|row| row.read::<RecordBody>())
+                .and_then(|kept| kept.fields.get(RUN_IMPORTS).cloned())
+                .is_some_and(|imports| {
+                    let within = |import: &str| only.iter().any(|name| name.as_str() == import);
+                    imports.split(',').all(within)
+                }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn advance(
         self,
         cx: &ActContext,
@@ -222,6 +289,8 @@ impl Action<'_> {
         run: &SeatRun,
         step: u64,
         room: Option<RoomTarget<'_>>,
+        only: Option<&[Name]>,
+        note: Option<&NoteTarget>,
         closed: &mut StepClosed,
     ) -> Result<(), HeldAct> {
         if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
@@ -230,23 +299,39 @@ impl Action<'_> {
             };
             return Ok(());
         }
+        // Asked at each try: one switched off since the reply was kept runs nothing and says nothing.
+        let facet = match facet::of_run(core, run) {
+            Ok(facet) => facet.map(|facet| facet.stamp),
+            Err(word) => {
+                closed.end = StepEnd::Failed { word };
+                return Ok(());
+            }
+        };
         let (verb, args) = match self {
-            Self::Execute(code) => {
-                let Some(imports) = run
+            Self::Execute(code, input) => {
+                let Some(mut imports) = run
                     .left
                     .as_deref()
-                    .and_then(|bytes| postcard::from_bytes(bytes).ok())
+                    .and_then(|bytes| postcard::from_bytes::<Vec<Name>>(bytes).ok())
                 else {
                     closed.end = StepEnd::Failed {
                         word: words::UNREADABLE,
                     };
                     return Ok(());
                 };
+                if let Some(only) = only {
+                    imports.retain(|name| only.contains(name));
+                    // Code Mode reads an empty list as everything granted.
+                    if imports.is_empty() {
+                        closed.end = StepEnd::NotCarried;
+                        return Ok(());
+                    }
+                }
                 let run_id = core_pack_api::base::hex::encode(&run.id.to_stored());
                 let origin = format!("loop {run_id} step {step}");
                 let args = Execute {
                     code,
-                    input: &[],
+                    input,
                     imports,
                     source: CodeSource::Outside { origin },
                     framed: &[],
@@ -264,7 +349,42 @@ impl Action<'_> {
                     };
                     return Ok(());
                 };
-                return post(core, target, speech_id(&run.id, step), text, closed);
+                post(core, target, speech_id(&run.id, step), text, closed)?;
+                // The turn is kept first and signed by the next try: a hold of the signing would have this one begun
+                // again, and its post would be of another head.
+                let failed = matches!(closed.end, StepEnd::Failed { .. } | StepEnd::NotConfirmed);
+                if facet.is_some() && !failed {
+                    closed.end = StepEnd::Waits {
+                        on: outside::TALK_TURN_STAMP_FACET,
+                    };
+                }
+                return Ok(());
+            }
+            Self::Stamp(posted) => {
+                let (Some(target), Some(facet)) = (room, facet) else {
+                    closed.end = StepEnd::Failed {
+                        word: words::CAUSE_NOT_SHOWN,
+                    };
+                    return Ok(());
+                };
+                closed.end = after_success(closed, true);
+                return stamp(
+                    core,
+                    target.turn,
+                    posted,
+                    stamp_id(&run.id, step),
+                    facet,
+                    closed,
+                );
+            }
+            Self::SettleNote(said) => {
+                let Some(target) = note else {
+                    closed.end = StepEnd::Failed {
+                        word: words::CAUSE_NOT_SHOWN,
+                    };
+                    return Ok(());
+                };
+                return settle_note(core, target, speech_id(&run.id, step), said, closed);
             }
         };
         let frame = ActInput {
@@ -342,6 +462,46 @@ fn settle(cx: &ActContext, answer: RunAnswer, room: bool, closed: &mut StepClose
     end
 }
 
+/// Settles the request of the wake, once: what was said is read again beside the request as it stands at this try.
+fn settle_note(
+    core: &dyn CoreCalls,
+    target: &NoteTarget,
+    key: Id,
+    said: &str,
+    closed: &mut StepClosed,
+) -> Result<(), HeldAct> {
+    // Settled already, by this step's own call before its close was kept or by another: nothing is left to do.
+    if !target.is_open {
+        closed.end = StepEnd::Rested;
+        return Ok(());
+    }
+    let (verb, args) = match target.settlement(said) {
+        Ok(call) => call,
+        Err(told) => {
+            closed.console = told;
+            closed.end = StepEnd::Ran;
+            return Ok(());
+        }
+    };
+    let frame = ActInput {
+        args,
+        ..ActInput::default()
+    }
+    .encode();
+    closed.end = match core.call_verb_keyed(&verb, &frame, key) {
+        InnerCall::Held(held) => return Err(held),
+        InnerCall::DoneNotAtHand(_) => StepEnd::NotConfirmed,
+        InnerCall::Done(_) => StepEnd::Rested,
+        InnerCall::Refused(r) if r.word == outside::NOTES_REQUEST_SETTLED => StepEnd::Rested,
+        InnerCall::Refused(r) if outside::NOTES_MAY_BE_SAID_ANEW.contains(&r.word) => {
+            closed.console = r.word.to_string();
+            StepEnd::Ran
+        }
+        InnerCall::Refused(r) => StepEnd::Failed { word: r.word },
+    };
+    Ok(())
+}
+
 fn live_head(core: &dyn CoreCalls, room: Id) -> Result<Option<Id>, HeldAct> {
     // Talk refuses a page of zero rows. Its head is independent of the page cursor.
     let args = ReadRoomArgs {
@@ -417,5 +577,36 @@ fn post(
             },
         },
     };
+    Ok(())
+}
+
+/// Names the facet that spoke the turn `posted`. The turn stands whatever comes of it; a refusal ends the step with its
+/// word, for a turn of a facet's that names nobody reads as the agent's own. A talk from before facets has no such verb.
+fn stamp(
+    core: &dyn CoreCalls,
+    turn: &ReplyTo,
+    posted: Id,
+    key: Id,
+    facet: FacetStamp,
+    closed: &mut StepClosed,
+) -> Result<(), HeldAct> {
+    let named = TurnStampFacetArgs {
+        room: turn.room,
+        turn: posted,
+        author_facet: Some(facet),
+        addressed_facets: Vec::new(),
+    };
+    let frame = ActInput {
+        args: encode(&named),
+        place: Some(turn.place),
+        ..ActInput::default()
+    }
+    .encode();
+    match core.call_verb_keyed(&outside::TALK_TURN_STAMP_FACET, &frame, key) {
+        InnerCall::Held(held) => return Err(held),
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+        InnerCall::Refused(r) if r.word == outside::NO_SUCH_VERB => {}
+        InnerCall::Refused(r) => closed.end = StepEnd::Failed { word: r.word },
+    }
     Ok(())
 }

@@ -12,11 +12,11 @@ use super::{
     SECOND, Store, Unavailable, Wake, boxed_turn, check_refusal_actor, definition, id, lanes,
     native, read_profile, stopping, time, valid,
 };
-use core_base::Id;
+use core_base::{Id, Purpose};
 use core_memory::{RecordBody, record_id, record_key};
 use core_people::words::BAD_PROOF;
 use core_rows::conversation::{TABLE_TURN, Within, conversation_of, within_of};
-use core_rows::memory::TABLE_RECORD;
+use core_rows::memory::{TABLE_ENTITY, TABLE_RECORD};
 use core_rows::scope::Place;
 use core_rows::store::{Row, RowKey};
 use host_door_client::fresh_name;
@@ -31,6 +31,20 @@ use std::time::{Duration, Instant};
 // (hex), so neither a prompt nor a wake's words can switch a company to inbox mode.
 const INBOX_SESSION: &str = "inbox-";
 
+/// The notes pack's delivery of an edit request: under its recipient's id and then its own.
+const NOTE_DELIVERY: &str = "notes.edit_delivery";
+/// What the notes pack makes a delivery's id of a request for.
+const NOTE_DELIVERY_ID: Purpose = Purpose::new("notes.edit_delivery");
+
+/// What is read of a request in `notes.edit_request.list`, and none of its words.
+#[derive(Deserialize)]
+struct ListedRequest {
+    request: Id,
+    note: Id,
+    addressed: Id,
+    state: String,
+}
+
 /// Where the hook answers an inbox delivery. The task itself keeps *all* the causes.
 #[derive(Deserialize)]
 pub struct ReplyTarget {
@@ -41,13 +55,37 @@ pub struct ReplyTarget {
     pub message: Option<Id>,
 }
 
+fn is_note_edit(wake: &Value) -> bool {
+    !wake["note_edit"].is_null() || wake["cause"]["row"]["table"] == NOTE_DELIVERY
+}
+
+/// Whether the batch of an inbox session holds an edit request on a note. Such a request is settled in its note: no
+/// harness that answers in a room, its home least of all, may be given it. This clock takes none (`Profile::drain`).
+pub fn has_note_edit(session: &str, task: &str) -> serde_json::Result<bool> {
+    if !session.starts_with(INBOX_SESSION) {
+        return Ok(false);
+    }
+    let batch: Vec<Value> = serde_json::from_str(task)?;
+    Ok(batch.iter().any(is_note_edit))
+}
+
+/// Refuses a batch with a note's edit request, alone or beside others, before it is taken, tried again or released:
+/// every way from here on ends in a room.
+pub(super) fn answers_in_a_room(session: &str, task: &str) -> ClockResult<()> {
+    valid(!has_note_edit(session, task).map_err(|_| Unavailable)?)
+}
+
 /// Answer the last room turn in delivery order, as for a room clock. An all-event
-/// batch has no room turn: the harness uses its installed home.
+/// batch has no room turn: the harness uses its installed home. A batch with a note's
+/// edit request answers in no room ([`has_note_edit`]).
 pub fn reply_target(session: &str, task: &str) -> serde_json::Result<Option<ReplyTarget>> {
     if !session.starts_with(INBOX_SESSION) {
         return Ok(None);
     }
     let batch: Vec<Value> = serde_json::from_str(task)?;
+    if batch.iter().any(is_note_edit) {
+        return Ok(None);
+    }
     batch
         .into_iter()
         .rev()
@@ -372,18 +410,63 @@ impl Profile {
         Ok(Some(wake))
     }
 
+    /// Whether the edit request that a delivery brings is known to wait no more, so that its wake is passed for good.
+    /// `memory.read_row` opens no pack's own table, so the request is looked for among the note's; the notes pack makes
+    /// the delivery's id from it. One that is not found there, or whose note is not shown, is NOT known to be settled: a
+    /// list is cut at a count, and a power may come back.
+    fn note_edit_settled(&self, wake: &Value) -> ClockResult<bool> {
+        let delivery: Id = decode(wake["wake"].clone())?;
+        let lead: Id = decode(json!(self.lead))?;
+        let place: Place = decode(wake["place"].clone())?;
+        let from: Option<RowKey> = decode(wake["from"].clone())?;
+        let Some(note) = from
+            .filter(|from| from.table == TABLE_ENTITY)
+            .and_then(|from| Id::from_stored(&from.key))
+        else {
+            return Ok(false);
+        };
+        if !place.is_inside(&self.place) {
+            return Ok(false);
+        }
+        let mut at = self.clone();
+        at.place = place;
+        let asked = json!({"note": note, "state": null, "count": 512});
+        let Some(listed) = at.as_resident_or_refused("notes.edit_request.list", asked)? else {
+            return Ok(false);
+        };
+        let listed: Vec<ListedRequest> = decode(listed)?;
+        Ok(listed.iter().any(|asked| {
+            asked.note == note
+                && asked.addressed == lead
+                && asked.state != "Open"
+                && Id::of(NOTE_DELIVERY_ID, &[&asked.request.to_stored()]) == delivery
+        }))
+    }
+
+    /// The wakes to take, and the cursor past what is done with. An edit request on a note is never among them: every
+    /// harness a clock starts, a native host's too, answers in a room, and a note's request is settled in the note, by
+    /// a seat that `dispatch.advance` runs on its delivery. Until a clock has such a seat the wake is left: the cursor
+    /// stays before the page of the first one that may still wait, and a wake after it that was taken is known by its
+    /// mark.
     fn drain(&self, mut cursor: Value) -> ClockResult<(Vec<Value>, Value)> {
         const PAGE: usize = 100;
         let mut batch = Vec::new();
+        let mut stays = None;
         loop {
             let args = json!({"agent":self.lead,"cursor":cursor,"size":PAGE});
             let mut page = self.as_resident("dispatch.inbox", args)?;
             let wakes: Vec<Value> = decode(page["wakes"].take())?;
             let next = page["cursor"].take();
             valid(next.is_array() && (wakes.is_empty() || next != cursor))?;
-            cursor = next;
+            let before = std::mem::replace(&mut cursor, next);
             let more = wakes.len() == PAGE;
             for wake in wakes {
+                if is_note_edit(&wake) {
+                    if stays.is_none() && !self.note_edit_settled(&wake)? {
+                        stays = Some(before.clone());
+                    }
+                    continue;
+                }
                 if self.mark(&self.origin("take", wake_id(&wake)?))?.is_none()
                     && let Some(cause) = self.cause(wake)?
                 {
@@ -391,7 +474,7 @@ impl Profile {
                 }
             }
             if !more {
-                return Ok((batch, cursor));
+                return Ok((batch, stays.unwrap_or(cursor)));
             }
         }
     }
@@ -452,6 +535,7 @@ impl Profile {
         held: super::record::InboxHeld,
         host: Option<&mut NativeHost<'_>>,
     ) -> ClockResult<()> {
+        answers_in_a_room(INBOX_SESSION, &held.held.reason)?;
         let now = time()?;
         if held.reset_ms.is_some_and(|reset_ms| now.wall_ms < reset_ms) {
             return Ok(());
@@ -594,6 +678,7 @@ impl Profile {
                 (req, false, sampled)
             }
         };
+        answers_in_a_room(&req.session, &req.reason)?;
         let batch: Vec<Value> = serde_json::from_str(&req.reason).map_err(|_| Unavailable)?;
         let Some(receipt) = self.take_batch(store, &req, won, &c, &batch)? else {
             return Ok(());
@@ -628,6 +713,7 @@ impl Profile {
         if !self.inbox {
             return Ok(());
         }
+        answers_in_a_room(&t.session, &t.task)?;
         let Some(target) = reply_target(&t.session, &t.task).map_err(|_| Unavailable)? else {
             return Ok(());
         };
@@ -646,5 +732,149 @@ impl Profile {
             t.new = lanes::lane_workspace(self, &t.room, target.place)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod note_edits {
+    use super::*;
+    use crate::clock::hold_defect_tests::{Seat, answered, native_profile, seat_probe, test_id};
+    use crate::test_door::TestDoor;
+
+    const INBOX: &str = "inbox-one";
+
+    /// The wake of the one request of these tests, as `dispatch.inbox` gives it to `lead`.
+    fn note_wake(lead: &str, place: Place) -> Value {
+        let lead: Id = decode(json!(lead)).unwrap();
+        let delivery = Id::of(NOTE_DELIVERY_ID, &[&test_id(0x52).to_stored()]);
+        let key = [lead.to_stored(), delivery.to_stored()].concat();
+        let key = RowKey::new(core_base::register::Name::new(NOTE_DELIVERY), key);
+        json!({"wake": delivery, "cause": {"kind": NOTE_DELIVERY, "row": key}, "at": 7, "place": place,
+            "from": RowKey::by_id(TABLE_ENTITY, test_id(0x53))})
+    }
+
+    fn listed(lead: &str, state: &str) -> Value {
+        json!({"request": test_id(0x52), "note": test_id(0x53), "addressed": lead, "state": state,
+            "instruction": "ZEPHYRINE", "before": "ZEPHYRINE"})
+    }
+
+    fn event_wake(byte: u8) -> Value {
+        let row = RowKey::by_id(TABLE_RECORD, test_id(byte));
+        json!({"wake": test_id(byte), "cause": {"kind": "timers.occurrence", "row": row}, "at": 7})
+    }
+
+    /// A profile of a door that lists these requests of the note (`null`: it refuses the read) and gives these pages
+    /// of the inbox, one after the other, each with a cursor of its own number.
+    fn door(seat: &Seat, listed: Value, pages: Vec<Vec<Value>>) -> (Profile, TestDoor) {
+        let path = seat.profile_path.with_file_name("notes-door");
+        let p = Profile {
+            seats: path.clone(),
+            ..seat.profile.clone()
+        };
+        let (vault, lead, place) = (p.vault.clone(), p.lead.clone(), p.place);
+        let door = TestDoor::with_rpc(
+            &path,
+            move |method, params| seat_probe(method, params, &vault),
+            move |verb, call| {
+                let output = match verb {
+                    "notes.edit_request.list" if listed.is_null() => {
+                        let receipt = json!({"actor": {"kind": "Person", "id": lead}});
+                        let data = json!({"word": "notes.no_such_note", "receipt": receipt});
+                        return Some(json!({"error": {"data": data}}));
+                    }
+                    "notes.edit_request.list" => {
+                        let asked = json!({"note": test_id(0x53), "state": null, "count": 512});
+                        assert_eq!(call["args"], asked);
+                        listed.clone()
+                    }
+                    "dispatch.inbox" => {
+                        let at = call["args"]["cursor"][0].as_u64().unwrap_or(0);
+                        json!({"wakes": pages[at as usize], "cursor": [at + 1]})
+                    }
+                    // No row is marked as taken; the client also asks whether the door is there.
+                    _ => Value::Null,
+                };
+                Some(answered(verb, call, &lead, place, output))
+            },
+        );
+        (p, door)
+    }
+
+    #[test]
+    fn no_clock_takes_a_notes_wake_and_its_cursor_stays_before_one_that_may_still_wait() {
+        let seat = Seat::open("", true, None);
+        let (lead, place) = (seat.profile.lead.clone(), seat.profile.place);
+        let note = note_wake(&lead, place);
+        let of_a_room = Seat::new("nothing due");
+        let native = native_profile(&of_a_room, &of_a_room.profile.seats).native;
+        let other = json!({
+            "request": test_id(0x54),
+            "note": test_id(0x53),
+            "addressed": lead,
+            "state": "Applied",
+        });
+        let of_another = listed(&test_id(0x66).to_hex(), "Applied");
+        for (told, passed) in [
+            (json!([listed(&lead, "Open")]), false),
+            // A list cut before it, a note not shown now, and another's: none says that the request waits no more.
+            (json!([]), false),
+            (json!([other]), false),
+            (json!([of_another]), false),
+            (Value::Null, false),
+            (json!([other, listed(&lead, "Applied")]), true),
+            (json!([listed(&lead, "Closed")]), true),
+        ] {
+            for native in [None, native.clone()] {
+                // A full page of events, then the note's wake between two others.
+                let full: Vec<_> = (0..100).map(|_| event_wake(0x31)).collect();
+                let last = vec![event_wake(0x32), note.clone(), event_wake(0x33)];
+                let (mut p, _door) = door(&seat, told.clone(), vec![full, last]);
+                p.native = native;
+                let (batch, cursor) = p.drain(json!([])).unwrap();
+                assert_eq!(batch.len(), 102, "{told}");
+                assert!(!batch.iter().any(is_note_edit));
+                assert_eq!(cursor, json!([if passed { 2 } else { 1 }]), "{told}");
+            }
+        }
+        // A wake that names no note, or one outside this clock's place, is not known to be settled either.
+        for (at, to) in [
+            ("/from", Value::Null),
+            ("/from", json!(RowKey::by_id(TABLE_RECORD, test_id(0x53)))),
+            ("/place", json!(Place::whole_world(test_id(0x67)))),
+        ] {
+            let mut wake = note.clone();
+            *wake.pointer_mut(at).unwrap() = to;
+            let (p, _door) = door(&seat, json!([listed(&lead, "Applied")]), vec![vec![wake]]);
+            assert_eq!(p.drain(json!([])).unwrap(), (vec![], json!([])), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_batch_with_a_notes_wake_is_answered_in_no_room() {
+        let seat = Seat::open("", true, None);
+        let note = note_wake(&seat.profile.lead, seat.profile.place);
+        let mut told = note.clone();
+        told["note_edit"] = json!({"note": test_id(0x53)});
+        let room = json!({"wake": test_id(0x42), "room": test_id(2), "place": Place::whole_world(test_id(0x11)),
+            "turn": test_id(0x43), "thread": null, "message": test_id(0x44)});
+        for note in [note, told] {
+            for batch in [json!([note]), json!([note, room]), json!([room, note])] {
+                let task = batch.to_string();
+                assert!(reply_target(INBOX, &task).unwrap().is_none());
+                assert!(has_note_edit(INBOX, &task).unwrap());
+                assert!(matches!(
+                    answers_in_a_room(INBOX, &task),
+                    Err(InvalidProfile)
+                ));
+                // A house session's words are no batch, whatever stands in them.
+                assert!(!has_note_edit("abcdef", &task).unwrap());
+                let mut turn = seat.profile.turn(INBOX, &task, None);
+                assert!(seat.profile.route(&mut turn).is_err());
+            }
+        }
+        let task = json!([room]).to_string();
+        let target = reply_target(INBOX, &task).unwrap().unwrap();
+        assert_eq!(target.room, test_id(2));
+        assert!(answers_in_a_room(INBOX, &task).is_ok());
     }
 }

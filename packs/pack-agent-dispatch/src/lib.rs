@@ -2,8 +2,9 @@
 //! agent definition (`dispatch.spawn`), drives queued tries (`dispatch.step`), coordinates
 //! team starts and anchored verdicts (`dispatch.team.*`), records idempotent wakes
 //! (`dispatch.wake`), gives an agent the wakes that wait for it
-//! (`dispatch.inbox`), and advances a held task's current holder through its own inside seat
-//! (`dispatch.advance`) over the `dispatch.seat` port.
+//! (`dispatch.inbox`), and advances a held task's current holder, or the agent a room's turn or a
+//! note's edit request woke, through its own inside seat (`dispatch.advance`) over the
+//! `dispatch.seat` port.
 
 mod body;
 mod declaration;
@@ -153,10 +154,14 @@ pub mod outside {
     use core_pack_api::base::register::Name;
     /// Content-free, immutable deliveries heard from the artifacts pack.
     pub const REVIEW_DELIVERY: Name = Name::new("artifacts.review.batch.deliver");
+    /// Content-free, immutable deliveries of edit requests on a note, heard from the notes pack.
+    pub const NOTES_EDIT_DELIVERY: Name = Name::new("notes.edit_delivery");
     pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
     pub const AGENTDEF_MADE_FROM: Name = Name::new("agentdef.made_from");
     pub const AGENTDEF_SEAT_OF: Name = Name::new("agentdef.seat_of");
+    /// What a facet of an agent runs on, where it may run; under the power `agentdef.get`.
+    pub const AGENTDEF_FACET_RESOLVE: Name = Name::new("agentdef.facet.resolve");
     pub const AGENTDEF_OFF: Name = Name::new("agentdef.off");
     pub const AGENTDEF_RETIRED: Name = Name::new("agentdef.retired");
     pub const AGENTDEF_NO_SUCH_DEFINITION: Name = Name::new("agentdef.no_such_definition");
@@ -179,6 +184,16 @@ pub mod outside {
     pub const CODEMODE_RESUME: Name = Name::new("codemode.resume");
     pub const NOTES_LIST: Name = Name::new("notes.list");
     pub const NOTES_CREATE: Name = Name::new("notes.create");
+    /// The power that reads an edit request and the note's live head.
+    pub const NOTES_BRIEF_VIEW: Name = Name::new("notes.brief.view");
+    pub const NOTES_EDIT_REQUEST_READ: Name = Name::new("notes.edit_request.read");
+    pub const NOTES_EDIT_REQUEST_ANSWER: Name = Name::new("notes.edit_request.answer");
+    /// Under the power of [`NOTES_EDIT`].
+    pub const NOTES_EDIT_REQUEST_APPLY: Name = Name::new("notes.edit_request.apply");
+    pub const NOTES_EDIT: Name = Name::new("notes.edit");
+    pub const NOTES_SUGGEST: Name = Name::new("notes.suggest");
+    /// Under the power of [`NOTES_SUGGEST`].
+    pub const NOTES_SUGGESTION_WITHDRAW: Name = Name::new("notes.suggestion.withdraw");
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
     pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
     pub const TALK_READ_TURN: Name = Name::new("talk.read.turn");
@@ -207,6 +222,24 @@ pub fn wake_id(agent: &Id, cause: &forms::Cause) -> Id {
     )
 }
 
+/// [`wake_id`] of the agent woken as one of its facets. With no facet it is the same id as before there were any.
+pub fn facet_wake_id(agent: &Id, cause: &forms::Cause, facet_id: Option<&str>) -> Id {
+    let Some(facet_id) = facet_id else {
+        return wake_id(agent, cause);
+    };
+    Id::of(
+        purposes::WAKE_ID,
+        &[
+            &agent.to_stored(),
+            cause.kind.as_str().as_bytes(),
+            cause.row.table.as_str().as_bytes(),
+            &cause.row.key,
+            b"facet",
+            facet_id.as_bytes(),
+        ],
+    )
+}
+
 /// Published deterministic holder run id: stable for the proved actor, place, and accepted attempt.
 pub fn holder_run_id(agent: &Id, place: &Place, attempt: &Id) -> Id {
     let place_bytes = postcard::to_allocvec(place).expect("place encodes");
@@ -228,6 +261,49 @@ pub fn room_run_id(agent: &Id, place: &Place, room: &Id, turn: &Id) -> Id {
             &place_bytes,
             &room.to_stored(),
             &turn.to_stored(),
+        ],
+    )
+}
+
+/// [`room_run_id`] of one facet of the agent. With no facet it is the same id as before there were any.
+pub fn facet_room_run_id(
+    agent: &Id,
+    place: &Place,
+    room: &Id,
+    turn: &Id,
+    facet_id: Option<&str>,
+) -> Id {
+    let Some(facet_id) = facet_id else {
+        return room_run_id(agent, place, room, turn);
+    };
+    let place_bytes = postcard::to_allocvec(place).expect("place encodes");
+    Id::of(
+        purposes::HOLDER_RUN_ID,
+        &[
+            b"room",
+            &agent.to_stored(),
+            &place_bytes,
+            &room.to_stored(),
+            &turn.to_stored(),
+            b"facet",
+            facet_id.as_bytes(),
+        ],
+    )
+}
+
+/// Published deterministic run id of a note's edit request: stable and domain-separated for the
+/// proved actor, place, delivery, request, and note.
+pub fn note_run_id(agent: &Id, place: &Place, delivery_id: &Id, request: &Id, note: &Id) -> Id {
+    let place_bytes = postcard::to_allocvec(place).expect("place encodes");
+    Id::of(
+        purposes::HOLDER_RUN_ID,
+        &[
+            b"note",
+            &agent.to_stored(),
+            &place_bytes,
+            &delivery_id.to_stored(),
+            &request.to_stored(),
+            &note.to_stored(),
         ],
     )
 }

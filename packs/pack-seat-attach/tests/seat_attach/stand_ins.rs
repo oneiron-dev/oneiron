@@ -81,6 +81,7 @@ impl Dispatch {
                 at: cx.at,
                 place: cx.place,
                 job: None,
+                facet_id: None,
             };
             pending.push((request.agent, shown));
         }
@@ -158,6 +159,7 @@ pub fn the_try(agent: Id, n: u64, wakes: Vec<WakeCarried>) -> SeatRun {
         run: RunRef::OfAgent { agent, n },
         id: Id::of(Purpose::new("seatattach.tests"), &[b"run", &n.to_be_bytes()]),
         agent, landed: 0, wakes, line: None, recipe: None, wrap_at: None, child: None, left: None,
+        facet_id: None, model_slot: None,
     }
 }
 

@@ -84,6 +84,7 @@ fn run() -> SeatRun {
         run: RunRef::OfAgent { agent: id("agent"), n: 1 },
         id: id("try"), agent: id("agent"), landed: 1, wakes: vec![], line: None,
         recipe: None, wrap_at: None, child: None, left: None,
+        facet_id: None, model_slot: None,
     }
 }
 

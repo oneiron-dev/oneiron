@@ -558,7 +558,7 @@ fn open_asks(
 ) -> impl Iterator<Item = IndexedAsk> {
     let mut has_choices = BTreeMap::new();
     asks.into_iter().filter(move |ask| {
-        if ask.turn.mark.is_some() || closed(ask) {
+        if ask.turn.mark.is_some() || !asks_in_words(&ask.messages) || closed(ask) {
             return false;
         }
         let room = ask.turn.room;
@@ -578,6 +578,12 @@ fn open_asks(
             !first_line_of(&ask.messages).is_some_and(super::relay::is_unlinked_answer_header)
         }
     })
+}
+
+/// Whether a turn says anything: a carrier brings words. One of notes or files alone holds one message of no word, which
+/// is there for its parts to stand before.
+fn asks_in_words(messages: &[(u32, Id, String)]) -> bool {
+    messages.iter().any(|(_, _, text)| !text.trim().is_empty())
 }
 
 fn sort_and_dedup_items<T>(items: &mut Vec<T>, ask: impl Fn(&T) -> &PlaceAsk) {
@@ -767,7 +773,7 @@ fn is_sole_owner_ask(ask: &IndexedAsk, entry: &ParsedEntry, place: Place, owners
         && ask.turn.author == entry.lead
         && ask.effective_end == End::Complete
         && ask.turn.mark.is_none()
-        && !ask.messages.is_empty()
+        && asks_in_words(&ask.messages)
         && ask.turn.addressed_to.len() == 1
         && owners.contains(&ask.turn.addressed_to[0])
 }
@@ -1260,18 +1266,26 @@ pub(crate) fn carry(
             && turn.asks_again.is_none()
         {
             let mut last: Option<(u32, Id)> = None;
+            let mut in_words = false;
             let mut prefix = conversation_prefix(args.room);
             prefix.extend_from_slice(&args.ask.to_stored());
             for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
-                let (Some(mid), Some((message, _, _))) = (own_id(&mkey), message_of(&mrow)) else {
+                let (Some(mid), Some((message, text, _))) = (own_id(&mkey), message_of(&mrow))
+                else {
                     continue;
                 };
-                if message.turn == args.ask && last.is_none_or(|(order, _)| message.order >= order)
-                {
+                if message.turn != args.ask {
+                    continue;
+                }
+                in_words |= !text.trim().is_empty();
+                if last.is_none_or(|(order, _)| message.order >= order) {
                     last = Some((message.order, mid));
                 }
             }
-            found = Some(("ask", turn.author, last.map(|(_, m)| m)));
+            // A turn of notes or files alone asked nothing that words can answer.
+            if in_words {
+                found = Some(("ask", turn.author, last.map(|(_, m)| m)));
+            }
         }
     }
     if found.is_none() {

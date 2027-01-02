@@ -164,36 +164,58 @@ pub struct Advance {
     pub expected: u64,
 }
 
-/// Wake target for `dispatch.advance`: either a held-task cause or a Talk room HEAD turn.
+/// Wake target for `dispatch.advance`: a held-task cause, a Talk room HEAD turn, or the delivery of
+/// an edit request on a note.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum AdvanceWake {
-    Task { cause: Cause },
-    Room { room: Id, turn: Id },
+    Task {
+        cause: Cause,
+    },
+    Room {
+        room: Id,
+        turn: Id,
+    },
+    Note {
+        delivery_id: Id,
+        request: Id,
+        note: Id,
+    },
 }
 
 /// Registered wire form for `dispatch.advance` (`dispatch.form.advance`).
 ///
-/// Accepts both `wake: { Room: { room, turn } }` / `wake: { Task: { cause } }` and legacy
+/// Accepts `wake: { Room: { room, turn } }`, `wake: { Note: { delivery_id, request, note } }`,
+/// `wake: { Task: { cause } }` and legacy
 /// held-task `{ cause, expected }` JSON and postcard bytes, while rejecting unknown caller fields
 /// (such as caller-supplied words or history).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdvanceRequest {
     pub wake: AdvanceWake,
     pub expected: u64,
+    /// The facet whose wake of a room's turn is advanced: each facet has a run of its own. A task has none, nor has an
+    /// edit request on a note.
+    pub facet_id: Option<String>,
 }
+
+const ONLY_A_ROOM_HAS_A_FACET: &str =
+    "a held task or a note's edit request is advanced as the agent itself, with no facet_id";
 
 impl From<Advance> for AdvanceRequest {
     fn from(adv: Advance) -> Self {
         Self {
             wake: AdvanceWake::Task { cause: adv.cause },
             expected: adv.expected,
+            facet_id: None,
         }
     }
 }
 
 impl Serialize for AdvanceRequest {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if self.facet_id.is_some() && !matches!(self.wake, AdvanceWake::Room { .. }) {
+            return Err(serde::ser::Error::custom(ONLY_A_ROOM_HAS_A_FACET));
+        }
         if to.is_human_readable() {
             match &self.wake {
                 AdvanceWake::Task { cause } => {
@@ -208,15 +230,18 @@ impl Serialize for AdvanceRequest {
                     }
                     .serialize(to)
                 }
-                AdvanceWake::Room { .. } => {
+                AdvanceWake::Room { .. } | AdvanceWake::Note { .. } => {
                     #[derive(Serialize)]
                     struct WakeJson<'a> {
                         wake: &'a AdvanceWake,
                         expected: u64,
+                        #[serde(skip_serializing_if = "Option::is_none")]
+                        facet_id: &'a Option<String>,
                     }
                     WakeJson {
                         wake: &self.wake,
                         expected: self.expected,
+                        facet_id: &self.facet_id,
                     }
                     .serialize(to)
                 }
@@ -226,7 +251,10 @@ impl Serialize for AdvanceRequest {
                 AdvanceWake::Task { cause } => {
                     (&cause.kind, &cause.row, self.expected).serialize(to)
                 }
-                AdvanceWake::Room { .. } => ("", &self.wake, self.expected).serialize(to),
+                AdvanceWake::Room { .. } | AdvanceWake::Note { .. } => match &self.facet_id {
+                    None => ("", &self.wake, self.expected).serialize(to),
+                    facet_id => ("", &self.wake, self.expected, facet_id).serialize(to),
+                },
             }
         }
     }
@@ -243,6 +271,8 @@ impl<'de> Deserialize<'de> for AdvanceRequest {
                 #[serde(default)]
                 wake: Option<AdvanceWake>,
                 expected: u64,
+                #[serde(default)]
+                facet_id: Option<String>,
             }
             let raw = AdvanceJson::deserialize(from)?;
             let wake = match (raw.cause, raw.wake) {
@@ -257,9 +287,13 @@ impl<'de> Deserialize<'de> for AdvanceRequest {
                     return Err(serde::de::Error::custom("provide either cause or wake"));
                 }
             };
+            if raw.facet_id.is_some() && !matches!(wake, AdvanceWake::Room { .. }) {
+                return Err(serde::de::Error::custom(ONLY_A_ROOM_HAS_A_FACET));
+            }
             return Ok(Self {
                 wake,
                 expected: raw.expected,
+                facet_id: raw.facet_id,
             });
         }
         struct BinaryAdvance;
@@ -281,15 +315,29 @@ impl<'de> Deserialize<'de> for AdvanceRequest {
                     let wake: AdvanceWake = seq
                         .next_element()?
                         .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
-                    if !matches!(wake, AdvanceWake::Room { .. }) {
+                    if matches!(wake, AdvanceWake::Task { .. }) {
                         return Err(serde::de::Error::custom(
-                            "tagged binary dispatch.advance must carry a Room wake",
+                            "tagged binary dispatch.advance must carry a Room or a Note wake",
                         ));
                     }
                     let expected: u64 = seq
                         .next_element()?
                         .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
-                    return Ok(AdvanceRequest { wake, expected });
+                    // Nothing after the count: no facet, as before there were any.
+                    let facet_id: Option<String> = match seq.size_hint() {
+                        None => None,
+                        Some(_) => seq
+                            .next_element()?
+                            .ok_or_else(|| serde::de::Error::invalid_length(3, &self))?,
+                    };
+                    if facet_id.is_some() && !matches!(wake, AdvanceWake::Room { .. }) {
+                        return Err(serde::de::Error::custom(ONLY_A_ROOM_HAS_A_FACET));
+                    }
+                    return Ok(AdvanceRequest {
+                        wake,
+                        expected,
+                        facet_id,
+                    });
                 }
                 let kind = Name::parse(&head).map_err(serde::de::Error::custom)?;
                 let row: RowKey = seq
@@ -303,10 +351,11 @@ impl<'de> Deserialize<'de> for AdvanceRequest {
                         cause: Cause { kind, row },
                     },
                     expected,
+                    facet_id: None,
                 })
             }
         }
-        from.deserialize_tuple(3, BinaryAdvance)
+        from.deserialize_tuple(4, BinaryAdvance)
     }
 }
 
@@ -341,6 +390,8 @@ pub(crate) struct WakeRecord {
     pub woken_by: Id,
     pub woken_at: Moment,
     pub place: Place,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +408,9 @@ pub(crate) enum RunPhase {
         owner_act: Id,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seat: Option<Name>,
+        /// The model of the run's facet, beside its seat: a try resumed is handed over as it was reserved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_slot: Option<String>,
         left: Option<Vec<u8>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         undone: Vec<Id>,
@@ -401,6 +455,25 @@ pub(crate) struct RoomRunCursor {
     pub landed: u64,
     pub sequence_fence: u64,
     pub phase: RunPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet_id: Option<String>,
+}
+
+/// The run of one edit request on a note. Its lineage is the note, whose erase takes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NoteRunCursor {
+    pub run: Id,
+    pub agent: Id,
+    pub place: Place,
+    pub wake: Id,
+    pub cause: Cause,
+    pub delivery_id: Id,
+    pub request: Id,
+    pub note: Id,
+    pub generation: u64,
+    pub landed: u64,
+    pub sequence_fence: u64,
+    pub phase: RunPhase,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,6 +481,7 @@ pub(crate) enum CursorRow {
     Wake(WakeRecord),
     Run(RunCursor),
     RoomRun(RoomRunCursor),
+    NoteRun(NoteRunCursor),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +534,13 @@ pub(crate) enum CursorMove {
         sources: Vec<RowKey>,
         #[serde(default)]
         seat: Option<Name>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+        facet_id: Option<String>,
+        /// Given only beside `facet_id`, as in `SeatRun`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+        model_slot: Option<String>,
     },
     SettleRoomEnded {
         run: Id,
@@ -483,6 +564,43 @@ pub(crate) enum CursorMove {
         expected_generation: u64,
         owner_act: Id,
         sources: Vec<RowKey>,
+    },
+    PrepareNote {
+        run: Id,
+        agent: Id,
+        wake: Id,
+        cause: Cause,
+        delivery_id: Id,
+        request: Id,
+        note: Id,
+        expected: u64,
+        owner_act: Id,
+        source: RowKey,
+        #[serde(default)]
+        seat: Option<Name>,
+    },
+    SettleNoteEnded {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        ended: SeatEnded,
+        source: RowKey,
+    },
+    SettleNoteFailed {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        word: Name,
+        source: RowKey,
+    },
+    SettleNoteUnknown {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        source: RowKey,
     },
 }
 

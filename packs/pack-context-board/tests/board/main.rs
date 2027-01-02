@@ -4,6 +4,7 @@
 mod board_forms;
 mod board_room_pin_drop;
 mod board_room_pin_policy;
+mod facets;
 mod fixtures;
 mod gate;
 mod memories_and_fold_note;

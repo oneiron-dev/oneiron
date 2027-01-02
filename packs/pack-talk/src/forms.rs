@@ -2,16 +2,20 @@
 //! cursors and room and span projections. Keep existing postcard fields in order
 //! and append optional fields with `#[serde(default)]`.
 
-use crate::turn_files::{FileNamed, FileRead, PostInput, ReadFileArgs, TurnFiles};
+use crate::turn_files::{
+    FileNamed, FileRead, NotePartSeen, PostInput, ReadFileArgs, TurnFiles, TurnNotes,
+};
 use core_pack_api::base::fingerprint::Id;
 pub use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FieldDecl, FormDecl, FormShape};
+pub(crate) use forms_talk::read_tail;
 use forms_talk::{RoomFromBytes, turn_header_form};
 pub use forms_talk::{
-    Addressed, AnsweredLink, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs,
+    Addressed, AnsweredLink, AskAgain, AskHow, End, FacetMention, FacetStamp, Message, OnceFor, OnceScope, PartArgs,
     PostArgs, QuoteArgs, ReadSpanArgs, ReadThreadsArgs, ReadTurnArgs, RelaySource, RoomAfter,
-    RoomOrder, ThreadAfter, ThreadLinks, ThreadName, ThreadsRead, Turn, TurnMark, TurnPlacing,
+    RoomOrder, ThreadAfter, ThreadLinks, ThreadName, ThreadsRead, Turn, TurnFacetRow,
+    TurnFacetsArgs, TurnFacetsOut, TurnMark, TurnPlacing, TurnStampFacetArgs,
     ViewAnchor, ViewBlock, ViewPart, ViewRevision,
 };
 use serde::{Deserialize, Serialize};
@@ -88,6 +92,11 @@ pub mod names {
     pub const EDIT_HISTORY_SEEN: Name = Name::new("talk.form.edit_history_seen");
     pub const EDIT_PURGE_ARGS: Name = Name::new("talk.form.edit_purge_args");
     pub const EDIT_PURGED: Name = Name::new("talk.form.edit_purged");
+    pub const TURN_STAMP_FACET_ARGS: Name = Name::new("talk.form.turn_stamp_facet_args");
+    pub const TURN_FACET: Name = Name::new("talk.form.turn_facet");
+    pub const TURN_FACETS_ARGS: Name = Name::new("talk.form.turn_facets_args");
+    pub const TURN_FACETS: Name = Name::new("talk.form.turn_facets");
+    pub const PARTS_NOTE_SUPPORTED: Name = Name::new("talk.form.parts_note_supported");
 }
 
 /// Extended input for a bound `talk.turn.job_end`: plain `PostArgs` followed by the four bound ids.
@@ -404,6 +413,12 @@ pub struct EditPurged {
     pub message_index: u32,
     /// The version that stands, which the purge kept.
     pub version: u32,
+}
+
+/// `talk.parts.note`: this vault's `talk.turn.post` takes notes among its parts. It says nothing of any one note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartsNoteSupported {
+    pub supported: bool,
 }
 
 /// Where a read of a room goes on from: the value a read gave (`read_on`, or `next_after`) unchanged, or a turn's id.
@@ -751,12 +766,12 @@ impl Serialize for TurnsWithExchanges<'_> {
 
 fn serialize_page_json<S: serde::Serializer>(
     page: &RoomPageWithSources,
-    turn_files: Option<&[TurnFiles]>,
+    tail: &PartsTail<'_>,
     thread_summaries: &[RootThreadSummary],
     to: S,
 ) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let extra = 1 + usize::from(turn_files.is_some()) + usize::from(!thread_summaries.is_empty());
+    let extra = 1 + tail.fields_in_json() + usize::from(!thread_summaries.is_empty());
     let mut out = page.page.start_json(to, extra)?;
     if page.exchanges.is_empty() {
         out.serialize_field("turns", &page.page.turns)?;
@@ -770,9 +785,7 @@ fn serialize_page_json<S: serde::Serializer>(
         )?;
     }
     out.serialize_field("word_sources", &page.word_sources)?;
-    if let Some(files) = turn_files {
-        out.serialize_field("turn_files", files)?;
-    }
+    tail.write_json(&mut out)?;
     if !thread_summaries.is_empty() {
         out.serialize_field("thread_summaries", thread_summaries)?;
     }
@@ -815,7 +828,7 @@ impl Serialize for RoomPageWithSources {
             }
             return (unasked, &self.exchanges).serialize(to);
         }
-        serialize_page_json(self, None, &[], to)
+        serialize_page_json(self, &PartsTail::of(&[]), &[], to)
     }
 }
 
@@ -833,6 +846,8 @@ struct PageFields {
     word_sources: Vec<WordSource>,
     #[serde(default)]
     turn_files: Vec<TurnFiles>,
+    #[serde(default)]
+    turn_notes: Vec<TurnNotes>,
     #[serde(default)]
     thread_summaries: Vec<RootThreadSummary>,
 }
@@ -854,7 +869,7 @@ struct TurnFields {
 
 impl PageFields {
     /// The answer with each exchange taken off its turn, as the bytes hold it.
-    fn apart(self) -> RoomPageWithFiles {
+    fn apart(self) -> (RoomPageWithFiles, Vec<TurnNotes>) {
         let mut turns = Vec::with_capacity(self.turns.len());
         let mut exchanges = Vec::new();
         for seen in self.turns {
@@ -872,7 +887,7 @@ impl PageFields {
                 reactions: seen.reactions,
             });
         }
-        RoomPageWithFiles {
+        let answer = RoomPageWithFiles {
             page: RoomPageWithSources {
                 page: RoomPage {
                     turns,
@@ -886,7 +901,8 @@ impl PageFields {
             },
             turn_files: self.turn_files,
             thread_summaries: self.thread_summaries,
-        }
+        };
+        (answer, self.turn_notes)
     }
 }
 
@@ -899,61 +915,157 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
 // TurnFiles is nested in a vector: appending fields inside each element would eat the
 // next turn's bytes. Keep the old vector intact and put presentations after the whole page.
 struct Parts<'a> {
-    files: &'a [TurnFiles],
+    files: &'a [&'a TurnFiles],
     // read_parts always tries to read a second vector. Only at EOF can it be omitted.
     followed: bool,
 }
 
 impl Serialize for Parts<'_> {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        serialize_parts(self.files, self.followed, to)
-    }
-}
-
-fn write_parts<S: serde::Serializer>(parts: &[TurnFiles], to: S) -> Result<S::Ok, S::Error> {
-    serialize_parts(parts, false, to)
-}
-
-fn serialize_parts<S: serde::Serializer>(
-    parts: &[TurnFiles],
-    followed: bool,
-    to: S,
-) -> Result<S::Ok, S::Error> {
-    use serde::ser::SerializeSeq;
-    if to.is_human_readable() {
-        return parts.serialize(to);
-    }
-    struct FilesSeq<'a>(&'a [TurnFiles]);
-    impl Serialize for FilesSeq<'_> {
-        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-            let mut seq = to.serialize_seq(Some(self.0.len()))?;
-            for p in self.0 {
-                seq.serialize_element(&(p.turn, &p.parts))?;
+        use serde::ser::SerializeSeq;
+        struct FilesSeq<'a>(&'a [&'a TurnFiles]);
+        impl Serialize for FilesSeq<'_> {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                let mut seq = to.serialize_seq(Some(self.0.len()))?;
+                for p in self.0 {
+                    seq.serialize_element(&(p.turn, &p.parts))?;
+                }
+                seq.end()
             }
-            seq.end()
         }
-    }
-    struct RichSeq<'a>(&'a [TurnFiles], usize);
-    impl Serialize for RichSeq<'_> {
-        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-            let mut seq = to.serialize_seq(Some(self.1))?;
-            for p in self.0 {
-                if !p.views.is_empty() || !p.comments.is_empty() {
+        struct RichSeq<'a>(&'a [&'a TurnFiles], usize);
+        impl Serialize for RichSeq<'_> {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                let mut seq = to.serialize_seq(Some(self.1))?;
+                for p in self.0.iter().filter(|p| is_rich(p)) {
                     seq.serialize_element(&(p.turn, &p.views, &p.comments))?;
                 }
+                seq.end()
             }
-            seq.end()
+        }
+        fn is_rich(parts: &TurnFiles) -> bool {
+            !parts.views.is_empty() || !parts.comments.is_empty()
+        }
+        let rich_count = self.files.iter().filter(|p| is_rich(p)).count();
+        if rich_count == 0 && !self.followed {
+            FilesSeq(self.files).serialize(to)
+        } else {
+            (FilesSeq(self.files), RichSeq(self.files, rich_count)).serialize(to)
         }
     }
-    let rich_count = parts
-        .iter()
-        .filter(|p| !p.views.is_empty() || !p.comments.is_empty())
-        .count();
-    if rich_count == 0 && !followed {
-        FilesSeq(parts).serialize(to)
-    } else {
-        (FilesSeq(parts), RichSeq(parts, rich_count)).serialize(to)
+}
+
+#[derive(Serialize)]
+struct NotesOut<'a> {
+    turn: Id,
+    parts: &'a [NotePartSeen],
+}
+
+/// What stands behind a read's own fields: the files of its turns, and behind everything else their notes, each only
+/// where there are some. The notes stand in a list of their own after the whole answer, as the views do.
+struct PartsTail<'a> {
+    files: Vec<&'a TurnFiles>,
+    notes: Vec<NotesOut<'a>>,
+}
+
+impl<'a> PartsTail<'a> {
+    fn of(carried: &'a [TurnFiles]) -> Self {
+        let noted = carried.iter().filter(|p| !p.notes.is_empty());
+        Self {
+            files: carried.iter().filter(|p| p.holds_files()).collect(),
+            notes: noted
+                .map(|p| NotesOut {
+                    turn: p.turn,
+                    parts: &p.notes,
+                })
+                .collect(),
+        }
     }
+
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.notes.is_empty()
+    }
+
+    /// The files as the bytes hold them; `followed`: something stands behind them beside the notes.
+    fn files(&self, followed: bool) -> Parts<'_> {
+        Parts {
+            files: &self.files,
+            followed: followed || !self.notes.is_empty(),
+        }
+    }
+
+    fn fields_in_json(&self) -> usize {
+        usize::from(!self.files.is_empty()) + usize::from(!self.notes.is_empty())
+    }
+
+    fn write_json<O: serde::ser::SerializeStruct>(&self, out: &mut O) -> Result<(), O::Error> {
+        if !self.files.is_empty() {
+            out.serialize_field("turn_files", &self.files)?;
+        }
+        if !self.notes.is_empty() {
+            out.serialize_field("turn_notes", &self.notes)?;
+        }
+        Ok(())
+    }
+
+    /// The last fields of a form whose files stand behind all its others.
+    fn write<O: serde::ser::SerializeStruct>(
+        &self,
+        out: &mut O,
+        json: bool,
+    ) -> Result<(), O::Error> {
+        if json {
+            return self.write_json(out);
+        }
+        if !self.is_empty() {
+            out.serialize_field("turn_files", &self.files(false))?;
+        }
+        if !self.notes.is_empty() {
+            out.serialize_field("turn_notes", &self.notes)?;
+        }
+        Ok(())
+    }
+
+    fn fields(&self, json: bool) -> usize {
+        if json {
+            self.fields_in_json()
+        } else {
+            usize::from(!self.is_empty()) + usize::from(!self.notes.is_empty())
+        }
+    }
+}
+
+/// Puts the notes an answer gives beside the files back to their turns, in the order of the answer's `turns`.
+fn with_notes(
+    mut files: Vec<TurnFiles>,
+    notes: Vec<TurnNotes>,
+    turns: impl Iterator<Item = Id>,
+) -> Result<Vec<TurnFiles>, &'static str> {
+    if notes.is_empty() {
+        return Ok(files);
+    }
+    let place: std::collections::BTreeMap<Id, usize> = turns.zip(0..).collect();
+    let mut last = None;
+    for TurnNotes { turn, parts } in notes {
+        let at = place.get(&turn).copied();
+        if at.is_none() || at <= last || parts.is_empty() {
+            return Err("expected notes of distinct turns in the order of the turns read");
+        }
+        last = at;
+        match files.iter_mut().find(|held| held.turn == turn) {
+            Some(held) => held.notes = parts,
+            None => files.push(TurnFiles {
+                notes: parts,
+                ..TurnFiles::of(turn)
+            }),
+        }
+    }
+    files.sort_by_key(|held| place.get(&held.turn).copied());
+    Ok(files)
+}
+
+fn turn_ids(turns: &[TurnSeen]) -> impl Iterator<Item = Id> {
+    turns.iter().map(|seen| seen.turn)
 }
 
 fn read_parts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<TurnFiles>, D::Error> {
@@ -980,12 +1092,49 @@ fn read_parts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<TurnFiles
             parts: files,
             views,
             comments,
+            notes: Vec::new(),
         });
     }
     if rich.next().is_some() {
         return Err(serde::de::Error::custom("expected views in turn order"));
     }
     Ok(parts)
+}
+
+/// The form of a read whose answer ends in the files of its turns and, behind them, their notes.
+macro_rules! ends_in_parts {
+    ($form:ident, $read:ident { $($field:ident: $of:ty),+ }, $turns:ident) => {
+        #[derive(Deserialize)]
+        struct $read {
+            $($field: $of,)+
+            #[serde(default, deserialize_with = "read_parts")]
+            turn_files: Vec<TurnFiles>,
+            #[serde(default, deserialize_with = "read_tail")]
+            turn_notes: Vec<TurnNotes>,
+        }
+
+        impl TryFrom<$read> for $form {
+            type Error = &'static str;
+            fn try_from(read: $read) -> Result<Self, Self::Error> {
+                let turn_files =
+                    with_notes(read.turn_files, read.turn_notes, turn_ids(&read.$turns))?;
+                Ok(Self { $($field: read.$field,)+ turn_files })
+            }
+        }
+
+        impl Serialize for $form {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+                let json = to.is_human_readable();
+                let tail = PartsTail::of(&self.turn_files);
+                let fields = [$(stringify!($field)),+].len() + tail.fields(json);
+                let mut out = to.serialize_struct(stringify!($form), fields)?;
+                $(out.serialize_field(stringify!($field), &self.$field)?;)+
+                tail.write(&mut out, json)?;
+                out.end()
+            }
+        }
+    };
 }
 
 /// Replies visible to this reader under one root on a room page.
@@ -1016,23 +1165,24 @@ impl Serialize for RoomPageWithFiles {
             thread_summaries,
         } = self;
         let followed = !thread_summaries.is_empty();
-        if turn_files.is_empty() && !followed {
+        let tail = PartsTail::of(turn_files);
+        if tail.is_empty() && !followed {
             return page.serialize(to);
         }
         if !to.is_human_readable() {
-            let parts = Parts {
-                files: turn_files,
-                followed,
-            };
+            let parts = tail.files(followed);
             let with_files = (&page.page, &page.word_sources, &page.exchanges, parts);
-            return if followed {
+            return if !tail.notes.is_empty() {
+                // The summaries stand before the notes, though there be none: an older reader takes what follows the
+                // files for summaries.
+                (with_files, thread_summaries, &tail.notes).serialize(to)
+            } else if followed {
                 (with_files, thread_summaries).serialize(to)
             } else {
                 with_files.serialize(to)
             };
         }
-        let files = (!turn_files.is_empty()).then_some(turn_files.as_slice());
-        serialize_page_json(page, files, thread_summaries, to)
+        serialize_page_json(page, &tail, thread_summaries, to)
     }
 }
 
@@ -1049,8 +1199,10 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
             turn_files: Vec<TurnFiles>,
             #[serde(default, deserialize_with = "read_tail")]
             thread_summaries: Vec<RootThreadSummary>,
+            #[serde(default, deserialize_with = "read_tail")]
+            turn_notes: Vec<TurnNotes>,
         }
-        let answer = if from.is_human_readable() {
+        let (mut answer, turn_notes) = if from.is_human_readable() {
             PageFields::deserialize(from)?.apart()
         } else {
             let Wire {
@@ -1059,8 +1211,9 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
                 exchanges,
                 turn_files,
                 thread_summaries,
+                turn_notes,
             } = Wire::deserialize(from)?;
-            Self {
+            let answer = Self {
                 page: RoomPageWithSources {
                     page,
                     word_sources,
@@ -1068,8 +1221,13 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
                 },
                 turn_files,
                 thread_summaries,
-            }
+            };
+            (answer, turn_notes)
         };
+        let page = &answer.page.page;
+        let turns = turn_ids(&page.turns).chain(page.turn_headers.iter().map(|h| h.turn));
+        answer.turn_files =
+            with_notes(answer.turn_files, turn_notes, turns).map_err(serde::de::Error::custom)?;
         let read = &answer.page;
         let page = &read.page;
         // Each turn shown, whole or as a header, with the start of its text as far as it is shown.
@@ -1113,38 +1271,6 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
         }
         Ok(answer)
     }
-}
-
-/// Postcard does not apply `serde(default)` at EOF. Ask for one trailing field:
-/// its slice reader gives no size hint for a tuple with fewer bytes left than
-/// fields. For one field that is exactly zero bytes. Even one byte present must
-/// decode as a complete field, never a partial attribution.
-pub(crate) fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    if from.is_human_readable() {
-        return T::deserialize(from);
-    }
-    struct Tail<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for Tail<T> {
-        type Value = T;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("trailing attribution")
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Self::Value, A::Error> {
-            if seq.size_hint().is_none() {
-                return Ok(T::default());
-            }
-            seq.next_element()?
-                .ok_or_else(|| serde::de::Error::missing_field("attribution"))
-        }
-    }
-    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
 /// `talk.read.thread` defaults to replies under the trunk turn `thread`, oldest first, without
@@ -1231,7 +1357,8 @@ impl Serialize for ReadThreadInput {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "ThreadPageFields")]
 pub struct ThreadPage {
     pub turns: Vec<TurnSeen>,
     /// The last turn on this page if more follow in the requested order. Pass it as `after`
@@ -1245,14 +1372,20 @@ pub struct ThreadPage {
     /// The thread's last turn is no older than `talk.thread.fresh_for`: the thread shows as live.
     pub live: bool,
     /// The files of the turns above that hold one, in their order; with none the answer is what it was before files.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        serialize_with = "write_parts",
-        deserialize_with = "read_parts"
-    )]
     pub turn_files: Vec<TurnFiles>,
 }
+
+ends_in_parts!(
+    ThreadPage,
+    ThreadPageFields {
+        turns: Vec<TurnSeen>,
+        next_after: Option<Id>,
+        count: u64,
+        last_at: Option<Moment>,
+        live: bool
+    },
+    turns
+);
 
 /// `talk.read.replies`: the turns that answer `turn` (also those that make it again), and the strips of what they
 /// quote, paged by `talk.reply_strips.page_max`.
@@ -1287,33 +1420,35 @@ pub struct QuoteStrip {
     pub text: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RepliesPageFields")]
 pub struct RepliesPage {
     pub replies: Vec<TurnSeen>,
     pub strips: Vec<QuoteStrip>,
     pub next_after: Option<Id>,
     /// The files of the turns above that hold one, in their order; with none the answer is what it was before files.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        serialize_with = "write_parts",
-        deserialize_with = "read_parts"
-    )]
     pub turn_files: Vec<TurnFiles>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ends_in_parts!(
+    RepliesPage,
+    RepliesPageFields {
+        replies: Vec<TurnSeen>,
+        strips: Vec<QuoteStrip>,
+        next_after: Option<Id>
+    },
+    replies
+);
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "SpanReadFields")]
 pub struct SpanRead {
     pub turns: Vec<TurnSeen>,
     /// The files of the turns above that hold one, in their order; with none the answer is what it was before files.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        serialize_with = "write_parts",
-        deserialize_with = "read_parts"
-    )]
     pub turn_files: Vec<TurnFiles>,
 }
+
+ends_in_parts!(SpanRead, SpanReadFields { turns: Vec<TurnSeen> }, turns);
 
 /// `talk.read.turn_models`: the turns of a room's main line (or of one thread), in the order shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1822,36 +1957,30 @@ impl Serialize for RelayTurnRead {
             exchange: &exchange,
         };
         let relay = self.relay.as_ref().filter(|_| self.turn.is_some());
-        let files = &self.turn_files;
-        if relay.is_none() && files.is_empty() {
+        let tail = PartsTail::of(&self.turn_files);
+        if relay.is_none() && tail.is_empty() {
             return read.serialize(to);
         }
         if !to.is_human_readable() {
-            if files.is_empty() {
+            if tail.is_empty() {
                 return (read, relay).serialize(to);
             }
             // The files are the second tail: the byte that says "no relay" stands before them.
-            return (
-                read,
-                relay,
-                Parts {
-                    files,
-                    followed: false,
-                },
-            )
-                .serialize(to);
+            let files = tail.files(false);
+            if tail.notes.is_empty() {
+                return (read, relay, files).serialize(to);
+            }
+            return (read, relay, files, &tail.notes).serialize(to);
         }
         use serde::ser::SerializeStruct;
         let turn = self
             .turn
             .as_ref()
             .map(|turn| AttributedTurnRef { turn, relay });
-        let mut out = to.serialize_struct("TurnRead", 2 + usize::from(!files.is_empty()))?;
+        let mut out = to.serialize_struct("TurnRead", 2 + tail.fields_in_json())?;
         out.serialize_field("turn", &turn)?;
         out.serialize_field("exchange", &exchange)?;
-        if !files.is_empty() {
-            out.serialize_field("turn_files", files)?;
-        }
+        tail.write_json(&mut out)?;
         out.end()
     }
 }
@@ -1864,12 +1993,20 @@ impl<'de> Deserialize<'de> for RelayTurnRead {
                 turn: Option<AttributedTurn>,
                 #[serde(default)]
                 turn_files: Vec<TurnFiles>,
+                #[serde(default)]
+                turn_notes: Vec<TurnNotes>,
             }
-            let Human { turn, turn_files } = Human::deserialize(from)?;
+            let Human {
+                turn,
+                turn_files,
+                turn_notes,
+            } = Human::deserialize(from)?;
             let (turn, relay) = match turn {
                 Some(seen) => (Some(seen.turn), seen.relay),
                 None => (None, None),
             };
+            let turn_files = with_notes(turn_files, turn_notes, turn_ids(turn.as_slice()))
+                .map_err(serde::de::Error::custom)?;
             return Ok(Self {
                 turn,
                 relay,
@@ -1883,15 +2020,20 @@ impl<'de> Deserialize<'de> for RelayTurnRead {
             relay: Option<RelayEvidence>,
             #[serde(deserialize_with = "read_parts")]
             turn_files: Vec<TurnFiles>,
+            #[serde(deserialize_with = "read_tail")]
+            turn_notes: Vec<TurnNotes>,
         }
         let Wire {
             read,
             relay,
             turn_files,
+            turn_notes,
         } = Wire::deserialize(from)?;
         if read.turn.is_none() && relay.is_some() {
             return Err(serde::de::Error::missing_field("turn"));
         }
+        let turn_files = with_notes(turn_files, turn_notes, turn_ids(read.turn.as_slice()))
+            .map_err(serde::de::Error::custom)?;
         Ok(Self {
             turn: read.turn,
             relay,
@@ -2177,6 +2319,11 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<EditHistorySeen>(names::EDIT_HISTORY_SEEN);
     w.form::<EditPurgeArgs>(names::EDIT_PURGE_ARGS);
     w.form::<EditPurged>(names::EDIT_PURGED);
+    w.form::<TurnStampFacetArgs>(names::TURN_STAMP_FACET_ARGS);
+    w.form::<TurnFacetRow>(names::TURN_FACET);
+    w.form::<TurnFacetsArgs>(names::TURN_FACETS_ARGS);
+    w.form::<TurnFacetsOut>(names::TURN_FACETS);
+    w.form::<PartsNoteSupported>(names::PARTS_NOTE_SUPPORTED);
 }
 
 /// Request of `talk.room.standing`: a room and a person at the caller's place.

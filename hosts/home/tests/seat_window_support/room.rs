@@ -45,6 +45,7 @@ impl Room {
                 turn,
             },
             expected,
+            facet_id: None,
         }
     }
 

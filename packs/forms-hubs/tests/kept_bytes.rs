@@ -13,5 +13,19 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::Nothing, pack_hubs::forms::Nothing>("Nothing");
     kept.holds::<forms::OriginRow, pack_hubs::forms::OriginRow>("OriginRow");
     kept.holds::<forms::PackageArgs, pack_hubs::forms::PackageArgs>("PackageArgs");
+    kept.holds::<Vec<forms::HubKind>, Vec<pack_hubs::forms::HubKind>>("HubKind, every case");
+    kept.holds::<Vec<forms::HubSyncPolicy>, Vec<pack_hubs::forms::HubSyncPolicy>>(
+        "HubSyncPolicy, every case",
+    );
+    kept.holds::<forms::PackRef, pack_hubs::forms::PackRef>("PackRef");
+    kept.holds::<forms::BundleManifest, pack_hubs::forms::BundleManifest>("BundleManifest");
+    kept.holds::<Vec<forms::PackOwnerKind>, Vec<pack_hubs::forms::PackOwnerKind>>(
+        "PackOwnerKind, every case",
+    );
+    kept.holds::<forms::PackOwnerEdge, pack_hubs::forms::PackOwnerEdge>("PackOwnerEdge");
+    kept.holds::<Vec<forms::RepoSourceClass>, Vec<pack_hubs::forms::RepoSourceClass>>(
+        "RepoSourceClass, every case",
+    );
+    kept.holds::<forms::RepoRecord, pack_hubs::forms::RepoRecord>("RepoRecord");
     kept.all_were_read();
 }

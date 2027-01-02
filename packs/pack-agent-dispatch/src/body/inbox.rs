@@ -43,6 +43,7 @@ pub(crate) fn run_inbox(
             at: wake.woken_at,
             place: wake.place,
             job: wake.job,
+            facet_id: wake.facet_id,
         };
         recorded.push((row.stamp.machine, shown));
     }
@@ -50,6 +51,11 @@ pub(crate) fn run_inbox(
     // anyone else's feedback. Use the same clock and cursor as cursor wakes.
     for (key, row) in view.scan(&outside::REVIEW_DELIVERY, &args.agent.to_stored()) {
         if let Some(shown) = super::wake::review_wake(cx, core, &key, &row, args.agent) {
+            recorded.push((row.stamp.machine, shown));
+        }
+    }
+    for (key, row) in view.scan(&outside::NOTES_EDIT_DELIVERY, &args.agent.to_stored()) {
+        if let Some(shown) = super::wake::note_edit_wake(cx, core, &key, &row, args.agent) {
             recorded.push((row.stamp.machine, shown));
         }
     }

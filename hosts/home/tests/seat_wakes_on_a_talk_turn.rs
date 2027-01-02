@@ -94,6 +94,7 @@ fn verify_forms_and_declarations() {
     let request = AdvanceRequest {
         wake: AdvanceWake::Room { room, turn },
         expected: 0,
+        facet_id: None,
     };
     assert_eq!(read::<AdvanceRequest>(&body), request);
     assert_eq!(json!(request), body);
@@ -179,6 +180,8 @@ fn message_window(
         wrap_at: None,
         child: None,
         left: None,
+        facet_id: None,
+        model_slot: None,
     };
     let reply = door.cli_call_raw(seat, WINDOW.as_str(), room.place, &WindowAsked { run });
     assert!(reply.is_done(), "{reply:?}");

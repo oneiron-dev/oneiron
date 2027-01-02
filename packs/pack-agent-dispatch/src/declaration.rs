@@ -32,7 +32,11 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::NOTICE, kinds::NOTICE, Shape::Table)
             .read_by(ReaderRule::AnyoneInThePlace),
     ];
-    d.hears = vec![outside::TASKS_FACT, outside::REVIEW_DELIVERY];
+    d.hears = vec![
+        outside::TASKS_FACT,
+        outside::REVIEW_DELIVERY,
+        outside::NOTES_EDIT_DELIVERY,
+    ];
     d.effects = vec![EffectDecl {
         name: effects::RUN_ROWS,
         guarded: false,
@@ -124,7 +128,7 @@ pub fn declaration() -> Declaration {
     // Requests only its own work/cursor powers, the exact read powers it calls (`agentdef`, `tasks`,
     // `memory.read`), and the exact unkept/free/read seat onward powers — never wildcards, `WORK`,
     // paid attempts, `memory.write`, or grant-giving powers. The loop's Code Mode calls, the
-    // two note operations and its speech post still need the proved agent's own powers.
+    // note operations and its speech post still need the proved agent's own powers.
     d.grant_asked = GrantAsked {
         powers: [
             verbs::STEP,
@@ -143,6 +147,10 @@ pub fn declaration() -> Declaration {
             outside::CODEMODE_RESUME,
             outside::NOTES_CREATE,
             outside::NOTES_LIST,
+            outside::NOTES_BRIEF_VIEW,
+            outside::NOTES_EDIT_REQUEST_ANSWER,
+            outside::NOTES_SUGGEST,
+            outside::NOTES_EDIT,
             outside::TALK_TURN_POST,
             outside::TALK_READ_ROOM,
             outside::TALK_READ_TURN,

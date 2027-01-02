@@ -9,10 +9,14 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::carry::facet_policy::{
+    EffectiveFacetAuthority, FacetGrantCeiling, LiveCoreAuthority, MemorySharingMode,
+};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::definition::{ContextPatch, Cut, ForkedContext};
 use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The fields of one version of a definition: the input of a save and the heart of what `get` answers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,3 +259,200 @@ pub struct ResolvedInContext {
 
 /// The first byte of an answer of `agentdef.resolve` that is a [`ResolvedInContext`].
 pub const IN_CONTEXT: u8 = 4;
+
+// ---------------------------------------------------------------------------------------------
+// The facets of an agent
+// ---------------------------------------------------------------------------------------------
+
+/// The kinds a facet is kept in. Both are keyed by the person's stored id, then the facet's key.
+pub mod facet_kinds {
+    use core_pack_api::base::register::Name;
+    /// One facet of one agent ([`super::FacetRecord`]). Gone when the facet is erased.
+    pub const FACET: Name = Name::new("agentdef.facet");
+    /// What is left of a facet that was deleted or erased ([`super::FacetTombstone`]): its id is given to no other.
+    pub const FACET_TOMBSTONE: Name = Name::new("agentdef.facet_tombstone");
+}
+
+/// The picture a facet is shown with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetAvatar {
+    /// A file of `artifacts`.
+    pub artifact_id: Option<Id>,
+    /// Or the name of a picture the app has.
+    pub preset: Option<String>,
+    /// A word or a sign drawn on it.
+    pub badge_hint: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FacetState {
+    Active,
+    /// Nothing is routed to it and nothing runs as it; all it has stays.
+    Disabled,
+    /// For ever: what it said is still shown as its own.
+    Deleted,
+    /// For ever: its row is gone, and its own notes are to be erased.
+    Erased,
+}
+
+/// A facet: one of several masks of one person, with a role, a look and a ceiling of its own. It is no person and holds
+/// no Grant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetRecord {
+    /// Short and typed after the handle of the person: `lab` in `@mira:lab`.
+    pub facet_id: String,
+    /// `facet_policy::facet_key` of the person and the facet's id.
+    pub facet_key: Id,
+    pub agent_definition: Id,
+    pub core_person: Id,
+    pub display_name: String,
+    pub avatar: FacetAvatar,
+    /// Added after the instructions of the definition.
+    pub role_prompt: String,
+    /// The skills of the definition it uses; `None`: all of them, and empty: none.
+    pub skill_filter: Option<BTreeSet<String>>,
+    pub grant_ceiling: FacetGrantCeiling,
+    /// The model it runs on, of those the definition names.
+    pub model_slot: Option<String>,
+    /// The seat it runs on; `None`: the definition's.
+    pub seat: Option<Name>,
+    pub memory_sharing: MemorySharingMode,
+    pub state: FacetState,
+    /// From 1, one more with each change.
+    pub revision: u32,
+    pub created_at: Moment,
+    pub updated_at: Moment,
+}
+
+/// A facet as a turn carries it: who spoke, and how they were shown then.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetStamp {
+    pub person: Id,
+    pub facet_id: String,
+    pub facet_key: Id,
+    pub display_name: String,
+    pub avatar: FacetAvatar,
+}
+
+/// What is left of a facet that is no more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetTombstone {
+    pub person: Id,
+    pub facet_id: String,
+    pub facet_key: Id,
+    /// Empty for one that was erased.
+    pub last_display_name: String,
+    pub state: FacetState,
+    pub updated_at: Moment,
+}
+
+/// `agentdef.facet.save`: a new facet, or all fields of one that stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetSaveArgs {
+    pub agent_definition: Id,
+    /// An agent made from that definition.
+    pub core_person: Id,
+    pub facet_id: String,
+    /// The revision this save changes; `None`: the facet is new.
+    pub revision: Option<u32>,
+    pub display_name: String,
+    pub avatar: FacetAvatar,
+    pub role_prompt: String,
+    pub skill_filter: Option<BTreeSet<String>>,
+    pub grant_ceiling: FacetGrantCeiling,
+    pub model_slot: Option<String>,
+    pub seat: Option<Name>,
+    pub memory_sharing: MemorySharingMode,
+}
+
+/// `agentdef.facet.list`: the facets of a definition, of a person, or of both together. One of the two is named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetListArgs {
+    pub agent_definition: Option<Id>,
+    pub core_person: Option<Id>,
+    /// Those that are disabled or deleted too, and the tombstones of the person named.
+    pub include_inactive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetListOut {
+    pub facets: Vec<FacetRecord>,
+    pub tombstones: Vec<FacetTombstone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetGetArgs {
+    pub core_person: Id,
+    pub facet_id: String,
+}
+
+/// `agentdef.facet.resolve`: what a run of an active facet is given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetResolveArgs {
+    pub core_person: Id,
+    pub facet_id: String,
+    /// What the person may do now, where the caller knows it: the answer then says what of it the facet may do. It is
+    /// the caller's word and opens nothing.
+    pub live: Option<LiveCoreAuthority>,
+}
+
+/// A facet and its definition together.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetResolvedOut {
+    /// The version of the definition it was read with, and the facet's revision.
+    pub made: VersionRef,
+    pub revision: u32,
+    pub effective_prompt: String,
+    pub effective_skills: Vec<SkillRef>,
+    /// `None`: the definition and the facet name none, and the house routes. Empty: no model may be used.
+    pub effective_models: Option<BTreeSet<String>>,
+    /// The ceilings of the definition's bound and of the facet together.
+    pub effective_ceiling: FacetGrantCeiling,
+    /// What the facet may do of the `live` authority asked with.
+    pub effective_authority: Option<EffectiveFacetAuthority>,
+    pub seat: Name,
+    pub model_slot: Option<String>,
+    pub memory_sharing: MemorySharingMode,
+    /// The definition's name in small letters, a colon and the facet's id. It reaches the facet in a room where the
+    /// person is shown, or has an alias, by that name.
+    pub qualified_handle: String,
+    pub stamp: FacetStamp,
+}
+
+/// `agentdef.facet.set_state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetStateArgs {
+    pub core_person: Id,
+    pub facet_id: String,
+    pub state: FacetState,
+}
+
+/// How a facet stands after `agentdef.facet.set_state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetStateOut {
+    pub state: FacetState,
+    /// `None` once it is erased.
+    pub facet: Option<FacetRecord>,
+    /// For one that is deleted or erased.
+    pub tombstone: Option<FacetTombstone>,
+    /// For an erase.
+    pub erased: Option<FacetEraseReport>,
+}
+
+/// `agentdef.facet.erase_person`: every facet of a person, in whatever state and at every place inside the call's. One
+/// that stands outside it refuses the act: call at a place that encloses them all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetErasePersonArgs {
+    pub core_person: Id,
+}
+
+/// The facets an act erased: their rows are gone. The notes in each one's own lane of memory are for the eraser of
+/// memory to take, by these keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetEraseReport {
+    pub erased_facet_keys: Vec<Id>,
+    /// The act took nothing of the person's own notes.
+    pub preserved_core: bool,
+    /// The keys of the person's facets that still stand.
+    pub preserved_siblings: Vec<Id>,
+}

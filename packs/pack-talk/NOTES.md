@@ -149,6 +149,36 @@
   three forms and `artifacts.copy` are its builder's.
 - WHAT A RANGE COSTS TODAY: every range opens the whole of the file in working memory (`CoreCalls::read_blob`, the core's).
 
+## A note part of a turn (Sat 2 Jan 2027, track 8A)
+- THE POST: in JSON a part may be `{"note": {"note": <id>, "pin": <version or none>}}`, alone in its part. A `title` and a
+  `kind` beside the id are taken and dropped. In the bytes the notes stand behind the choice, as
+  `Vec<PlacedNote { after, slot, note, pin }>`, and only when there are some: a post without one writes what it wrote. `slot`
+  is the note's place among the files and notes between the same two texts; the files fill the places no note holds. A post
+  of notes presses no choice. `talk.turn.parts_max` counts texts, files and notes together.
+- WHAT MAY BE CARRIED: a live note at the room's own place, shared with every reader of that place, at a version of its own
+  where one is named. Everything else is refused `talk.note_refused` in one text, whatever the reason: a note of a parent, a
+  child or a sibling place, one kept for its writer, an archived or erased one, an id that is no note, a version of another
+  note, a poster who may not read notes. A poster who may not post is refused before any note is looked up.
+- WHAT THE TURN KEEPS: one row of the kind `talk.turn.note` (`NoteRow`) under the turn's key, with ids and numbers and no word
+  of the note. It goes with the turn's erase and the note stays.
+- WHO READS IT is the notes pack's to say. Each read asks `notes.attachment.view` under the reader's own chain and this pack's
+  Grant, so the title and the kind are those of now. `Shown` has the note's facts. `Withheld` and `Erased` name nothing: not
+  the note, its version, its title or its kind. `Erased` is said only where an erase of the note's witness row
+  (`notes.witness`) is on record; this pack hears that kind for it.
+- IN EVERY READ THAT GIVES TURNS: `turn_notes: [{turn, parts}]` beside `turn_files` in JSON, and the last field of the bytes,
+  behind the views (on a room's page behind the thread summaries, which are then written even where there are none). A turn of
+  notes alone stands in no `turn_files`. A reader of the older forms reads the start of the bytes as before.
+- THE PLACE OF A PART: `order` as for a file, and `slot`, how many of the files and notes given before the same message stand
+  ahead of it. A file taken out is not counted.
+- THE BAND OF THE TURN (Gate Need G50, `check_kept_rows_over` in core-gate): the Gate refuses a kept turn stamped below the
+  strictest band its act read, and a read with no stamp counts as `UNSTAMPED` (2). The answer of `notes.attachment.view` has
+  none, nor has the `artifacts.version` row of a file kept in the room: a turn that carries either stands at 2. Of plain
+  words only the first post of a room stands at the place's 1 (`PRIVATE`): every later one has read the room's own rows,
+  which bear no stamp, and stands at 2 with or without a note. So a note moves the band of a room's first turn alone, as a
+  file does, and a reader cleared for less than 2 is not given that turn. Place, author and readers are those of any turn.
+- `talk.parts.note` answers `{supported: true}` to whoever may read a room: a client asks it before it offers the part.
+- A TITLE MOVES ONLY BY THE CORE'S REDACTION today: the notes pack has no verb that renames a note.
+
 ## A mark on a message (Wed 23 Dec 2026, row talk-reactions-put-take-back-and-read-with-each-message)
 - `talk.reaction.put` and `talk.reaction.take_back` (input `talk.form.reaction_args`, `ReactionArgs { room, turn, message:
   Option<Id>, mark: String }`; output `talk.form.reacted`, `Reacted { stands, written }`): the caller's own mark on a turn,
@@ -750,6 +780,8 @@ Rules of the old stream code, case by case:
 - `talk.read.span` on the trunk reads the main line.
 - A file part: `parts` of `talk.turn.post`, `turn_files` in every read of a turn, `talk.read.turn_file` (`ReadFileArgs` to
   `FileRead`) and `talk.turn.file.take_out` (`FileNamed` to the same). The kind `talk.turn.file` is this pack's to write.
+- A note part: `turn_notes` in every read of a turn (`forms_talk::TurnNotes`; `forms_talk::TurnReadWithNotes` reads the answer of
+  `talk.read.turn` with them) and `talk.parts.note`. The kind `talk.turn.note` is this pack's to write.
 - A mark: `talk.reaction.put` and `talk.reaction.take_back` (`ReactionArgs` to `Reacted`), read as `reactions` on a turn, a
   message and their headers. The kind `talk.reaction` is this pack's to write; `reaction_chain::ReactionEntry` is its entry.
 

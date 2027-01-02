@@ -191,6 +191,11 @@ macro_rules! shared_reads {
             ))
         }
 
+        // Of the bytes alone: no row, no clock and no Setting, so a worker answers it too.
+        fn signature_stands(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Option<bool> {
+            Some(core_secret::signing::verify_ed25519_raw(key, message, signature))
+        }
+
         // The narrowed view records the read. Only the Gate can inspect its receipt.
         fn made_with_of_version(
             &self,

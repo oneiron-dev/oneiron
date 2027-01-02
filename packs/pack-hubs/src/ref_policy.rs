@@ -4,7 +4,7 @@
 //! rules are the forms of the ref and the hub: `HubPin`, `HubSyncPolicy`, `HubRef` (as `FollowedRef`) and the hub's kind and
 //! endpoint from crates/oneiron-store/src/write_envelope/skill_source/hub_record.rs.
 
-pub use forms_hubs::HubPin;
+pub use forms_hubs::{HubKind, HubPin, HubSyncPolicy};
 use serde::{Deserialize, Serialize};
 
 /// The longest ref string, pin value or endpoint (the old hub text bound).
@@ -32,15 +32,6 @@ pub fn check_content_hash_hex(hex: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The transport a hub is read through (design choice 2: git, an index over HTTP, a local folder).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HubKind {
-    Git,
-    HttpIndex,
-    LocalDir,
-}
-
 /// The rule of a pin's value: a content hash is 64 lower-hex characters; any other value is a hub text.
 ///
 /// # Errors
@@ -50,28 +41,6 @@ pub fn check_hub_pin(pin: &HubPin) -> Result<(), &'static str> {
         HubPin::ContentHash(value) => check_content_hash_hex(value),
         HubPin::Semver(value) | HubPin::Tag(value) | HubPin::Commit(value) => check_hub_text(value, "hub pin value must be non-empty"),
         HubPin::None => Ok(()),
-    }
-}
-
-/// What a followed ref does when the hub moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HubSyncPolicy {
-    /// Follows a tag or a version: what it names is pinned at each fetch.
-    PinnedRef,
-    /// One commit.
-    PinnedCommit,
-    /// One content hash: drift is a failure.
-    ContentHashFrozen,
-    /// Whatever the hub serves: it has no pin of its own.
-    MirrorOfHub,
-}
-
-impl HubSyncPolicy {
-    /// Whether an update that needs nothing more may be taken without a person.
-    #[must_use]
-    pub const fn allows_automatic_update(self) -> bool {
-        matches!(self, Self::PinnedRef | Self::MirrorOfHub)
     }
 }
 

@@ -332,3 +332,109 @@ fn receipt_and_batch_caches_derive_only_the_required_pins() {
     drop(ks);
     assert_eq!(live.load(Ordering::SeqCst), 0);
 }
+
+/// RFC 8032, 7.1, test 2: the key, the message and the signature.
+const RFC_KEY: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+const RFC_MESSAGE: &[u8] = &[0x72];
+const RFC_SIGNATURE: &str = "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+    085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00";
+/// `S` of a signature the holder of [`RFC_KEY`] can make whose `R` is the neutral point: `S = H(R, A, M) * a`. The
+/// plain equation of RFC 8032 holds for it.
+const S_OVER_NEUTRAL_R: &str = "675d054595fa17cb6a44e3ada6ca385e55667e41a63fdab0ac22d10000354002";
+
+fn hex(text: &str) -> Vec<u8> {
+    core_base::hex::decode_vec(text).expect("hex")
+}
+
+fn neutral_point() -> Vec<u8> {
+    let mut point = vec![0; 32];
+    point[0] = 1;
+    point
+}
+
+#[test]
+fn an_ed25519_signature_from_outside_stands_for_its_own_key_message_and_bytes_alone() {
+    let (key, signature) = (hex(RFC_KEY), hex(RFC_SIGNATURE));
+    assert!(verify_ed25519_raw(&key, RFC_MESSAGE, &signature));
+    assert!(!verify_ed25519_raw(&key, &[], &signature));
+    assert!(!verify_ed25519_raw(&key, &[0x72, 0], &signature));
+    for bit in 0..8 {
+        assert!(!verify_ed25519_raw(&key, &[0x72 ^ (1 << bit)], &signature));
+    }
+    for (of, other) in [(&key, &signature), (&signature, &key)] {
+        for bit in 0..of.len() * 8 {
+            let mut flipped = of.clone();
+            flipped[bit / 8] ^= 1 << (bit % 8);
+            let (key, signature) = if of.len() == 32 {
+                (&flipped, other)
+            } else {
+                (other, &flipped)
+            };
+            assert!(
+                !verify_ed25519_raw(key, RFC_MESSAGE, signature),
+                "bit {bit} of {}",
+                of.len()
+            );
+        }
+    }
+    for length in [0, 31, 33, 64] {
+        let mut other = key.clone();
+        other.resize(length, 0);
+        assert!(!verify_ed25519_raw(&other, RFC_MESSAGE, &signature));
+    }
+    for length in [0, 32, 63, 65, 128] {
+        let mut other = signature.clone();
+        other.resize(length, 0);
+        assert!(!verify_ed25519_raw(&key, RFC_MESSAGE, &other));
+    }
+    // A signature the core made is over a labelled message: it is none over the bare bytes.
+    let mut ks = Keystore::in_memory();
+    let own = ks.generate();
+    let record = ks.sign(&own, PURPOSE, MESSAGE).expect("kept here");
+    let bare = &record.bytes[record.bytes.len() - 64..];
+    let public = ks.signer_keys(&own).expect("kept here").classical.bytes;
+    assert!(!verify_ed25519_raw(&public, MESSAGE, bare));
+}
+
+#[test]
+fn a_weak_or_a_second_encoding_of_a_key_or_a_signature_never_stands() {
+    let (key, signature) = (hex(RFC_KEY), hex(RFC_SIGNATURE));
+    // Under the neutral point as the key, R = the neutral point and S = 0 meet the plain equation for every message.
+    let forged = [neutral_point(), vec![0; 32]].concat();
+    let mut second_name = vec![0xff; 32];
+    (second_name[0], second_name[31]) = (0xee, 0x7f);
+    for weak in [neutral_point(), second_name, vec![0; 32]] {
+        assert!(!verify_ed25519_raw(&weak, b"any message", &forged));
+    }
+    let weak_r = [neutral_point(), hex(S_OVER_NEUTRAL_R)].concat();
+    assert!(!verify_ed25519_raw(&key, RFC_MESSAGE, &weak_r));
+
+    // S + L is S to the plain equation.
+    let order = hex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
+    let (mut moved, mut carry) = (signature, 0);
+    for (byte, add) in moved[32..].iter_mut().zip(order) {
+        let sum = u16::from(*byte) + u16::from(add) + carry;
+        (*byte, carry) = (sum as u8, sum >> 8);
+    }
+    assert!(!verify_ed25519_raw(&key, RFC_MESSAGE, &moved));
+}
+
+#[test]
+fn a_key_is_read_in_its_one_encoding() {
+    let y = |low: u8, high: u8| [vec![low], vec![0xff; 30], vec![high]].concat();
+    for sign in [0, 0x80] {
+        assert!(is_canonical_ed25519_key(&y(0xec, 0x7f | sign)), "p - 1");
+        for low in 0xed..=0xff {
+            assert!(
+                !is_canonical_ed25519_key(&y(low, 0x7f | sign)),
+                "p and above"
+            );
+        }
+        assert!(is_canonical_ed25519_key(&y(0xff, 0x7e | sign)));
+    }
+    // The leaf's reader takes some of them, so the check stands here.
+    let taken = (0xed..=0xff).filter(|low| {
+        leaf_crypto::VerifyingKey::from_bytes(SuiteId::SIG_ED25519_V1, &y(*low, 0x7f)).is_ok()
+    });
+    assert!(taken.count() > 0);
+}

@@ -71,6 +71,10 @@ fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_win
         outside::CODEMODE_RESUME,
         outside::NOTES_CREATE,
         outside::NOTES_LIST,
+        outside::NOTES_BRIEF_VIEW,
+        outside::NOTES_EDIT_REQUEST_ANSWER,
+        outside::NOTES_SUGGEST,
+        outside::NOTES_EDIT,
         outside::TALK_TURN_POST,
         outside::AGENTDEF_GET,
         outside::AGENTDEF_SEAT_OF,
@@ -106,7 +110,7 @@ proptest! {
         step in any::<u64>(),
         call in any::<u32>(),
     ) {
-        use crate::replay::{call_id, speech_id, replayed, CallMet};
+        use crate::replay::{call_id, speech_id, stamp_id, replayed, CallMet};
         use crate::forms::StepEnd;
         let run = Id::of(Purpose::new("loop.test.run"), &[b"replay"]);
         let identity = call_id(&run, step, call);
@@ -114,6 +118,7 @@ proptest! {
             &[&run.to_stored(), &step.to_be_bytes(), &call.to_be_bytes()]);
         prop_assert_eq!(identity, expected);
         prop_assert_ne!(identity, speech_id(&run, step));
+        prop_assert_ne!(speech_id(&run, step), stamp_id(&run, step));
         prop_assert_ne!(identity, call_id(&run, step ^ 1, call));
         prop_assert_ne!(identity, call_id(&run, step, call ^ 1));
         prop_assert_ne!(identity, call_id(&identity, step, call));

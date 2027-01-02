@@ -14,3 +14,6 @@ Known by their ids and not filed again (the brief, section 5, and the fan-out's 
 - G70 | the catalogue's install takes staged bytes of a pack | a take of a pack
 - NEW (the brief) | a git read with no process, a bounded reader of a local folder | the git and local-folder transports, and with them the first hub (sentence 8)
 - SKILL-L5 | a row kept at a wider place is shown to a call at a narrower one | a take at a project of a package kept at its world
+
+Closed:
+- HUB-N4 | `CoreCalls::signature_stands(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Option<bool>`: whether an Ed25519 signature of this key stands over this message | landed as asked (core-pack-api, `body/calls_signatures.rs`; the check is `core_secret::signing::verify_ed25519_raw`) | `hubs.repo.sync` hands it to `repos::verify_repo_sync_payload`: a repository that takes signed content alone is synced when its trusted key signed the payload

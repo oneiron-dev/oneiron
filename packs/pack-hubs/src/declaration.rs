@@ -74,6 +74,11 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::ORIGIN, kinds::ORIGIN, Shape::Table),
         KindDecl::new(kinds::SIGNAL, kinds::SIGNAL, Shape::Table),
         KindDecl::new(kinds::PACKAGE, kinds::PACKAGE, Shape::Table).stays_on_one_machine("fetched bytes wait on the machine that fetched them until they are taken or dropped"),
+        KindDecl::new(kinds::BUNDLE, kinds::BUNDLE, Shape::Table),
+        KindDecl::new(kinds::BUNDLE_OWNER, kinds::BUNDLE_OWNER, Shape::Table),
+        KindDecl::new(kinds::REPO, kinds::REPO, Shape::Table),
+        KindDecl::new(kinds::REPO_BUNDLE, kinds::REPO_BUNDLE, Shape::Table),
+        KindDecl::new(kinds::BUNDLE_APPROVAL, kinds::BUNDLE_APPROVAL, Shape::Table),
     ]
 }
 
@@ -157,6 +162,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::ORIGIN, form::PACKAGE_ARGS, form::ORIGINS),
         VerbDecl::read(verbs::SIGNALS, form::PACKAGE_ARGS, form::SIGNALS),
         static_scan,
+        write(verbs::REPO_ADD, form::REPO_ADD, form::REPO_SEEN, Undo::ByVerb { verb: verbs::REPO_REMOVE }, &rows),
+        // A link made again has nothing staged until its next sync: not stated.
+        write(verbs::REPO_REMOVE, form::REPO_REMOVE, form::REPO_REMOVED, Undo::Unstated, &rows),
+        // What an earlier sync staged is not kept beside the later one: not stated.
+        write(verbs::REPO_SYNC, form::REPO_SYNC, form::REPO_SYNCED, Undo::Unstated, &rows),
+        // A removal takes a first install back, and not an upgrade: not stated.
+        write(verbs::BUNDLE_INSTALL, form::BUNDLE_INSTALL, form::BUNDLE_INSTALLED, Undo::Unstated, &rows),
+        write(verbs::BUNDLE_SET_ENABLED, form::BUNDLE_ENABLE, form::BUNDLE_ENABLED, Undo::ByVerb { verb: verbs::BUNDLE_SET_ENABLED }, &rows),
+        // An install may need an approval again, or the repository may be gone: not stated.
+        write(verbs::BUNDLE_REMOVE, form::BUNDLE_REMOVE, form::BUNDLE_REMOVED, Undo::Unstated, &rows),
+        write(verbs::BUNDLE_PIN_PACK, form::PACK_PIN, form::PACK_PINNED, Undo::ByVerb { verb: verbs::BUNDLE_UNPIN_PACK }, &rows),
+        write(verbs::BUNDLE_UNPIN_PACK, form::PACK_PIN, form::PACK_PINNED, Undo::ByVerb { verb: verbs::BUNDLE_PIN_PACK }, &rows),
+        VerbDecl::read(verbs::REPO_LIST, form::NOTHING, form::REPO_LIST),
+        VerbDecl::read(verbs::BUNDLE_LIST, form::BUNDLE_LIST_ARGS, form::BUNDLE_LIST),
+        VerbDecl::read(verbs::BUNDLE_PREVIEW, form::BUNDLE_PREVIEW, form::BUNDLE_PLAN),
     ]
 }
 
@@ -189,15 +209,25 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A Member reads hubs, origins and signals (the brief's three); an Admin (and the Owner, by his own proof) holds
+/// A Member reads hubs, origins and signals (the brief's three), and the repositories, the bundles and the plan of a
+/// bundle; an Admin (and the Owner, by his own proof) holds
 /// the rest. `hubs.scan` and `hubs.search` reach a guarded effect: no role gives such a power, so neither is
 /// listed, and a person who is not the Owner needs a Grant that names the verb.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS];
+    let reads = [
+        verbs::LIST,
+        verbs::ORIGIN,
+        verbs::SIGNALS,
+        verbs::REPO_LIST,
+        verbs::BUNDLE_LIST,
+        verbs::BUNDLE_PREVIEW,
+    ];
     let admin = [
         verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::TAKE,
         verbs::TAKE_SHIPPED, verbs::DISCOVER, verbs::UPDATES, verbs::UPDATE_CHECK,
-        verbs::UPDATE_SETTLE, verbs::JOB_UPDATE,
+        verbs::UPDATE_SETTLE, verbs::JOB_UPDATE, verbs::REPO_ADD, verbs::REPO_REMOVE, verbs::REPO_SYNC,
+        verbs::BUNDLE_INSTALL, verbs::BUNDLE_SET_ENABLED, verbs::BUNDLE_REMOVE, verbs::BUNDLE_PIN_PACK,
+        verbs::BUNDLE_UNPIN_PACK,
     ];
     vec![RolePreset { role: roles::ADMIN, powers: admin.into_iter().chain(reads.clone()).collect() }, RolePreset { role: roles::MEMBER, powers: reads.to_vec() }]
 }

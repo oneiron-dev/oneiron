@@ -77,8 +77,14 @@ const __PAGED_VERBS = Object.freeze({
     "machine.read": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
     "memory.read_document_at": { inKey: "offset", outKey: "next_offset", listKey: "text", kind: "token" },
     "memory.search": { inKey: null, outKey: null, listKey: null, kind: "once" },
+    "notes.edit_request.list": {
+        inKey: "after", outKey: "request", listKey: null, kind: "last", first: { count: 100 }
+    },
     "notes.find": { inKey: null, outKey: null, listKey: null, kind: "once" },
     "notes.list": { inKey: null, outKey: null, listKey: null, kind: "once" },
+    "notes.suggestion.list": {
+        inKey: "after", outKey: "suggestion", listKey: null, kind: "last", first: { count: 100 }
+    },
     "pack.list_verbs": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
     "program.read": {
         inKey: "output.from", outKey: "job.output.next", listKey: "job.output.text", kind: "token",

@@ -168,11 +168,17 @@ fn archive_one_note(act: &Act, note: &Note) -> Result<Batch, Refusal> {
                 proposed_at: None,
                 proposed_days: None,
             },
-        )?))
+        )?)
+        .and(act.close_open_requests_and_bump_token(note)?))
 }
 
 fn age_open_ids(act: &Act, ids: &[Id]) -> Result<(u64, Batch), Refusal> {
     let own = act.cx.is_own_act_of(&PACK);
+    // A batch that waited for a yes may find a row kept from some readers on a note that had none when it was sorted.
+    // Its floor would reach every other note here: nothing is archived, and the next run sorts them anew.
+    if ids.iter().any(|id| act.collab_is_held(*id)) {
+        return Ok((0, Batch::new()));
+    }
     let mut batch = Batch::new();
     let mut archived = 0u64;
     for &id in ids {
@@ -252,8 +258,9 @@ pub fn age(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
         if !note_is_due_with_aged(act, &note, own, prior_aged.as_ref()) {
             continue;
         }
-        let held =
-            note.row.readers.is_some() || prior_aged.is_some_and(|row| row.readers.is_some());
+        let held = note.row.readers.is_some()
+            || prior_aged.is_some_and(|row| row.readers.is_some())
+            || act.collab_is_held(id);
         if held {
             held_due.push((id, note.row.place));
         } else {
@@ -385,7 +392,7 @@ fn review_one_aged_row(
         .memory()
         .rows_written_from(act.view, &note_key(id))
         .iter()
-        .any(|from| !own_tables.contains(&from.table));
+        .any(|from| !own_tables.contains(&from.table) && !kinds::COLLAB.contains(&from.table));
     if linked {
         return Ok(None);
     }

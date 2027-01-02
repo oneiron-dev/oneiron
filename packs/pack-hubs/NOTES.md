@@ -278,3 +278,26 @@ Three ports, each with its operations and forms, in `src/forms.rs` (postcard, fi
 One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
 
 - **read/write beyond grant**: Bytes fetched for a commit-pinned ref are kept only when the hub revision they came from is that pinned commit. Guard: `tests/hubs/main.rs::sentences::bytes_fetched_for_a_commit_pinned_ref_are_dropped_when_the_hub_revision_is_not_that_commit`. Break: in `src/body/package.rs`, `check_pin`, `HubPin::Commit(pinned) if pinned != revision => Err(mismatch("commit")),` becomes `HubPin::Commit(pinned) if pinned != revision && pinned == revision => Err(mismatch("commit")),`.
+
+## Bundles and linked repositories (0.7.0)
+
+- A bundle is a flat list of packs. Who holds a pack is one row per owner in `hubs.bundle_owner` (a bundle or a direct
+  pin; the vault's own packs are held by rule and have no row). The count of owners is read from those rows and kept
+  nowhere. Every change of them expects and moves one `revision` row, so two changes made from the same rows cannot
+  both stand.
+- This pack decides which packs go in or out and says so in its answer (`packs_to_install`, `removed_packs`); the
+  catalogue's own install and remove are the host's calls. `packs_already_present` lets the host name the packs that
+  were there before any bundle: a removal does not name those.
+- `packs_to_install` is install or replace: an upgrade names there every pack that stays and whose effective pin
+  (integrity included) or least version moved, whether the bundle is on or off. One that did not move is not named.
+- `hubs.repo.sync` takes what the host fetched as its `payload`. Nothing is fetched here: without one it answers
+  `hubs.transport_not_built`. A sync checks, scans and stages; it never installs.
+- A plan's digest covers the bundle, its publisher and revision, its manifest, what the scan read and the powers asked
+  for. An install from outside is admitted by that digest alone. Any holder of the install's power can give it; the row
+  in `hubs.bundle_approval` says who did.
+- A signature is checked by the core (`CoreCalls::signature_stands`, HUB-N4, closed: strict Ed25519 over
+  `repos::repo_signing_message` of the payload's digest). One that does not stand refuses the sync of any repository.
+  One of the repository's `trusted_pubkey_hex` is `Verified`; `require_signed` takes nothing less, and is linked only
+  with such a key. Where no key is trusted, a signature that stands is still `Unchecked`: the payload brought its key.
+- Who owns what is one answer for the vault. A write from a place that cannot see every edge is refused, not planned
+  from the part it sees.

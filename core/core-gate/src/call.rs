@@ -39,6 +39,7 @@
 pub(crate) mod arming;
 mod closed_write;
 pub mod connection;
+pub mod facet_gate;
 mod funding;
 pub(crate) mod hands;
 pub(crate) mod heard;

@@ -8,6 +8,7 @@
 mod admit;
 mod bind;
 mod document;
+mod facets;
 mod legacy;
 mod projection;
 mod read;
@@ -334,6 +335,18 @@ impl CompiledBody for AgentDefinitionsBody {
             self.seat_of(reads, self.args_of(name, cx, input)?)
         } else if name == &verbs::TAKE_FETCHED {
             self.take_fetched(reads, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::FACET_SAVE {
+            facets::save(reads, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::FACET_LIST {
+            facets::list(reads, self.args_of(name, cx, input)?)
+        } else if name == &verbs::FACET_GET {
+            facets::get(reads, self.args_of(name, cx, input)?)
+        } else if name == &verbs::FACET_RESOLVE {
+            self.resolve_facet(reads, self.args_of(name, cx, input)?)
+        } else if name == &verbs::FACET_SET_STATE {
+            facets::set_state(reads, self.args_of(name, cx, input)?)
+        } else if name == &verbs::FACET_ERASE_PERSON {
+            facets::erase_person(reads, self.args_of(name, cx, input)?)
         } else {
             Err(no_such_entry(name))
         }

@@ -1,7 +1,8 @@
 //! Signed room calls in a rooted vault. A memory record stands for a turn naming nobody.
-//! Talk tests exercise real posts and dispatch wakes.
+//! Talk tests exercise real posts and dispatch wakes, and the facet tests their runs too.
 
 mod cards;
+mod facets;
 mod line;
 mod talk;
 

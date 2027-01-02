@@ -213,6 +213,7 @@ fn dispatch_advance_routes_via_agentdef_seat_of_and_calls_describe_note() {
             class: None,
             job: None,
             from: None,
+            facet_id: None,
         };
         let woken: Woken = vault.done_by(Some(who.key), verbs::WAKE, &ask, home());
         let stream = StreamLeft {

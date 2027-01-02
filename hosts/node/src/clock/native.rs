@@ -1643,6 +1643,8 @@ pub(super) fn run_within(
     release_budget: Duration,
 ) -> ClockResult<()> {
     valid(p.native.is_some())?;
+    // The host opens this delivery in the profile's room, where no note's edit request is settled.
+    super::inbox::answers_in_a_room(&req.session, reason)?;
     valid(p.entries.as_deref().is_some_and(|list| !list.is_empty()))?;
     let entry = resolved.start.entry.clone().ok_or(InvalidProfile)?;
     let model = resolved.start.model.clone().ok_or(InvalidProfile)?;

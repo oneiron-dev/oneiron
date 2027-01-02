@@ -161,16 +161,16 @@ pub(super) fn lay_over(call: &Call<'_>, turns: &mut [TurnSeen]) {
 }
 
 /// A turn this caller is shown, with its kept key and the place it stands at.
-struct Shown {
-    key: RowKey,
-    place: Place,
-    row: Turn,
+pub(super) struct Shown {
+    pub key: RowKey,
+    pub place: Place,
+    pub row: Turn,
 }
 
 /// The turn `id`, as `talk.read.turn` shows it at the place of the call. No input here names its room, so each
 /// conversation is asked for it by key: the index by place names them, whoever reads, and one from before that index
 /// is named by the first turn of it this caller is shown.
-fn turn_shown(call: &Call<'_>, id: Id) -> Option<Shown> {
+pub(super) fn turn_shown(call: &Call<'_>, id: Id) -> Option<Shown> {
     let mut from = Vec::new();
     loop {
         let next = |table: &Name, to: Option<&[u8]>| {
@@ -242,7 +242,7 @@ fn no_such_message() -> Refusal {
 
 /// Whether the caller wrote `turn` and may still write in its room, as a post asks it. What a relay carried is an
 /// Owner's words under the relay's name: they are not the relay's to change.
-fn is_its_author(call: &Call<'_>, turn: &Shown) -> bool {
+pub(super) fn is_its_author(call: &Call<'_>, turn: &Shown) -> bool {
     let (room, author) = (turn.row.room, turn.row.author);
     let in_the_room = || {
         call.core.room_has_member(room, author) || call.core.private_thread_has_member(room, author)

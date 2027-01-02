@@ -2,9 +2,11 @@
 //! bytes and a batch. A row of its own tables is read through the view and cut to the call's place: a row out of
 //! reach reads as one that is not there. Every write lands at the call's place or inside it.
 
+mod bundles;
 mod http_index;
 mod hub_rows;
 mod package;
+mod repos;
 mod scan;
 mod take;
 mod update;
@@ -17,8 +19,9 @@ use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Write
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use crate::forms::{
-    Discover, HubArgs, HubPut, Nothing, PackageArgs, PackageOfRef, RefArgs, RefSet, ScanRequest,
-    ShippedMemberTake, UpdateSettle,
+    BundleEnableArgs, BundleInstallArgs, BundleListArgs, BundlePreviewArgs, BundleRemoveArgs, Discover, HubArgs, HubPut,
+    Nothing, PackPinArgs, PackageArgs, PackageOfRef, RefArgs, RefSet, RepoAddArgs, RepoRemoveArgs, RepoSyncArgs,
+    ScanRequest, ShippedMemberTake, UpdateSettle,
 };
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -137,6 +140,17 @@ enum Asked {
     UpdateJob,
     UpdateSettle(UpdateSettle),
     Updates(HubArgs),
+    RepoAdd(RepoAddArgs),
+    RepoList,
+    RepoRemove(RepoRemoveArgs),
+    RepoSync(RepoSyncArgs),
+    BundleList(BundleListArgs),
+    BundlePreview(BundlePreviewArgs),
+    BundleInstall(BundleInstallArgs),
+    BundleSetEnabled(BundleEnableArgs),
+    BundleRemove(BundleRemoveArgs),
+    BundlePin(PackPinArgs),
+    BundleUnpin(PackPinArgs),
 }
 
 /// The ONE table of verb and input form: `call` runs what it reads, and `reads_input` asks it before a hold. A
@@ -161,6 +175,17 @@ fn asked(verb: &Name, args: &[u8]) -> Result<Option<Asked>, Refusal> {
         v if *v == verbs::JOB_UPDATE => exactly::<Nothing>(args).map(|_| Asked::UpdateJob),
         v if *v == verbs::UPDATE_SETTLE => exactly(args).map(Asked::UpdateSettle),
         v if *v == verbs::UPDATES => exactly(args).map(Asked::Updates),
+        v if *v == verbs::REPO_ADD => exactly(args).map(Asked::RepoAdd),
+        v if *v == verbs::REPO_LIST => exactly::<Nothing>(args).map(|_| Asked::RepoList),
+        v if *v == verbs::REPO_REMOVE => exactly(args).map(Asked::RepoRemove),
+        v if *v == verbs::REPO_SYNC => exactly(args).map(Asked::RepoSync),
+        v if *v == verbs::BUNDLE_LIST => exactly(args).map(Asked::BundleList),
+        v if *v == verbs::BUNDLE_PREVIEW => exactly(args).map(Asked::BundlePreview),
+        v if *v == verbs::BUNDLE_INSTALL => exactly(args).map(Asked::BundleInstall),
+        v if *v == verbs::BUNDLE_SET_ENABLED => exactly(args).map(Asked::BundleSetEnabled),
+        v if *v == verbs::BUNDLE_REMOVE => exactly(args).map(Asked::BundleRemove),
+        v if *v == verbs::BUNDLE_PIN_PACK => exactly(args).map(Asked::BundlePin),
+        v if *v == verbs::BUNDLE_UNPIN_PACK => exactly(args).map(Asked::BundleUnpin),
         _ => return Err(no_such_entry(verb)),
     })
 }
@@ -198,6 +223,17 @@ impl CompiledBody for HubsBody {
             Asked::UpdateJob => self.update_job(cx, view, core),
             Asked::UpdateSettle(args) => self.update_settle(cx, view, core, args),
             Asked::Updates(args) => self.updates(cx, view, args),
+            Asked::RepoAdd(args) => repos::add(cx, view, args),
+            Asked::RepoList => repos::list(cx, view),
+            Asked::RepoRemove(args) => repos::remove(cx, view, args),
+            Asked::RepoSync(args) => repos::sync(cx, view, core, args),
+            Asked::BundleList(args) => bundles::list(cx, view, args),
+            Asked::BundlePreview(args) => bundles::preview(cx, view, args),
+            Asked::BundleInstall(args) => bundles::install(cx, view, args),
+            Asked::BundleSetEnabled(args) => bundles::set_enabled(cx, view, args),
+            Asked::BundleRemove(args) => bundles::remove(cx, view, args),
+            Asked::BundlePin(args) => bundles::pin_pack(cx, view, args),
+            Asked::BundleUnpin(args) => bundles::unpin_pack(cx, view, args),
         }
     }
 
@@ -276,6 +312,17 @@ fn bound(cx: &ActContext, key: &Name, default: i64) -> usize {
 
 fn invalid(why: impl Into<String>) -> Refusal {
     Refusal::new(words::ROW_INVALID, why.into())
+}
+
+/// The refusal a pure rule of bundles and repositories names: its word, `: `, and the reason.
+fn refusal_of(why: &'static str) -> Refusal {
+    let named = why.split_once(": ").and_then(|(word, reason)| {
+        Some((words::ALL.iter().find(|w| w.as_str() == word)?, reason))
+    });
+    match named {
+        Some((word, reason)) => Refusal::new(word.clone(), reason),
+        None => Refusal::new(words::REPO_INVALID, why),
+    }
 }
 
 fn no_such_entry(name: &Name) -> Refusal {

@@ -12,7 +12,7 @@ use core_pack_api::{Access, Callers, run_before};
 use core_pack_api::{CompiledBody, base::register::Name};
 use proofs_host::models::{encode, id};
 use proptest::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn the_declaration_is_true_and_its_pin_is_stable() {
@@ -315,6 +315,7 @@ fn room(named: &[u8], unnamed_wake: UnnamedWake, host_chimes: bool) -> RoomValue
         watchers: BTreeSet::new(),
         speaker_is_human: true,
         named_agents: named.to_vec(),
+        named_facets: BTreeMap::new(),
         explicitly_addressed: !named.is_empty(),
         thread_participants: BTreeSet::new(),
         answers_turn_of: None,
@@ -367,6 +368,45 @@ fn a_burst_of_three_human_turns_that_name_nobody_wakes_the_host_once_and_nobody_
     );
 }
 
+#[test]
+fn a_turn_wakes_an_agent_once_as_each_facet_it_names_however_often_it_is_heard() {
+    let facets = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<BTreeSet<_>>()
+    };
+    let both = RoomValues {
+        named_facets: BTreeMap::from([(3, facets(&["lab", "daily"])), (9, facets(&["lab"]))]),
+        ..room(&[3, 4], UnnamedWake::Nobody, false)
+    };
+    let one = RoomValues {
+        named_facets: BTreeMap::from([(3, facets(&["lab"]))]),
+        ..both.clone()
+    };
+    let stretch = [
+        human_turn(1, both.clone()),
+        human_turn(1, both),
+        human_turn(2, one),
+    ];
+    let wakes = wakes_of_a_stretch(&stretch).expect("under the ceiling");
+    let woken: Vec<_> = wakes
+        .iter()
+        .map(|wake| (wake.turn, wake.agent, wake.facet_id.as_deref()))
+        .collect();
+    assert_eq!(
+        woken,
+        [
+            (1, 3, Some("daily")),
+            (1, 3, Some("lab")),
+            (1, 4, None),
+            (2, 3, Some("lab")),
+            (2, 4, None)
+        ],
+        "a facet of somebody who is not woken wakes nobody"
+    );
+}
+
 proptest! {
 
     #[test]
@@ -396,7 +436,10 @@ proptest! {
                 .find(|heard| heard.turn == wake.turn)
                 .expect("a wake's cause is a turn of the stretch");
             prop_assert!(wake.agent != heard.speaker && heard.room.wakeable.contains(&wake.agent));
-            prop_assert!(seen.insert((wake.turn, wake.agent)), "one wake for one agent and turn");
+            prop_assert!(
+                seen.insert((wake.turn, wake.agent, wake.facet_id.clone())),
+                "one wake for one agent, facet and turn"
+            );
             if matches!(wake.cause, WakeCause::RoomHost | WakeCause::WritersCompanion) {
                 prop_assert!(heard.room.speaker_is_human && heard.room.named_agents.is_empty());
                 prop_assert!(unnamed.insert((heard.stands_in, wake.agent)), "a burst wakes its agent once");

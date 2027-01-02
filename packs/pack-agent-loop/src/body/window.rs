@@ -17,14 +17,16 @@ pub(crate) use board_view::Rode;
 pub use offered::{LocalTool, LocalToolSource};
 
 use super::run::{ShownCause, WIRE_TEACHING, shown_cause, source_of};
-use super::encode;
+use super::{encode, facet};
+use crate::forms::agentdef::FacetResolvedOut;
 use crate::forms::*;
 use crate::model_request::{self, PastStep, PastStepShown, PastTurn, RequestParts};
 use crate::steps::{Half, KeptStep, step_key};
 use crate::{keys, outside, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::base::register::Name;
+use core_pack_api::carry::facet_policy::MemoryLanePolicy;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{RowKey, View};
@@ -38,7 +40,7 @@ const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
 /// keeps the old claim rule whole. It names only the wakes this pack opens ([`wake_line`]): review and channel join
 /// when those wakes exist. NAMES[room-participation]: `room.claim`.
 pub const WAKE_GRAMMAR: &str = "A turn that an event started closes with \
-    <turn wake=\"...\" response=\"optional\"/>; wake names the event: inbox, task or room. \
+    <turn wake=\"...\" response=\"optional\"/>; wake names the event: inbox, task, room or note. \
     Read the live state first. To answer in a room, take the eligible claim first (room.claim, \
     or the turn an accepted offer binds). HeldBy or NotAddressed means no ordinary room reply. \
     response=\"optional\" is about speech only: no output for the room is a valid completion.";
@@ -53,6 +55,8 @@ pub struct Built {
     pub(crate) sources: Vec<RowKey>,
     /// Why the board it carries is as it is, for the try that sends it; None: no board rode.
     pub(crate) board: Option<Rode>,
+    /// The edit request that woke the run.
+    pub(crate) note: Option<super::note::NoteTarget>,
 }
 
 fn language(cx: &ActContext) -> String {
@@ -63,7 +67,7 @@ fn language(cx: &ActContext) -> String {
 }
 
 /// The opener of a run an event started, from the wake's own class (old `engine_executor/repl/request.rs`, FIX
-/// 15011; old `context_board/turn_opener.rs` names the events): a task's fact is a task wake, a digest an inbox wake,
+/// 15011; old `context_board/turn_opener.rs` names the events): a task's fact is a task wake, an edit request on a note a note wake, a digest an inbox wake,
 /// any other message a room wake. A child's run was started by its asker's prompt, not by an event: none. No row
 /// key and no clock read: the opener is the same bytes at the try that opens a step and at the try that sends it.
 pub fn wake_line(run: &SeatRun) -> Option<String> {
@@ -73,12 +77,24 @@ pub fn wake_line(run: &SeatRun) -> Option<String> {
     let wake = run.wakes.first()?;
     let event = if wake.cause.kind == outside::TASKS_FACT {
         "task"
+    } else if wake.cause.kind == outside::NOTES_EDIT_DELIVERY {
+        "note"
     } else if wake.class == MessageClass::Digest {
         "inbox"
     } else {
         "room"
     };
     Some(format!("<turn wake=\"{event}\" response=\"optional\"/>"))
+}
+
+/// What a past step sent. One of no program that the run went on after was a settlement that did not stand: it is shown
+/// as it was written, so the model knows what the console is about.
+fn sent(replied: &Replied) -> String {
+    match (&replied.program, &replied.speech) {
+        (Some(program), _) => program.clone(),
+        (None, Some(speech)) => format!("rest()\n{speech}"),
+        (None, None) => String::new(),
+    }
 }
 
 /// Part 3 today: the run's own kept steps, each closed one with a reply as its program, console and the heal's
@@ -88,13 +104,23 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
     let mut rows = Vec::new();
     let steps = kept
         .iter()
-        .filter_map(|step| step.closed.as_ref().and_then(|closed| closed.replied.as_ref().map(|replied| (step.step, replied, closed))))
+        .filter_map(|step| {
+            step.closed.as_ref().and_then(|closed| {
+                closed
+                    .replied
+                    .as_ref()
+                    .map(|replied| (step.step, replied, closed))
+            })
+        })
         .map(|(step, replied, closed)| {
-            rows.extend([step_key(&run.id, step, Half::Opened), step_key(&run.id, step, Half::Closed)]);
+            rows.extend([
+                step_key(&run.id, step, Half::Opened),
+                step_key(&run.id, step, Half::Closed),
+            ]);
             PastStep {
                 fold_tail: Vec::new(),
                 shown: PastStepShown::Turn(PastTurn {
-                    program: replied.program.clone().unwrap_or_default(),
+                    program: sent(replied),
                     console: closed.console.clone(),
                     console_whole: true,
                     feedback: replied.heal.refusal.clone(),
@@ -110,12 +136,28 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
 /// the way narrows it), the row the step is written from left out. Only the rows SERVED reach the message, by their
 /// words: no key, no score, no count of rows a floor withheld and no key of a row cut (of the reply its rows alone
 /// are used). A refused ask (recall not installed, a power not held) adds no part.
+///
+/// `lanes`: the facet's. It is asked inside its own places, and each row served is judged again by where it is KEPT: the
+/// person's place holds the places of every facet of theirs.
 fn memories(
     cx: &ActContext,
+    view: &dyn View,
     core: &dyn CoreCalls,
+    lanes: Option<&MemoryLanePolicy>,
     task: &str,
     sources: &[RowKey],
 ) -> (Option<String>, Vec<RowKey>) {
+    let inside = lanes.map_or_else(Vec::new, |lanes| lanes.recall_scope_places(&cx.place));
+    // To recall, no place named is every place: a facet with none here recalls nothing.
+    if lanes.is_some() && inside.is_empty() {
+        return (None, Vec::new());
+    }
+    let admits = |key: &RowKey| {
+        lanes.is_none_or(|lanes| {
+            let kept = view.get(key);
+            kept.is_some_and(|row| lanes.admits_row_place(&cx.place, &row.place))
+        })
+    };
     // The new turn's words, and every other field at the Owner's defaults.
     let asked = RecallAsked {
         question: task.to_owned(),
@@ -132,12 +174,20 @@ fn memories(
         form: None,
         spread_stretches: None,
         plan: None,
-        inside: Vec::new(),
+        inside,
         writer_classes: None,
         include_vectors: None,
         required_places: Vec::new(),
     };
-    let InnerCall::Done(bytes) = core.call_verb(&outside::RECALL_ASK, &ActInput { place: Some(cx.place), args: encode(&asked), ..ActInput::default() }.encode()) else {
+    let InnerCall::Done(bytes) = core.call_verb(
+        &outside::RECALL_ASK,
+        &ActInput {
+            place: Some(cx.place),
+            args: encode(&asked),
+            ..ActInput::default()
+        }
+        .encode(),
+    ) else {
         return (None, Vec::new());
     };
     let Ok(reply) = postcard::from_bytes::<RecallReply>(&bytes) else {
@@ -147,25 +197,45 @@ fn memories(
         .rows
         .into_iter()
         .filter(|row| !sources.contains(&row.key) && !row.text.trim().is_empty())
+        .filter(|row| admits(&row.key))
         .collect();
     if served.is_empty() {
         return (None, Vec::new());
     }
-    let lines: Vec<String> = served.iter().map(|row| format!("- {}", row.text.trim())).collect();
-    (Some(format!("Memories:\n{}", lines.join("\n"))), served.into_iter().map(|row| row.key).collect())
+    let lines: Vec<String> = served
+        .iter()
+        .map(|row| format!("- {}", row.text.trim()))
+        .collect();
+    (
+        Some(format!("Memories:\n{}", lines.join("\n"))),
+        served.into_iter().map(|row| row.key).collect(),
+    )
 }
 
 /// The instructions of the version of the definition a child's run names, read by `agentdef.get` through the act's
 /// view, with the key of the version's entity (agent-definitions' `version_key`, Memory's entity table). Err: the
 /// view does not show that version (or agent-definitions is not installed, or a power is not held).
 fn instructions(core: &dyn CoreCalls, child: &ChildStart) -> Result<(String, RowKey), Name> {
-    let asked = agentdef::GetArgs { definition: child.definition, version: Some(child.version) };
-    let InnerCall::Done(bytes) = core.call_verb(&outside::AGENTDEF_GET, &ActInput { args: encode(&asked), ..ActInput::default() }.encode()) else {
+    let asked = agentdef::GetArgs {
+        definition: child.definition,
+        version: Some(child.version),
+    };
+    let InnerCall::Done(bytes) = core.call_verb(
+        &outside::AGENTDEF_GET,
+        &ActInput {
+            args: encode(&asked),
+            ..ActInput::default()
+        }
+        .encode(),
+    ) else {
         return Err(words::DEFINITION_NOT_SHOWN);
     };
     let (seen, _) = postcard::take_from_bytes::<agentdef::DefinitionSeen>(&bytes)
         .map_err(|_| words::DEFINITION_NOT_SHOWN)?;
-    Ok((seen.fields.instructions, RowKey::by_id(TABLE_ENTITY, seen.version_id)))
+    Ok((
+        seen.fields.instructions,
+        RowKey::by_id(TABLE_ENTITY, seen.version_id),
+    ))
 }
 
 /// A resident agent's bound definition instructions, resolved via `agentdef.seat_of` -> `agentdef.get`
@@ -274,6 +344,7 @@ pub(super) struct Prepared {
     bind: Bind,
     specs: Vec<ToolSpec>,
     ambient: bool,
+    facet: Option<FacetResolvedOut>,
 }
 
 /// Compute the journal without rendering the log or querying ambient state. A row arriving
@@ -288,13 +359,15 @@ pub(super) fn digest_only(
 ) -> Result<Prepared, Name> {
     let source = source_of(run).ok_or(words::NO_SOURCE)?;
     // Part 5, read first: with no new turn shown there is no window.
-    let cause = shown_cause(cx, view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
+    let cause = shown_cause(cx, view, core, run, &source, true).ok_or(words::CAUSE_NOT_SHOWN)?;
     // Part 1, the stable prefix: a child's definition's instructions by `agentdef.get` LEAD it, then this pack's
     // teaching of the wire, the language Setting and the opener's grammar. NEEDS[agent-definitions]: an agent's own run names no
     // definition in `dispatch.seat.run` (its `agent` is a person id), and agent-definitions publishes no read from
     // an agent to its definition; the soul is in no published field. NEEDS[persona.kit.compile]: persona publishes
     // no kit compile yet (its names give `persona.standing.compile`). NEEDS[board grammar]: context-board publishes
     // no read of its grammar.
+    // A run of a facet is led by what its facet and its definition say together, and by nothing else of its agent's.
+    let facet = facet::of_run(core, run)?;
     // Lead with the recorded instructions once, as in `assemble_fork`, not a second definition.
     let context = fork::recorded(cx, core, tools, run)?;
     let declared = context.as_ref().map_or("", |context| context.declared());
@@ -304,6 +377,9 @@ pub(super) fn digest_only(
     if let Some(context) = &context {
         system_prompt = model_request::led_by_instructions(context.rendered(), system_prompt);
         prefix_rows = context.versions();
+    } else if let Some(facet) = &facet {
+        system_prompt = model_request::led_by_instructions(&facet.effective_prompt, system_prompt);
+        prefix_rows.push(fork::version_key(&facet.made));
     } else if let Some(child) = &run.child {
         let (text, version) = instructions(core, child)?;
         system_prompt = model_request::led_by_instructions(&text, system_prompt);
@@ -329,19 +405,31 @@ pub(super) fn digest_only(
     } else {
         encode(&(&source, &cause.text, &system_prompt, &opener, &kept_closed))
     };
-    let bind = match &context {
-        Some(context) => context.bind(),
-        None => Bind::Role(outside::MODEL_ROLE.to_owned()),
+    let bind = match (&context, &facet) {
+        (Some(context), _) => context.bind(),
+        (None, Some(facet)) => facet::bind(run, facet)?,
+        (None, None) => Bind::Role(outside::MODEL_ROLE.to_owned()),
     };
     let made = context.as_ref().map(|context| context.made(&system_prompt));
-    let specs = context.as_ref().map(|context| context.specs()).unwrap_or_default();
+    let specs = context
+        .as_ref()
+        .map(|context| context.specs())
+        .unwrap_or_default();
     // With a recorded context the request is about its choices too: what the opened part keeps of them is what the
-    // sending try sends, or nothing is sent. With none the digest is of the bytes it always was.
-    let digest = match &made {
-        Some(made) => Id::of(REQUEST_DIGEST, &[&about, &encode(&(&bind, &specs, made))]),
-        None => Id::of(REQUEST_DIGEST, &[&about]),
+    // sending try sends, or nothing is sent. So too with a facet, whose revision stands for its lane of memory and its
+    // name. With neither the digest is of the bytes it always was.
+    let digest = match (&made, &facet) {
+        (Some(made), _) => Id::of(REQUEST_DIGEST, &[&about, &encode(&(&bind, &specs, made))]),
+        (None, Some(facet)) => {
+            let chosen = (&facet.stamp.facet_id, facet.revision, &bind);
+            Id::of(REQUEST_DIGEST, &[&about, &encode(&chosen)])
+        }
+        (None, None) => Id::of(REQUEST_DIGEST, &[&about]),
     };
-    let (earlier, action) = if kept_closed.iter().any(|(_, closed)| closed.replied.is_some()) {
+    let (earlier, action) = if kept_closed
+        .iter()
+        .any(|(_, closed)| closed.replied.is_some())
+    {
         (EarlierLines::RetainedLog, RequestAction::Continue)
     } else {
         (EarlierLines::Cold, RequestAction::First)
@@ -354,7 +442,9 @@ pub(super) fn digest_only(
         action,
     };
     let fold_epoch = fold_epoch(core, run, kept, &cause);
-    let ambient = context.as_ref().is_none_or(|context| model_request::has_ambient(context.kind()));
+    let ambient = context
+        .as_ref()
+        .is_none_or(|context| model_request::has_ambient(context.kind()));
     Ok(Prepared {
         request,
         context: made,
@@ -366,6 +456,7 @@ pub(super) fn digest_only(
         bind,
         specs,
         ambient,
+        facet,
     })
 }
 
@@ -394,9 +485,13 @@ pub fn build(
         bind,
         specs,
         ambient,
+        facet,
     } = digest_only(cx, view, core, tools, run, kept)?;
     let mut parts = Vec::new();
-    parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
+    parts.push(WindowPart {
+        part: WindowPartName::Prefix,
+        rows: prefix_rows,
+    });
     if let Some(epoch) = fold_epoch {
         parts.push(WindowPart {
             part: WindowPartName::Epoch,
@@ -406,15 +501,29 @@ pub fn build(
     // Part 5, the new turn: Talk already supplies kept `memory.turn` and `memory.message` rows.
     // After the fold join, Talk's log along HEAD (part 3) comes before the board and the new turn
     // moves after it. Today the log is the run's own steps, which answer the new turn and follow it.
-    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: cause.sources.clone() });
+    parts.push(WindowPart {
+        part: WindowPartName::NewTurn,
+        rows: cause.sources.clone(),
+    });
     // Part 3 today, the run's own steps.
     let (past_steps, log_rows) = log(run, kept);
     if !log_rows.is_empty() {
-        parts.push(WindowPart { part: WindowPartName::Log, rows: log_rows });
+        parts.push(WindowPart {
+            part: WindowPartName::Log,
+            rows: log_rows,
+        });
     }
     // Part 4, state only, and part 6, MEMORIES. Ask for neither if the context excludes them.
     let board = if ambient {
-        board_view::peek(core, run, kept, &cause.primary, &bind, opened)
+        board_view::peek(
+            core,
+            run,
+            kept,
+            &cause.primary,
+            &bind,
+            opened,
+            facet.as_ref(),
+        )
     } else {
         Default::default()
     };
@@ -426,15 +535,22 @@ pub fn build(
         });
     }
     let (memory_note, memory_rows) = if ambient {
-        memories(cx, core, &cause.text, &cause.sources)
+        let lanes = facet.as_ref().map(facet::lanes);
+        memories(cx, view, core, lanes.as_ref(), &cause.text, &cause.sources)
     } else {
         Default::default()
     };
     if !memory_rows.is_empty() {
-        parts.push(WindowPart { part: WindowPartName::Memories, rows: memory_rows });
+        parts.push(WindowPart {
+            part: WindowPartName::Memories,
+            rows: memory_rows,
+        });
     }
     if opener.is_some() && past_steps.is_empty() {
-        parts.push(WindowPart { part: WindowPartName::Opener, rows: Vec::new() });
+        parts.push(WindowPart {
+            part: WindowPartName::Opener,
+            rows: Vec::new(),
+        });
     }
     let assembled = model_request::assemble_request(RequestParts {
         system_prompt,
@@ -461,16 +577,31 @@ pub fn build(
                 model_request::Role::User => Role::User,
                 model_request::Role::Assistant => Role::Assistant,
             },
-            parts: message.parts.into_iter().map(|text| Part::Text { text, signature: None }).collect(),
+            parts: message
+                .parts
+                .into_iter()
+                .map(|text| Part::Text {
+                    text,
+                    signature: None,
+                })
+                .collect(),
         })
         .collect();
     // The board's prefix is of what stays as it is from turn to turn: it follows the system text, before the talk.
     if let Some(text) = board.prefix {
         let signature = None;
         let parts = vec![Part::Text { text, signature }];
-        let system = messages.iter().take_while(|message| matches!(message.role, Role::System));
+        let system = messages
+            .iter()
+            .take_while(|message| matches!(message.role, Role::System));
         let after = system.count();
-        messages.insert(after, Message { role: Role::User, parts });
+        messages.insert(
+            after,
+            Message {
+                role: Role::User,
+                parts,
+            },
+        );
     }
     // The request names the role it is bound to; model-routing chooses the offer and names its route in its answer.
     // This pack judges no route and no level of what leaves.
@@ -485,7 +616,11 @@ pub fn build(
         voice: None,
     };
     // NEEDS[C2]: the left-out counts come with the core's leave judge.
-    let window = Window { messages, parts, left_out: Vec::new() };
+    let window = Window {
+        messages,
+        parts,
+        left_out: Vec::new(),
+    };
     Ok(Built {
         call,
         made: request,
@@ -493,5 +628,6 @@ pub fn build(
         window,
         sources: cause.sources,
         board: board.record,
+        note: cause.note,
     })
 }

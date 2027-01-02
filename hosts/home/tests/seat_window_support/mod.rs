@@ -405,6 +405,7 @@ impl SeatWindowVault {
             class: None,
             job: None,
             from: None,
+            facet_id: None,
         };
         self.serve(host, |door| {
             let reply = door.cli_call_raw(agent, "dispatch.wake", place, &args);

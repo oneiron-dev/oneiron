@@ -7,6 +7,7 @@ use super::view::View;
 use super::view::sources::{self, Read};
 use super::{Call, done, explain, kept, layout_rows, legacy_shape, pins, start, unreadable, view};
 use crate::delta::{Base, FrameKind, Snapshot};
+use crate::facet_overlay::BoardFacetOverlay;
 use crate::forms::{
     BlockSeen, BlockState, BuildArgs, BuildCall, CellValue, Cut, Delta, Frame, FrameAnswer,
     FrameLine, FrameMore, FrameSection, Part, RenderSeen, RowsCut, SectionAnswer,
@@ -486,6 +487,7 @@ fn memories_section(
     call: &Call<'_>,
     asked: &Asked<'_>,
     question: &str,
+    facet: Option<&BoardFacetOverlay>,
 ) -> Result<Drafted, WhyOmitted> {
     let most = asked.settings.rows_of(MEMORIES);
     let rows = asked.layout.row_allotment(MEMORIES, asked.cap, most);
@@ -497,9 +499,15 @@ fn memories_section(
     if rows == 0 || tokens == 0 {
         return Err(WhyOmitted::Nothing);
     }
+    let here = call.cx.place;
+    let inside = facet.map_or_else(|| vec![here], |facet| facet.lanes().recall_scope_places(&here));
+    // To recall, no place named is every place.
+    if inside.is_empty() {
+        return Err(WhyOmitted::Nothing);
+    }
     let args = forms_recall_ranking::AskArgs {
         question: question.to_owned(),
-        inside: vec![call.cx.place],
+        inside,
         rows: Some(u32::try_from(rows).unwrap_or(u32::MAX)),
         reader_tokens: Some(tokens as u64),
         deadline_ms: Some(asked.settings.recall_deadline_ms),
@@ -515,6 +523,9 @@ fn memories_section(
         .take(rows)
         .filter_map(|row| {
             let stored = call.view.get(&row.key)?;
+            if !facet.is_none_or(|facet| facet.lanes().admits_row_place(&here, &stored.place)) {
+                return None;
+            }
             Some(Line {
                 text: format!("{} text={}", handle(&row.key), text_leaf(&row.text)),
                 row: Some(row.key),
@@ -814,6 +825,12 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     if args.message.as_ref().is_some_and(|message| message.len() > MESSAGE_MAX_BYTES) {
         return Err(unreadable("a message of more than 65,536 bytes"));
     }
+    let facet = match &asked.facet {
+        Some(facet) if !facet.is_of(call.cx.for_whom.id) => {
+            return Err(unreadable("a facet that is not the reader's own"));
+        }
+        facet => facet.as_ref(),
+    };
     if asked.select == Select::Start {
         if keeps {
             return Err(unreadable("a build of the start view, which a peek alone answers,"));
@@ -829,7 +846,8 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         }
         done(&FrameAnswer { plain: frame, view: Some(more) }, batch)
     };
-    let id = kept::id_of(call, args.run, args.step, args.part);
+    let own = facet.map(|facet| facet.context(&[], &call.cx.place).cache_key_material);
+    let id = kept::id_of(call, args.run, args.step, args.part, own.as_ref());
     // A repeat for the same step and part answers the frame that was kept and writes nothing: one row stands for
     // each part of a step. Past a fold nothing is built again: the step's record is its hash.
     if keeps && let Some((before, view)) = kept::find(call, args.run, id) {
@@ -908,7 +926,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         && !question.trim().is_empty()
     {
         let mut record = explain::unseen(&view, memories_block(), &Read::default());
-        match memories_section(call, &with, question) {
+        match memories_section(call, &with, question, facet) {
             Ok(mut section) => {
                 section.of.block = seen.len();
                 drafted.push(section);
@@ -1043,9 +1061,10 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         batch = applied.into_iter().fold(batch, Batch::and);
     }
     // A delta against the base the caller named: a kept frame of the same reader and run that is not folded.
+    // None for a facet: a kept frame does not say whose facet it was drawn for.
     if let Some(base) = args.base {
         let known = kept::find(call, args.run, base)
-            .filter(|(kept, _)| !kept.folded)
+            .filter(|(kept, _)| !kept.folded && facet.is_none())
             .map(|(kept, _)| snapshot(&kept.frame));
         let against = known.as_ref().map_or(Base::NotABase, Base::Known);
         if let FrameKind::Delta(lines) = snapshot(&built).frame_against(against).kind {

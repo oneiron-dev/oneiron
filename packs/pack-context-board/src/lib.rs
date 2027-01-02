@@ -8,6 +8,7 @@ mod body;
 mod declaration;
 pub mod delta;
 pub mod drift;
+pub mod facet_overlay;
 mod fork_layout;
 pub mod forms;
 pub mod frame;
@@ -23,6 +24,7 @@ pub use drift::{
     CitationVerdict, DriftEvent, DriftOptions, DriftReport, LiveSource, Lockfile, SourceLock,
     compute_drift, render_drift_append, verify_citations_fresh,
 };
+pub use facet_overlay::{BoardFacetOverlay, FacetContextResult};
 
 /// Every form this pack's declaration names, once each, with its Rust type
 /// (the FormWalker seam): [`forms::walk`].

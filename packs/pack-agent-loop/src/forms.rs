@@ -33,12 +33,13 @@ pub use forms_agent_loop::{
 /// Of recall-ranking: `recall.ask`. Of a reply this pack uses the rows served, by their keys and words, and nothing else.
 pub use forms_recall_ranking::{AskArgs as RecallAsked, Reply as RecallReply};
 
-/// Of agent-definitions: `agentdef.get`, and `agentdef.resolve` (a read, under the power of `agentdef.get`): what a run
-/// was started with. Of its questions this pack asks `ResolveInput::Run` alone.
+/// Of agent-definitions: `agentdef.get`, and under its power `agentdef.resolve`, what a run was started with (of its
+/// questions this pack asks `ResolveInput::Run` alone), and `agentdef.facet.resolve`, what a run of a facet is given.
 pub mod agentdef {
     pub use forms_agentdef::{
-        Bound, Definition, DefinitionSeen, DialValue, Edit, Entry, GetArgs, IN_CONTEXT, Patch,
-        ResolveInput, Resolved, ResolvedInContext, SeatOf, SeatOfArgs, SkillRef, VersionRef,
+        Bound, Definition, DefinitionSeen, DialValue, Edit, Entry, FacetResolveArgs,
+        FacetResolvedOut, GetArgs, IN_CONTEXT, Patch, ResolveInput, Resolved, ResolvedInContext,
+        SeatOf, SeatOfArgs, SkillRef, VersionRef,
     };
 }
 

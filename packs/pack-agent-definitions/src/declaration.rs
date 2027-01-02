@@ -55,7 +55,10 @@ pub fn declaration() -> Declaration {
     // caller's act, never a power of the pack's own act (the core refuses the admission in an act the pack started).
     d.grant_asked.powers = [verbs::TAKE_FETCHED, INVITE].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
-    d.verb_marks = vec![(verbs::BIND, VerbMark::AsksLiveAgent)];
+    d.verb_marks = vec![
+        (verbs::BIND, VerbMark::AsksLiveAgent),
+        (verbs::FACET_SAVE, VerbMark::AsksLiveAgent),
+    ];
     d
 }
 
@@ -87,7 +90,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     let version = KindDecl::new(kinds::VERSION, kinds::VERSION, Shape::Table);
     let state = KindDecl::new(kinds::STATE, kinds::STATE, Shape::Table).both_stand();
     let made = KindDecl::new(kinds::MADE, kinds::MADE, Shape::Table);
-    vec![definition, document, labels, form, version, state, made]
+    let facet = KindDecl::new(kinds::FACET, kinds::FACET, Shape::Table);
+    let tombstone = KindDecl::new(kinds::FACET_TOMBSTONE, kinds::FACET_TOMBSTONE, Shape::Table);
+    vec![
+        definition, document, labels, form, version, state, made, facet, tombstone,
+    ]
 }
 
 /// The verbs, their classes and undos, and the power each is under.
@@ -191,6 +198,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
         &fx,
     )
     .filling(HUB_TAKER, HUB_TAKER_TAKE);
+    let facet_save = work(
+        verbs::FACET_SAVE,
+        form::FACET_SAVE_ARGS,
+        form::FACET,
+        Undo::ByVerb {
+            verb: verbs::FACET_SAVE,
+        },
+        powers::FACET,
+    );
+    // A deleted or an erased facet does not come back.
+    let one_way = |name, input, output| work(name, input, output, Undo::OneWay, powers::FACET);
     vec![
         save,
         fork,
@@ -205,6 +223,24 @@ fn declared_verbs() -> Vec<VerbDecl> {
         read(verbs::MADE_FROM, form::MADE_FROM_ARGS, form::MADE_SEEN),
         seat_of,
         take,
+        facet_save,
+        read(verbs::FACET_LIST, form::FACET_LIST_ARGS, form::FACETS),
+        read(verbs::FACET_GET, form::FACET_GET_ARGS, form::FACET),
+        read(
+            verbs::FACET_RESOLVE,
+            form::FACET_RESOLVE_ARGS,
+            form::FACET_RESOLVED,
+        ),
+        one_way(
+            verbs::FACET_SET_STATE,
+            form::FACET_STATE_ARGS,
+            form::FACET_STATE,
+        ),
+        one_way(
+            verbs::FACET_ERASE_PERSON,
+            form::FACET_ERASE_PERSON_ARGS,
+            form::FACET_ERASED,
+        ),
     ]
 }
 
@@ -229,7 +265,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![default_seat, skill_limits]
 }
 
-/// Owner holds every power by his own proof (`agentdef.enable` included). Admin: save, read, seat_of and admit. Member
+/// Owner holds every power by his own proof (`agentdef.enable` included). Admin: save, read, seat_of, admit and facets. Member
 /// and an agent's Grant (the delegate's row): save, read and seat_of.
 fn role_presets() -> Vec<RolePreset> {
     let save_power = act_power_name(verbs::SAVE.as_str()).expect("agentdef.power.save");
@@ -248,6 +284,7 @@ fn role_presets() -> Vec<RolePreset> {
                 powers::READ,
                 powers::SEAT_OF,
                 powers::ADMIT,
+                powers::FACET,
             ],
         },
         RolePreset {

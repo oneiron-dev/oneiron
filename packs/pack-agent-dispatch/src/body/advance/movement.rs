@@ -15,6 +15,7 @@ use core_pack_api::{Answer, HeldAct};
 pub(super) enum Sources<'a> {
     Task(&'a RowKey),
     Room(&'a [RowKey]),
+    Note(&'a RowKey),
 }
 
 impl Sources<'_> {
@@ -22,13 +23,14 @@ impl Sources<'_> {
         match self {
             Self::Task(_) => Kind::Task,
             Self::Room(_) => Kind::Room,
+            Self::Note(_) => Kind::Note,
         }
     }
 
-    // The task entity key is implied by the task ID. A room wake can name many messages.
+    // The entity key of a task or a note is implied by its ID. A room wake can name many messages.
     fn stored(&self) -> &[RowKey] {
         match self {
-            Self::Task(_) => &[],
+            Self::Task(_) | Self::Note(_) => &[],
             Self::Room(keys) => keys,
         }
     }
@@ -37,7 +39,7 @@ impl Sources<'_> {
 impl Visit<'_> {
     fn put(&self, cursor: Cursor, sources: Sources<'_>) -> Result<Batch, Refusal> {
         let keys = match sources {
-            Sources::Task(key) => std::slice::from_ref(key),
+            Sources::Task(key) | Sources::Note(key) => std::slice::from_ref(key),
             Sources::Room([]) => {
                 return Err(Refusal::new(
                     words::UNREADABLE,
@@ -86,6 +88,7 @@ impl Visit<'_> {
         expected: u64,
         owner_act: Id,
         seat: Option<Name>,
+        model_slot: Option<String>,
     ) -> Result<Answer, Refusal> {
         let kind = run.origin.kind();
         self.check_actor(run.agent, kind, "preparation")?;
@@ -96,7 +99,7 @@ impl Visit<'_> {
             landed: slot.landed,
             left: slot.left.map(<[u8]>::to_vec),
         };
-        let cursor = slot.reserve(run, sources.stored(), owner_act, seat);
+        let cursor = slot.reserve(run, sources.stored(), owner_act, seat, model_slot);
         Ok(Answer {
             output: encode(&prepared),
             batch: self.put(cursor, sources)?,
@@ -177,11 +180,13 @@ impl Visit<'_> {
                         wake,
                         cause,
                         origin,
+                        facet_id: None,
                     },
                     Sources::Task(&source),
                     expected,
                     owner_act,
                     seat,
+                    None,
                 )
             }
             CursorMove::PrepareRoom {
@@ -195,6 +200,8 @@ impl Visit<'_> {
                 owner_act,
                 sources,
                 seat,
+                facet_id,
+                model_slot,
             } => {
                 let origin = Origin::Room { room, turn };
                 self.prepare(
@@ -205,11 +212,48 @@ impl Visit<'_> {
                         wake,
                         cause,
                         origin,
+                        facet_id,
                     },
                     Sources::Room(&sources),
                     expected,
                     owner_act,
                     seat,
+                    model_slot,
+                )
+            }
+            CursorMove::PrepareNote {
+                run: id,
+                agent,
+                wake,
+                cause,
+                delivery_id,
+                request,
+                note,
+                expected,
+                owner_act,
+                source,
+                seat,
+            } => {
+                let origin = Origin::Note {
+                    delivery_id,
+                    request,
+                    note,
+                };
+                self.prepare(
+                    Run {
+                        id,
+                        agent,
+                        place,
+                        wake,
+                        cause,
+                        origin,
+                        facet_id: None,
+                    },
+                    Sources::Note(&source),
+                    expected,
+                    owner_act,
+                    seat,
+                    None,
                 )
             }
             CursorMove::SettleEnded {
@@ -300,6 +344,50 @@ impl Visit<'_> {
                 Sources::Room(&sources),
                 Settlement::Unknown,
             ),
+            CursorMove::SettleNoteEnded {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                ended,
+                source,
+            } => self.settle(
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                Sources::Note(&source),
+                Settlement::Ended(&ended),
+            ),
+            CursorMove::SettleNoteFailed {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                word,
+                source,
+            } => self.settle(
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                Sources::Note(&source),
+                Settlement::Failed(&word),
+            ),
+            CursorMove::SettleNoteUnknown {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                source,
+            } => self.settle(
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                Sources::Note(&source),
+                Settlement::Unknown,
+            ),
         }
     }
 
@@ -312,10 +400,10 @@ impl Visit<'_> {
     ) -> Result<Result<super::Reservation, HeldAct>, Refusal> {
         let agent = self.agent;
         let owner_act = self.cx.act;
-        let filler = crate::body::seat::resolve(self.core, agent)?;
+        let runs_on = crate::body::seat::resolve_run(self.core, agent, run.facet_id.as_deref())?;
         // Reject stale and premature attempts before making any write call.
         run.slot(existing, sources.stored(), expected, self.cx.at)?;
-        let seat = Some(filler.clone());
+        let seat = Some(runs_on.seat.clone());
         let id = run.id;
         let wake = run.wake;
         let cause = run.cause.clone();
@@ -343,6 +431,28 @@ impl Visit<'_> {
                 owner_act,
                 sources: keys.to_vec(),
                 seat,
+                facet_id: run.facet_id.clone(),
+                model_slot: runs_on.model_slot.clone(),
+            },
+            (
+                Origin::Note {
+                    delivery_id,
+                    request,
+                    note,
+                },
+                Sources::Note(source),
+            ) => CursorMove::PrepareNote {
+                run: id,
+                agent,
+                wake,
+                cause,
+                delivery_id,
+                request,
+                note,
+                expected,
+                owner_act,
+                source: source.clone(),
+                seat,
             },
             _ => return Err(Refusal::new(words::UNREADABLE, "unsettled run cursor")),
         };
@@ -355,7 +465,7 @@ impl Visit<'_> {
                 generation,
                 landed,
                 left,
-                filler,
+                runs_on,
             })),
             Ok(CursorMoved::Settled { .. }) => Err(Refusal::new(
                 words::UNREADABLE,
@@ -424,6 +534,29 @@ impl Visit<'_> {
                 expected_generation,
                 owner_act,
                 sources: keys.to_vec(),
+            },
+            (Sources::Note(key), Settlement::Ended(ended)) => CursorMove::SettleNoteEnded {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                ended: ended.clone(),
+                source: key.clone(),
+            },
+            (Sources::Note(key), Settlement::Failed(word)) => CursorMove::SettleNoteFailed {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                word: word.clone(),
+                source: key.clone(),
+            },
+            (Sources::Note(key), Settlement::Unknown) => CursorMove::SettleNoteUnknown {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                source: key.clone(),
             },
         };
         call_cursor_move(self.core, &movement)

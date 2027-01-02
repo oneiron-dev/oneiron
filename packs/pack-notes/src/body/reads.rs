@@ -263,7 +263,7 @@ impl NoteSeen {
 }
 
 impl Act<'_> {
-    fn with_edited(&self, mut seen: NoteSeen) -> NoteSeen {
+    pub(super) fn with_edited(&self, mut seen: NoteSeen) -> NoteSeen {
         seen.record_edit(self.core.memory().document_edited(self.view, EntityId(seen.note)));
         seen
     }

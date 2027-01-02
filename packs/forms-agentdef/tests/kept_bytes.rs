@@ -39,5 +39,13 @@ fn kept_bytes_read_and_write_the_same() {
     matching_forms! { kept, forms, pack_agent_definitions::forms;
         SeatOf, SeatOfArgs, SkillRef, VersionRef,
     }
+    matching_forms! { kept, forms, pack_agent_definitions::forms;
+        FacetAvatar, FacetErasePersonArgs, FacetEraseReport, FacetGetArgs, FacetListArgs,
+        FacetListOut, FacetRecord, FacetResolveArgs, FacetResolvedOut, FacetSaveArgs, FacetStamp,
+        FacetStateArgs, FacetStateOut, FacetTombstone,
+    }
+    kept.holds::<Vec<forms::FacetState>, Vec<pack_agent_definitions::forms::FacetState>>(
+        "FacetState, every case",
+    );
     kept.all_were_read();
 }

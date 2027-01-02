@@ -112,6 +112,10 @@ impl BoxTurn {
         let workspace = File::open(&self.new)?;
         workspace.try_lock()?;
         let key = door::OwnKey::open(&self.lead_key).map_err(anyhow::Error::msg)?;
+        ensure!(
+            !host_node::clock::inbox::has_note_edit(&self.session, &self.task)?,
+            "a note's edit request is answered in no room"
+        );
         // All paths and the home binding above stay those of the installed kit.
         // Only a clock's own inbox session may answer elsewhere, and only a turn
         // the same key can still read. The hook, relay and readback move together.

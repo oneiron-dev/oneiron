@@ -40,9 +40,85 @@ fn only_declared_search_and_scan_may_send_data_and_fetched_bytes_stay_local() {
     let roles = &d.words.role_presets;
     assert!(roles.iter().all(|r| !r.powers.contains(&verbs::SEARCH)));
     let powers = |role| &roles.iter().find(|p| p.role == role).unwrap().powers;
-    assert_eq!(powers(roles::MEMBER).as_slice(), [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS]);
+    assert_eq!(
+        powers(roles::MEMBER).as_slice(),
+        [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS, verbs::REPO_LIST, verbs::BUNDLE_LIST, verbs::BUNDLE_PREVIEW]
+    );
     let admin = powers(roles::ADMIN);
     assert!(admin.contains(&verbs::UPDATES) && !admin.contains(&verbs::SCAN));
+    for name in [
+        verbs::REPO_ADD, verbs::REPO_REMOVE, verbs::REPO_SYNC, verbs::BUNDLE_INSTALL, verbs::BUNDLE_SET_ENABLED,
+        verbs::BUNDLE_REMOVE, verbs::BUNDLE_PIN_PACK, verbs::BUNDLE_UNPIN_PACK,
+    ] {
+        assert!(verb(name.clone()).is_write() && admin.contains(&name), "{name}");
+    }
+    for name in [verbs::REPO_LIST, verbs::BUNDLE_LIST, verbs::BUNDLE_PREVIEW] {
+        assert!(!verb(name.clone()).is_write() && admin.contains(&name), "{name}");
+    }
+}
+
+/// Two changes of who owns what, made from the same rows, both expect the one row that either of them moves.
+#[test]
+fn two_changes_made_from_the_same_edges_cannot_both_stand() {
+    use core_pack_api::rows::store::{Batch, Expected, RowKey, Want};
+    use proofs_host::models::stamp;
+    let hubs = body();
+    let mut core = bench(&hubs, []);
+    let moved = |batch: &Batch| {
+        let revision = |key: &RowKey| key.table == kinds::BUNDLE_OWNER && key.key == b"revision";
+        batch.expects.iter().find(|e| revision(&e.key)).expect("the row every change moves").is
+    };
+    let apply = |core: &mut BodyAlone<'_>, batch: Batch, label: &str| {
+        for want in batch.wants {
+            match want {
+                Want::Put(draft) => {
+                    let (key, row) = draft.stamped(&stamp(label));
+                    core.rows.0.insert(key, row);
+                }
+                Want::Delete(key) => drop(core.rows.0.remove(&key)),
+                Want::Owe { .. } => panic!("no work is owed"),
+            }
+        }
+    };
+    for (n, bundle_id) in ["core-vault", "company-ops"].into_iter().enumerate() {
+        let args = BundleInstallArgs {
+            bundle_id: bundle_id.into(),
+            approval_plan_digest: None,
+            risk_ack_digest: None,
+            packs_already_present: None,
+        };
+        let batch = core.call(&verbs::BUNDLE_INSTALL, encode(&args)).unwrap().batch;
+        assert_eq!(moved(&batch) == Expected::Absent, n == 0);
+        apply(&mut core, batch, bundle_id);
+    }
+    let remove = |bundle_id: &str| {
+        let args = BundleRemoveArgs { bundle_id: bundle_id.into() };
+        core.call(&verbs::BUNDLE_REMOVE, encode(&args)).unwrap()
+    };
+    let (a, b) = (remove("core-vault"), remove("company-ops"));
+    for answer in [&a, &b] {
+        let out: BundleRemoveOut = decode(&answer.output);
+        assert!(
+            out.kept_shared_packs.iter().any(|pack| pack.pack_id == "artifacts"),
+            "each alone leaves the other's packs",
+        );
+    }
+    assert!(matches!(moved(&a.batch), Expected::Version(_)));
+    assert_eq!(moved(&a.batch), moved(&b.batch));
+    apply(&mut core, a.batch, "first");
+    let again_args = BundleRemoveArgs {
+        bundle_id: "company-ops".into(),
+    };
+    let again: BundleRemoveOut = decode(
+        &core
+            .call(&verbs::BUNDLE_REMOVE, encode(&again_args))
+            .unwrap()
+            .output,
+    );
+    assert!(
+        again.removed_packs.contains(&"artifacts".to_owned()),
+        "made again from the rows that stand, it is the last owner's",
+    );
 }
 
 #[test]

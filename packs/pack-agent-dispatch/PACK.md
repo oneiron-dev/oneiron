@@ -55,5 +55,9 @@ configured seat one try at a time (`dispatch.advance`) through the `dispatch.sea
   after persisting a content-free single-use reservation in `dispatch.cursor` and handing over
   through the single `dispatch.seat.run` helper, refusing cut runs (`dispatch.child`), wrong
   actors, stale or ambiguous attempts, and unconfirmed replays.
+- An edit request on a note waits in the inbox as the notes pack delivered it, by ids alone, and only the notes pack
+  makes such a wake. `dispatch.advance` takes it as `wake: { Note: { delivery_id, request, note } }`: the addressed
+  agent's run begins only while the request is open, and is erased with the note.
+- A room turn that says nothing but carries a note the agent may read wakes its run like one with words.
 - The Gate authenticates the definition reads, active pins, bound agent, seat route, and effective
   cut at commit and enforces blind single-submission isolation inside the seat fill.

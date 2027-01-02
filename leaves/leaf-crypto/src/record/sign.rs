@@ -507,7 +507,10 @@ impl VerifyingKey {
         }
     }
 
-    fn verify_message(&self, message: &[u8], signature: &[u8]) -> bool {
+    /// Whether `signature` is this key's over exactly `message`: no label, purpose or epoch is added, so it is for
+    /// bytes signed outside this format. A record of ours is checked by [`SignatureRecord::verify`]. Ed25519 is
+    /// checked with `verify_strict`: a small-order key or `R` and a non-canonical `S` are false.
+    pub fn verify_message(&self, message: &[u8], signature: &[u8]) -> bool {
         match self {
             Self::Ed25519(key) => <[u8; 64]>::try_from(signature).is_ok_and(|sig| {
                 key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(&sig))

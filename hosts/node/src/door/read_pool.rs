@@ -2653,6 +2653,7 @@ pub(super) mod tests {
                 views: Vec::new(),
                 comment: None,
                 choice: None,
+                notes: Vec::new(),
             })
             .unwrap(),
         ))

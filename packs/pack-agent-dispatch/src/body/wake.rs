@@ -1,13 +1,14 @@
-//! `dispatch.wake`: records what is due once per `(agent, cause)` in `dispatch.cursor` and starts
+//! `dispatch.wake`: records what is due once per `(agent, cause, facet)` in `dispatch.cursor` and starts
 //! nothing. Also houses the shared `tasks.fact` wire projection and cursor key helpers.
 
 use super::{decode_exact, encode};
 use crate::forms::{
     AskNoticeRecord, Cause, CursorRow, MessageClass, WakeArgs, WakeCarried, WakeRecord, Woken,
 };
-use crate::{kinds, outside, wake_id, words};
+use crate::{facet_wake_id, kinds, outside, wake_id, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::carry::facet_policy::is_facet_slug;
 use core_pack_api::notifier::{ASK_KIND, Delivery, Notice};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowIndex, RowKey, View};
@@ -144,7 +145,7 @@ pub(crate) const UNREADABLE_ROW: &[u8] = b"unreadable";
 fn agent_of_wake(row: &Row) -> BTreeSet<Vec<u8>> {
     match row.read_in_form::<CursorRow>() {
         Ok(CursorRow::Wake(wake)) => BTreeSet::from([wake.agent.to_stored().to_vec()]),
-        Ok(CursorRow::Run(_) | CursorRow::RoomRun(_)) => BTreeSet::new(),
+        Ok(CursorRow::Run(_) | CursorRow::RoomRun(_) | CursorRow::NoteRun(_)) => BTreeSet::new(),
         Err(_) => BTreeSet::from([UNREADABLE_ROW.to_vec()]),
     }
 }
@@ -169,11 +170,13 @@ pub(crate) fn read_wake(view: &dyn View, wake: Id) -> Result<Option<WakeRecord>,
 }
 
 /// A seat names unacknowledged wakes by id. Redeliver only wakes still shown for
-/// this agent and place. The run's original wake is already in the request.
+/// this agent and place, and of the run's own facet: another facet has a run of its own.
+/// The run's original wake is already in the request.
 pub(super) fn redeliver(
     cx: &ActContext,
     view: &dyn View,
     agent: Id,
+    facet_id: Option<&str>,
     undone: &[Id],
     wakes: &mut Vec<WakeCarried>,
 ) -> Result<(), Refusal> {
@@ -186,6 +189,7 @@ pub(super) fn redeliver(
             && let Some(w) = read_wake(view, wake)?
             && w.wake == wake
             && w.agent == agent
+            && w.facet_id.as_deref() == facet_id
             && w.place == cx.place
         {
             wakes.push(WakeCarried {
@@ -234,6 +238,17 @@ pub(crate) fn memory_writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteConte
     }
 }
 
+/// The facet a caller names is a slug, as a mention of it is read; its text is a part of the ids made from it.
+pub(super) fn facet_named(facet_id: Option<&str>) -> Result<(), Refusal> {
+    if facet_id.is_none_or(is_facet_slug) {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        words::UNREADABLE,
+        "facet_id is not the id of a facet: 1 to 32 of a-z, 0-9, _ and -, the first a letter or a digit",
+    ))
+}
+
 pub(crate) fn run_wake(
     cx: &ActContext,
     view: &dyn View,
@@ -243,6 +258,7 @@ pub(crate) fn run_wake(
 ) -> Result<Answer, Refusal> {
     let args: WakeArgs = decode_exact(args_bytes, "the arguments of dispatch.wake")?;
     let _ = message_class_from_u8(args.class)?;
+    facet_named(args.facet_id.as_deref())?;
 
     if args.cause.kind == kinds::CHILD || args.cause.row.table == kinds::CHILD {
         return Err(Refusal::new(
@@ -251,23 +267,35 @@ pub(crate) fn run_wake(
         ));
     }
 
-    // Only the producer can originate a review wake. A replay through
+    // A task is held, and a review or a note's edit is asked, of the person and of no facet of it: no run of a facet
+    // takes any of them up.
+    let of_the_person = args.cause.kind == outside::TASKS_FACT || delivery_name(&args.cause.kind);
+    if args.facet_id.is_some() && of_the_person {
+        return Err(Refusal::new(
+            words::UNREADABLE,
+            "a task, a review or a note's edit wakes the agent itself, with no facet_id",
+        ));
+    }
+
+    // Only the producer can originate a review's or a note's wake. A replay through
     // dispatch.wake may acknowledge one, never substitute a line or a source.
-    if review_name(&args.cause.kind)
-        || review_name(&args.cause.row.table)
+    if delivery_name(&args.cause.kind)
+        || delivery_name(&args.cause.row.table)
         || args
             .from
             .as_ref()
-            .is_some_and(|key| review_name(&key.table))
+            .is_some_and(|key| delivery_name(&key.table))
     {
-        let admitted = view
-            .get(&args.cause.row)
-            .and_then(|row| review_wake(cx, core, &args.cause.row.key, &row, args.agent));
+        let key = &args.cause.row.key;
+        let admitted = view.get(&args.cause.row).and_then(|row| {
+            review_wake(cx, core, key, &row, args.agent)
+                .or_else(|| note_edit_wake(cx, core, key, &row, args.agent))
+        });
         let wake = admitted
             .filter(|w| {
                 w.cause == args.cause && args.from.as_ref().is_none_or(|_| args.from == w.from)
             })
-            .ok_or_else(|| Refusal::new(words::NOT_ALLOWED, "no such admitted review delivery"))?;
+            .ok_or_else(|| Refusal::new(words::NOT_ALLOWED, "no such admitted delivery"))?;
         return Ok(Answer {
             output: encode(&Woken { wake: wake.wake }),
             ..Answer::default()
@@ -341,9 +369,13 @@ pub(super) fn record(
     args: WakeArgs,
     source: &RowKey,
 ) -> Result<(Id, Batch), Refusal> {
-    let wake = wake_id(&args.agent, &args.cause);
+    let wake = facet_wake_id(&args.agent, &args.cause, args.facet_id.as_deref());
     if let Some(existing) = read_wake(view, wake)? {
-        if existing.wake == wake && existing.agent == args.agent && existing.cause == args.cause {
+        if existing.wake == wake
+            && existing.agent == args.agent
+            && existing.cause == args.cause
+            && existing.facet_id == args.facet_id
+        {
             return Ok((wake, Batch::new()));
         }
         return Err(Refusal::new(
@@ -363,6 +395,7 @@ pub(super) fn record(
         woken_by: cx.actor.id,
         woken_at: cx.at,
         place: cx.place,
+        facet_id: args.facet_id,
     });
     let key = wake_key(wake);
     let draft = Draft::in_form(key, kinds::CURSOR, cx.place, &record).map_err(|_| {
@@ -457,6 +490,7 @@ pub(crate) fn run_notify(
             woken_by: cx.actor.id,
             woken_at: cx.at,
             place: cx.place,
+            facet_id: None,
         });
         let draft =
             Draft::in_form(wake_key(wake), kinds::CURSOR, cx.place, &record).map_err(|_| {
@@ -482,8 +516,11 @@ pub(crate) fn run_notify(
     })
 }
 
-fn review_name(name: &Name) -> bool {
-    name.as_str().starts_with("artifacts.review.") || name.as_str() == "review.batch.deliver"
+/// The names under which only their producer records a wake.
+fn delivery_name(name: &Name) -> bool {
+    name.as_str().starts_with("artifacts.review.")
+        || name.as_str() == "review.batch.deliver"
+        || *name == outside::NOTES_EDIT_DELIVERY
 }
 
 /// The delivery itself is the durable wake, committed by the sender with
@@ -524,5 +561,67 @@ pub(super) fn review_wake(
         at: row.stamp.when,
         place: row.place,
         job: None,
+        facet_id: None,
+    })
+}
+
+/// What one `notes.edit_delivery` row names: ids only, never the instruction nor a word of the note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NoteDelivery {
+    pub delivery_id: Id,
+    pub request: Id,
+    pub note: Id,
+    pub sender: Id,
+}
+
+/// The delivery that `row` under `key` holds for `agent`: none when the row, its key or its stamp
+/// disagree, or when it is somebody else's. The caller checks the place.
+pub(super) fn note_delivery(key: &[u8], row: &Row, agent: Id) -> Option<NoteDelivery> {
+    let id = |name| row.field_in_form::<Id>(name).ok();
+    let found = NoteDelivery {
+        delivery_id: id("delivery_id")?,
+        request: id("request")?,
+        note: id("note")?,
+        sender: id("sender")?,
+    };
+    let named = [agent.to_stored(), found.delivery_id.to_stored()].concat();
+    (row.kind == outside::NOTES_EDIT_DELIVERY
+        && row.field_in_form::<String>("contract").ok()? == "notes.edit_request.deliver"
+        && id("recipient")? == agent
+        && found.sender == row.stamp.who
+        && key == named)
+        .then_some(found)
+}
+
+/// The delivery of an edit request is its durable wake, committed by the notes pack with the request.
+/// The Gate has narrowed the row by its sources (the note among them).
+pub(super) fn note_edit_wake(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    key: &[u8],
+    row: &Row,
+    agent: Id,
+) -> Option<crate::forms::WakeShown> {
+    if !row.place.is_inside(&cx.place) {
+        return None;
+    }
+    let found = note_delivery(key, row, agent)?;
+    if cx.actor.person_id() != Some(agent)
+        && !core.person_has_own_power(agent, &crate::verbs::INBOX)
+    {
+        return None;
+    }
+    Some(crate::forms::WakeShown {
+        wake: found.delivery_id,
+        cause: Cause {
+            kind: outside::NOTES_EDIT_DELIVERY,
+            row: RowKey::new(outside::NOTES_EDIT_DELIVERY, key.to_vec()),
+        },
+        class: MessageClass::FollowUp,
+        from: Some(RowKey::by_id(TABLE_ENTITY, found.note)),
+        at: row.stamp.when,
+        place: row.place,
+        job: None,
+        facet_id: None,
     })
 }

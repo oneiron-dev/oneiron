@@ -2318,6 +2318,7 @@ name = "forms-talk"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
+ "forms-agentdef",
  "pack-talk",
  "postcard",
  "serde",
@@ -5388,6 +5389,7 @@ dependencies = [
  "forms-recall-ranking",
  "forms-talk",
  "forms-tools",
+ "host-node",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -5397,6 +5399,7 @@ dependencies = [
  "pack-code-mode",
  "pack-context-board",
  "pack-model-routing",
+ "pack-notes",
  "pack-recall-ranking",
  "pack-talk",
  "postcard",
@@ -5978,6 +5981,7 @@ dependencies = [
  "forms-dispatch",
  "forms-talk",
  "forms-tasks",
+ "pack-agent-definitions",
  "pack-agent-dispatch",
  "pack-talk",
  "pack-tasks",

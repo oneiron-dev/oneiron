@@ -64,7 +64,7 @@ fn addressed_of(lab: &mut Lab, reader: LetIn, posted: &Posted) -> Vec<Id> {
 }
 
 /// A room at the vault's own place (`vault_place()`), where members see `people.person` rows.
-fn house_lab() -> Lab {
+pub fn house_lab() -> Lab {
     let mut lab = Lab::open();
     let house = lab.make_room(vault_place());
     lab.enter(house);

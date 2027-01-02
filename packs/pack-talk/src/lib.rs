@@ -18,6 +18,7 @@ mod body;
 pub mod conversation_shape;
 mod declaration;
 mod exchange;
+pub mod facet_mentions;
 pub mod forms;
 pub mod kept_forms;
 mod lead_defaults;
@@ -116,6 +117,10 @@ pub mod kinds {
     // CHOICE[turn-file-names]: the row that asked for file parts names their Setting alone. The names of their kind,
     // their two verbs, their refusal's word and their forms, here and in `forms::names`, are its builder's.
     pub const TURN_FILE: Name = Name::new("talk.turn.file");
+    /// One note part of a turn (`turn_files::NoteRow`): the note's id and the version it is carried at, and no word of
+    /// the note. Keyed under the turn, it goes with the turn's erase; an erase of the note leaves it, and it then says
+    /// that a note was here.
+    pub const TURN_NOTE: Name = Name::new("talk.turn.note");
     /// Inert presentation of a message, erased with its turn.
     pub const TURN_VIEW: Name = Name::new("talk.turn.view");
     /// One edit of a message (`body::edits`): the words that stand in place of the posted ones from then on, who wrote
@@ -124,6 +129,19 @@ pub mod kinds {
     pub const TURN_EDIT: Name = Name::new("talk.turn.edit");
     /// An Owner's purge of a message's earlier words: the version its words are told from. It holds no word of them.
     pub const TURN_EDIT_PURGE: Name = Name::new("talk.turn.edit.purge");
+    /// Of which facets a turn is: its author's, and those it is addressed to (`body::facets`).
+    pub const TURN_FACET: Name = forms_talk::TURN_FACET;
+}
+
+/// What this pack asks of the notes pack by name alone: a pack depends on no other pack.
+pub(crate) mod leans_on {
+    use core_pack_api::base::register::Name;
+    /// Read: what a message shows of a note, for a reader of the note.
+    pub const NOTES_ATTACHMENT_VIEW: Name = Name::new("notes.attachment.view");
+    /// The power that read is under.
+    pub const NOTES_BRIEF_VIEW: Name = Name::new("notes.brief.view");
+    /// The kind of the row that stands while its note does.
+    pub const NOTES_WITNESS: Name = Name::new("notes.witness");
 }
 
 /// Its verbs.
@@ -141,6 +159,9 @@ pub mod verbs {
     /// Write: an Owner drops for good every version of a message's words but the one that stands.
     /// `forms::EditPurgeArgs` to `forms::EditPurged`.
     pub const EDIT_PURGE: Name = Name::new("talk.edit.purge");
+    /// The author of a turn names the facet they spoke as.
+    pub const TURN_STAMP_FACET: Name = Name::new("talk.turn.stamp_facet");
+    pub const READ_TURN_FACETS: Name = Name::new("talk.read.turn_facets");
     /// Write: asks the author of a turn to go on with it or to make it again; a turn with no text.
     pub const TURN_ASK_AGAIN: Name = Name::new("talk.turn.ask_again");
     /// Write: the caller's mark on a turn or on one message of it. `forms::ReactionArgs` to `forms::Reacted`. A mark
@@ -188,6 +209,9 @@ pub mod verbs {
     pub const EDIT_HISTORY: Name = Name::new("talk.edit.history");
     /// Read: a stretch of the bytes of one file part of a turn. `turn_files::ReadFileArgs` to `turn_files::FileRead`.
     pub const READ_TURN_FILE: Name = Name::new("talk.read.turn_file");
+    /// Read: `talk.turn.post` takes notes among its parts here. No arguments, to `forms::PartsNoteSupported`; a vault
+    /// whose pack is older has no such verb.
+    pub const PARTS_NOTE: Name = Name::new("talk.parts.note");
     /// Read: a span between two turns.
     pub const READ_SPAN: Name = Name::new("talk.read.span");
     /// Read: which model answered each turn, in the order shown; no route, login, credential or seat.
@@ -285,7 +309,7 @@ pub mod keys {
     /// The most people one turn addresses; a post that addresses more is refused `talk.too_many`.
     /// Not set by default: no ceiling.
     pub const TURN_ADDRESSED_MAX: Name = Name::new("talk.turn.addressed_max");
-    /// The most parts one post holds, its files among them; a post of more is refused `talk.too_many` (a longer turn
+    /// The most parts one post holds, its files and notes among them; a post of more is refused `talk.too_many` (a longer turn
     /// arrives as a stream). Not set by default: no ceiling.
     pub const TURN_PARTS_MAX: Name = Name::new("talk.turn.parts_max");
     /// The most bytes a file has that a post puts into its turn; a larger one is refused `talk.too_many`.
@@ -377,7 +401,7 @@ pub mod words {
     pub const LINK_REFUSED: Name = Name::new("talk.link_refused");
     /// A quote that names no text of the message it quotes (the text says which rule).
     pub const QUOTE_REFUSED: Name = Name::new("talk.quote_refused");
-    /// A post with no file part and no part with text.
+    /// A post with no file part, no note part and no part with text.
     pub const NOTHING_TO_POST: Name = Name::new("talk.nothing_to_post");
     /// The stream named is not open on this machine at the act's place, or is not the caller's.
     pub const NO_SUCH_STREAM: Name = Name::new("talk.no_such_stream");
@@ -404,8 +428,13 @@ pub mod words {
     /// A file part that cannot be posted, read or taken out: its pin names no kept version or not that version's bytes,
     /// or its file is withheld from the reader, erased or archived (the text says which).
     pub const FILE_REFUSED: Name = Name::new("talk.file_refused");
+    /// A note part that cannot be posted. One answer, whatever the reason: the post says nothing of a note the poster
+    /// may not know of.
+    pub const NOTE_REFUSED: Name = Name::new("talk.note_refused");
     /// A message that is not the caller's to edit or to purge, or none that this caller is shown (the text says which).
     pub const EDIT_REFUSED: Name = Name::new("talk.edit_refused");
+    /// A facet that is not named as one, or a stamp that is not the caller's to make (the text says which).
+    pub const INVALID_FACET: Name = Name::new("talk.invalid_facet");
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
@@ -430,7 +459,9 @@ pub mod words {
         MARK_REFUSED,
         NO_REACTION,
         FILE_REFUSED,
+        NOTE_REFUSED,
         EDIT_REFUSED,
+        INVALID_FACET,
         RELAY_DENIED,
         RELAY_BAD_SOURCE,
         RELAY_SOURCE_CONFLICT,

@@ -737,6 +737,11 @@ fn paged(verb: &str, args: &Value) -> Value {
             json!({"versions": versions.collect::<Vec<_>>(), "more": next(after).is_some()})
         }
         "notes.list" => json!([1, 2, 3, 4, 5]),
+        "notes.edit_request.list" | "notes.suggestion.list" => {
+            let id = verb.split('.').nth(1).unwrap().trim_start_matches("edit_");
+            let listed = items(after).into_iter().map(|n| json!({id: n}));
+            json!(listed.collect::<Vec<_>>())
+        }
         other => panic!("no such verb here: {other}"),
     }
 }
@@ -776,7 +781,13 @@ fn cm10_each_walks_all_cursor_dialects_and_stops_cleanly_with_take() {
         ["recall.step", {"step": {"Search": {"question": "plan"}}}, [{},
             {"handle": 2, "step": "Continue"}, {"handle": 4, "step": "Continue"},
             {"handle": 5, "step": "Continue"}], all],
-        ["notes.list", {"tag": "plan"}, [{}], all]
+        ["notes.list", {"tag": "plan"}, [{}], all],
+        ["notes.edit_request.list", {"note": "n"}, [{"count": 100}, {"after": 2, "count": 100},
+            {"after": 4, "count": 100}, {"after": 5, "count": 100}],
+            [{"request": 1}, {"request": 2}, {"request": 3}, {"request": 4}, {"request": 5}]],
+        ["notes.suggestion.list", {"note": "n", "count": 2},
+            [{}, {"after": 2}, {"after": 4}, {"after": 5}],
+            [{"suggestion": 1}, {"suggestion": 2}, {"suggestion": 3}, {"suggestion": 4}, {"suggestion": 5}]]
     ]);
     for walk in walks.as_array().unwrap() {
         let (verb, args, items) = (walk[0].as_str().unwrap(), &walk[1], &walk[3]);

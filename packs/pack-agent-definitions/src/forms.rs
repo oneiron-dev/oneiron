@@ -15,8 +15,11 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 pub use core_pack_api::declaration::ExpectedPackage;
 pub use forms_agentdef::{
-    Bound, Definition, DefinitionListed, DefinitionSeen, DialValue, GetArgs, ListArgs, MadeAs,
-    MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs, SkillRef, VersionRef,
+    Bound, Definition, DefinitionListed, DefinitionSeen, DialValue, FacetAvatar,
+    FacetErasePersonArgs, FacetEraseReport, FacetGetArgs, FacetListArgs, FacetListOut, FacetRecord,
+    FacetResolveArgs, FacetResolvedOut, FacetSaveArgs, FacetStamp, FacetState, FacetStateArgs,
+    FacetStateOut, FacetTombstone, GetArgs, ListArgs, MadeAs, MadeFromArgs, MadeSeen, SeatOf,
+    SeatOfArgs, SkillRef, VersionRef,
 };
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,17 @@ pub mod names {
     // NAMES[hubs]: the forms of `hubs.taker` as the brief of `hubs` gives them (section 2).
     pub const FETCHED: Name = Name::new("hubs.form.fetched");
     pub const TAKEN: Name = Name::new("hubs.form.taken");
+    pub const FACET_SAVE_ARGS: Name = Name::new("agentdef.form.facet_save_args");
+    pub const FACET: Name = Name::new("agentdef.form.facet");
+    pub const FACET_LIST_ARGS: Name = Name::new("agentdef.form.facet_list_args");
+    pub const FACETS: Name = Name::new("agentdef.form.facets");
+    pub const FACET_GET_ARGS: Name = Name::new("agentdef.form.facet_get_args");
+    pub const FACET_RESOLVE_ARGS: Name = Name::new("agentdef.form.facet_resolve_args");
+    pub const FACET_RESOLVED: Name = Name::new("agentdef.form.facet_resolved");
+    pub const FACET_STATE_ARGS: Name = Name::new("agentdef.form.facet_state_args");
+    pub const FACET_STATE: Name = Name::new("agentdef.form.facet_state");
+    pub const FACET_ERASE_PERSON_ARGS: Name = Name::new("agentdef.form.facet_erase_person_args");
+    pub const FACET_ERASED: Name = Name::new("agentdef.form.facet_erased");
 }
 
 /// One choice of a version's ordered model list, as `fields.model_entries` holds it: the name a wake asks for, the

@@ -2320,7 +2320,7 @@ mod hold_defect_tests {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
-    fn test_id(byte: u8) -> Id {
+    pub(super) fn test_id(byte: u8) -> Id {
         let mut raw = [byte; 33];
         raw[0] = 1;
         Id::from_stored(&raw).unwrap()
@@ -2331,7 +2331,7 @@ mod hold_defect_tests {
             "clock":{"gap_s":1,"per_hour":10,"deadline_s":30,"stop_revision":"rev-1","due_token":null}})
     }
 
-    fn seat_probe(method: &str, params: &Value, vault: &str) -> Option<Value> {
+    pub(super) fn seat_probe(method: &str, params: &Value, vault: &str) -> Option<Value> {
         match method {
             "status" => Some(json!({"result": {"vault": vault}})),
             "call" if !params["verb"].is_string() => {
@@ -2341,7 +2341,13 @@ mod hold_defect_tests {
         }
     }
 
-    fn answered(verb: &str, call: &Value, actor: &str, place: Place, output: Value) -> Value {
+    pub(super) fn answered(
+        verb: &str,
+        call: &Value,
+        actor: &str,
+        place: Place,
+        output: Value,
+    ) -> Value {
         let name = call["call"].as_str().unwrap_or_default();
         let at = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -2365,7 +2371,7 @@ mod hold_defect_tests {
             Self::open(line, false, None)
         }
 
-        fn open(line: &str, inbox: bool, taken: Option<Value>) -> Seat {
+        pub(super) fn open(line: &str, inbox: bool, taken: Option<Value>) -> Seat {
             let dir = tempfile::Builder::new()
                 .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
                 .tempdir_in(fs::canonicalize("/tmp").unwrap())
@@ -2993,7 +2999,7 @@ read -r may <&3
         }
     }
 
-    fn native_profile(seat: &Seat, seats: &Path) -> Profile {
+    pub(super) fn native_profile(seat: &Seat, seats: &Path) -> Profile {
         let p = &seat.profile;
         let file = |name: &str, text: Value| {
             let path = seat.dir.path().join(name);

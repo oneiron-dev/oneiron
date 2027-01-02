@@ -40,6 +40,12 @@
 - Production `pack-agent-loop` accepts a host-installed pure local step source used only inside a
   live Gate-proved `dispatch.seat.run` fill, leaving its declaration, pin, and unbound path
   unchanged.
+- A wake, a room's run and its `SeatRun` may name a facet of the agent (`facet_id`, the `lab` of `@mira:lab`).
+  - One wake stands per `(agent, cause, facet)` and one run per `(agent, place, room, turn, facet)`. With no facet every
+    id, key and byte is as it was: `facet_wake_id` and `facet_room_run_id` give `wake_id` and `room_run_id` then.
+  - A turn names people alone, so a facet's run asks for the wake the room recorded of that facet (`NOT_WOKEN`).
+  - The seat and the model are what `agentdef.facet.resolve` gives when the try is reserved, and the try keeps them.
+  - A task and a review are the person's: neither takes a `facet_id`.
 
 ## Five-Loss Guard List (break-to-prove)
 

@@ -24,6 +24,8 @@ fn the_try() -> SeatRun {
         wrap_at: None,
         child: None,
         left: None,
+        facet_id: None,
+        model_slot: None,
     }
 }
 

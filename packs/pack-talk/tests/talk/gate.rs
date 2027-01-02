@@ -215,7 +215,19 @@ fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_
                         && kind.table == core_pack_api::rows::memory::TABLE_CLAIM))),
         "every verb, effect, kind and table is the pack's own: none is a Grant's, a key's or a roster's"
     );
-    assert_eq!(d.grant_asked.powers.iter().filter(|power| !own(power.as_str())).map(|power| power.as_str()).collect::<Vec<_>>(), ["gpu.result.delivery", "memory.read"], "it asks for its own entries, bound delivery read, and the core's read");
+    assert_eq!(
+        d.grant_asked
+            .powers
+            .iter()
+            .filter(|power| !own(power.as_str()))
+            .map(|power| power.as_str())
+            .collect::<Vec<_>>(),
+        ["gpu.result.delivery", "memory.read", "notes.brief.view"],
+        concat!(
+            "it asks for its own entries, bound delivery read, the core's read, ",
+            "and the notes pack's read of a note part",
+        ),
+    );
 
     let mut vault = vault();
     let owed = |vault: &mut Vault| {

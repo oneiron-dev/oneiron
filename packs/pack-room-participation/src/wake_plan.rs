@@ -2,9 +2,12 @@
 //! fields and what the roster's read said of its room. One turn is read once however often the feed tells it; each
 //! turn wakes whom [`whom_a_turn_wakes`] says; and a burst of human turns that name nobody wakes its one agent once,
 //! for the newest turn of the burst. The body asks `dispatch.wake` for each wake, whose id is the fingerprint of the
-//! agent and the cause: a turn heard again in a later stretch gives no second wake.
+//! agent, its facet and the cause: a turn heard again in a later stretch gives no second wake.
 
-use crate::wake_rule::{NewTurn, UnnamedWake, WakeCause, WakeRefusal, WakeableRoom, whom_a_turn_wakes};
+use crate::facet_wake::facet_wakes;
+use crate::wake_rule::{
+    NewTurn, UnnamedWake, WakeCause, WakeRefusal, WakeableRoom, whom_a_turn_wakes,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the roster's read gives for one turn, as plain values.
@@ -17,6 +20,8 @@ pub struct RoomValues<A> {
     pub speaker_is_human: bool,
     /// The agents among the people the turn addresses.
     pub named_agents: Vec<A>,
+    /// The facets the turn names of the people it addresses (`@mira:lab`); nothing of who is named with none.
+    pub named_facets: BTreeMap<A, BTreeSet<String>>,
     pub explicitly_addressed: bool,
     pub thread_participants: BTreeSet<A>,
     /// Under a human's turn that answers an agent's own turn: that agent.
@@ -39,11 +44,13 @@ pub struct HeardTurn<T, W, A> {
     pub room: RoomValues<A>,
 }
 
-/// One wake to ask of `dispatch.wake`: the agent, and the turn that is its cause.
+/// One wake to ask of `dispatch.wake`: the agent, the facet it is woken as, and the turn that is its cause.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WakeAsked<T, A> {
     pub turn: T,
     pub agent: A,
+    /// `None`: the turn names no facet of it.
+    pub facet_id: Option<String>,
     pub cause: WakeCause,
 }
 
@@ -51,8 +58,8 @@ pub struct WakeAsked<T, A> {
 pub fn wakes_of_a_stretch<T: Ord + Clone, W: Ord + Clone, A: Ord + Clone>(stretch: &[HeardTurn<T, W, A>]) -> Result<Vec<WakeAsked<T, A>>, WakeRefusal> {
     let mut read = BTreeSet::new();
     let mut wakes = Vec::new();
-    // The newest unnamed wake of each agent in each room and thread: the earlier ones of the burst are dropped.
-    let mut newest_unnamed: BTreeMap<(W, A), usize> = BTreeMap::new();
+    // The newest unnamed wake of each agent and facet in each room and thread: the earlier ones of the burst are dropped.
+    let mut newest_unnamed: BTreeMap<(W, A, Option<String>), usize> = BTreeMap::new();
     for heard in stretch {
         if !read.insert(heard.turn.clone()) {
             continue;
@@ -74,13 +81,22 @@ pub fn wakes_of_a_stretch<T: Ord + Clone, W: Ord + Clone, A: Ord + Clone>(stretc
             host: room.host.as_ref().map(|(agent, chimes)| (agent, *chimes)),
             writers_companion: room.writers_companion.as_ref().map(|(agent, chimes)| (agent, *chimes)),
         };
-        for (agent, cause) in whom_a_turn_wakes(&turn, &around)? {
+        for wake in facet_wakes(&whom_a_turn_wakes(&turn, &around)?, &room.named_facets) {
+            let (agent, facet_id, cause) = (wake.agent, wake.facet_id, wake.cause);
             if matches!(cause, WakeCause::RoomHost | WakeCause::WritersCompanion)
-                && let Some(earlier) = newest_unnamed.insert((heard.stands_in.clone(), agent.clone()), wakes.len())
+                && let Some(earlier) = newest_unnamed.insert(
+                    (heard.stands_in.clone(), agent.clone(), facet_id.clone()),
+                    wakes.len(),
+                )
             {
                 wakes[earlier] = None;
             }
-            wakes.push(Some(WakeAsked { turn: heard.turn.clone(), agent, cause }));
+            wakes.push(Some(WakeAsked {
+                turn: heard.turn.clone(),
+                agent,
+                facet_id,
+                cause,
+            }));
         }
     }
     Ok(wakes.into_iter().flatten().collect())

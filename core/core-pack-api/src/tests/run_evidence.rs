@@ -43,6 +43,7 @@ fn closed_default_refuses_reads_and_binds_and_ignores_producer_facts() {
     let refs = [EvidenceRef::new(id("source"))];
     let check_closed = || {
         assert_eq!(core.owners().unwrap_err().word, words::OWNERS_NOT_TOLD);
+        assert_eq!(core.signature_stands(&[1; 32], b"words", &[2; 64]), None);
         assert!(!core.called_by_a_body());
         assert!(!core.readers_cover_place(&world()));
         assert_eq!(core.named_outcome(), None);

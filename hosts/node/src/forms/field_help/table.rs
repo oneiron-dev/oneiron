@@ -39,6 +39,10 @@ pub const FIELD_DOCS: &[FormFieldDocs] = &[
                 "expected",
                 "number of steps already landed for this run; start at 0",
             ),
+            (
+                "facet_id",
+                "facet the room turn names (lab of @mira:lab); omit for none",
+            ),
         ],
     ),
     (
@@ -100,6 +104,10 @@ pub const FIELD_DOCS: &[FormFieldDocs] = &[
             (
                 "from",
                 "source row key if different from the cause, such as the task of a report",
+            ),
+            (
+                "facet_id",
+                "facet to wake the agent as (lab of @mira:lab); omit for none",
             ),
         ],
     ),

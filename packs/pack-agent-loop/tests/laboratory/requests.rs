@@ -19,6 +19,7 @@ use std::sync::mpsc::{Receiver, channel};
 #[derive(Default)]
 pub struct Calls {
     pub peeks: usize,
+    pub boards: Vec<Vec<u8>>,
     pub asks: usize,
     pub requests: Vec<Vec<u8>>,
     pub executions: Vec<Vec<u8>>,
@@ -60,6 +61,7 @@ impl CoreCalls for Spy<'_> {
             calls.spans.push(decode(&decode::<ActInput>(input).args));
         } else if *verb == outside::BOARD_FRAME_PEEK {
             calls.peeks += 1;
+            calls.boards.push(decode::<ActInput>(input).args);
         } else if *verb == outside::RECALL_ASK {
             calls.asks += 1;
         } else if *verb == outside::CODEMODE_EXECUTE {

@@ -89,6 +89,12 @@ pub fn declaration() -> Declaration {
         (verbs::KINDS, VerbMark::ReadBeside),
         (verbs::CITATIONS, VerbMark::ReadBeside),
         (verbs::REVIEW_NEXT, VerbMark::ReadBeside),
+        (verbs::EDIT_REQUEST, VerbMark::AsksLiveAgent),
+        (verbs::EDIT_REQUEST_READ, VerbMark::ReadBeside),
+        (verbs::EDIT_REQUEST_LIST, VerbMark::ReadBeside),
+        (verbs::SUGGESTION_LIST, VerbMark::ReadBeside),
+        (verbs::HEAD_READ, VerbMark::ReadBeside),
+        (verbs::ATTACHMENT_VIEW, VerbMark::ReadBeside),
     ];
     let as_a_note = |kind| (kind, Citation::As("no".to_string()));
     d.cited = [kinds::NOTE, kinds::PRIVATE_NOTE].map(as_a_note).to_vec();
@@ -113,11 +119,12 @@ fn declared_kinds() -> Vec<KindDecl> {
         KIND_LINEAGE,
         KIND_ARCHIVE_MARK,
     ];
+    note.erased_with.extend(kinds::COLLAB);
     // A note put for its writer alone: read by its holders (Memory names the writer at the birth), so in no shared index.
     let mut private_note = KindDecl::new(kinds::PRIVATE_NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).read_by(ReaderRule::Holders);
     private_note.erased_with = note.erased_with.clone();
     let hangs_on_its_note = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![
+    let mut declared = vec![
         note.both_stand(),
         private_note.both_stand(),
         KindDecl::new(kinds::KIND, kinds::KIND, Shape::Table)
@@ -132,7 +139,9 @@ fn declared_kinds() -> Vec<KindDecl> {
         // The Gate's own row of a recorded read: written from its note, narrowed by its note's readers.
         hangs_on_its_note(kinds::READ_RECORD),
         hangs_on_its_note(kinds::READS_CLEARED),
-    ]
+    ];
+    declared.extend(kinds::COLLAB.map(hangs_on_its_note));
+    declared
 }
 
 /// The verbs. Each acts at the call's place and shows only to the caller.
@@ -142,6 +151,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let by = |verb: Name| Undo::ByVerb { verb };
     // A job's verb: its firing is the pack's own act; a call by hand is cut to the call's place.
     let job = |name: Name, undo: Undo| VerbDecl::write(name, form::CORE_FRAME, form::COUNTED, classes::REVERSIBLE_WORK, undo, &fx);
+    // Who reads a note reads what was asked and suggested about it; who edits a note settles a suggestion.
+    let under = |power: Name, verb: VerbDecl| VerbDecl { power, ..verb };
+    let beside_a_note = |name: Name, asked: Name, answer: Name| {
+        under(verbs::BRIEF_VIEW, VerbDecl::read(name, asked, answer))
+    };
     let artifact = |name: Name, operation: Name, asked: Name, answer: Name| VerbDecl::read(name, asked, answer).filling(leans_on::ARTIFACTS_KIND, operation);
     vec![
         work(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::ARCHIVE)),
@@ -209,6 +223,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::TOMBSTONE_PROPOSED, form::NOTHING, form::PROPOSED),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::NOTES),
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),
+        work(verbs::EDIT_REQUEST, form::EDIT_REQUEST_ARGS, form::EDIT_REQUEST_NAMED, Undo::Unstated),
+        beside_a_note(verbs::EDIT_REQUEST_READ, form::EDIT_REQUEST_NAMED, form::EDIT_REQUEST_VIEW),
+        beside_a_note(verbs::EDIT_REQUEST_LIST, form::EDIT_REQUEST_LIST_ARGS, form::EDIT_REQUESTS),
+        work(verbs::EDIT_REQUEST_ANSWER, form::EDIT_REQUEST_ANSWER_ARGS, form::EDIT_REQUEST_NAMED, Undo::Unstated),
+        under(verbs::EDIT, work(verbs::EDIT_REQUEST_APPLY, form::EDIT_REQUEST_APPLY_ARGS, form::DOCUMENT_EDITED, by(verbs::EDIT))),
+        work(verbs::SUGGEST, form::SUGGEST_ARGS, form::SUGGESTION_NAMED, by(verbs::SUGGESTION_REJECT)),
+        beside_a_note(verbs::SUGGESTION_LIST, form::SUGGESTION_LIST_ARGS, form::SUGGESTIONS),
+        under(verbs::EDIT, work(verbs::SUGGESTION_ACCEPT, form::SUGGESTION_NAMED, form::DOCUMENT_EDITED, by(verbs::EDIT))),
+        // A suggestion let go is made again as a new one.
+        under(verbs::EDIT, work(verbs::SUGGESTION_REJECT, form::SUGGESTION_REJECT_ARGS, form::SUGGESTION_NAMED, by(verbs::SUGGEST))),
+        under(verbs::SUGGEST, work(verbs::SUGGESTION_WITHDRAW, form::SUGGESTION_NAMED, form::SUGGESTION_NAMED, by(verbs::SUGGEST))),
+        beside_a_note(verbs::HEAD_READ, form::NOTE_NAMED, form::NOTE_HEAD),
+        beside_a_note(verbs::ATTACHMENT_VIEW, form::ATTACHMENT_ARGS, form::ATTACHMENT_VIEW),
         // The jobs' verbs. An archive by time is undone note by note with `notes.restore`; a proposal names no way back.
         job(jobs::AGE, by(verbs::RESTORE)),
         job(jobs::TOMBSTONE_REVIEW, Undo::Unstated),
@@ -310,6 +337,10 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::PAD_RECALL,
         verbs::LIST,
         verbs::FIND,
+        verbs::EDIT_REQUEST,
+        verbs::EDIT_REQUEST_ANSWER,
+        // Also the power of `notes.suggestion.withdraw`: a preset names powers, not verbs.
+        verbs::SUGGEST,
     ];
     let admin = member.iter().cloned().chain([verbs::KIND_REGISTER, verbs::KIND_ARCHIVE, verbs::TOMBSTONE_PROPOSED]).collect();
     vec![

@@ -68,19 +68,19 @@ fn keep(lab: &mut Lab, at: Place, who: Who, file: Option<Id>, bytes: &[u8]) -> F
     pin(lab.done_at(at, who, pack_artifacts::verbs::UPLOAD, &upload))
 }
 
-fn with_picture() -> (Lab, FilePart) {
+pub fn with_picture() -> (Lab, FilePart) {
     let mut lab = lab();
     let home = lab.room.place;
     let picture = keep(&mut lab, home, None, None, PICTURE);
     (lab, picture)
 }
 
-fn post(lab: &Lab, parts: Value) -> PostInput {
+pub fn post(lab: &Lab, parts: Value) -> PostInput {
     let placing = lab.to(&[]);
     of_json(json!({"placing": placing, "parts": parts, "end": "Complete"}))
 }
 
-fn said(lab: &mut Lab, who: Who, parts: Value) -> Posted {
+pub fn said(lab: &mut Lab, who: Who, parts: Value) -> Posted {
     let post = post(lab, parts);
     lab.post_with(who, TURN_POST, &post)
 }

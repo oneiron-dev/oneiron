@@ -13,14 +13,17 @@
 //!   [`kinds::VERSION`], one row per save (ids, cuts and states only), which outlives the erase;
 //!   [`kinds::STATE`], one row per definition (on or off, retired, the newest version: ids and states only);
 //!   [`kinds::MADE`], one row per resident or child run made from a version, written once;
-//! - verbs: save, fork, set_off, set_on, retire, admit, bind, get, list, resolve, made_from, seat_of ([`verbs`]), under
-//!   the powers in [`powers`];
+//!   [`kinds::FACET`], one row per facet of an agent, and [`kinds::FACET_TOMBSTONE`], what is left of one that is no
+//!   more ([`facets`]);
+//! - verbs: save, fork, set_off, set_on, retire, admit, bind, get, list, resolve, made_from, seat_of, and those of
+//!   a facet: facet.save, list, get, resolve, set_state, erase_person ([`verbs`]), under the powers in [`powers`];
 //! - Setting key: the default seat ([`keys`]); a field a caller writes has one ceiling in code ([`rules`]);
 //! - the port it fills: `hubs.taker`, for the kind "agent definition" ([`HUB_TAKER`]).
 
 mod body;
 mod declaration;
 pub mod definition_forms;
+pub mod facets;
 pub mod forms;
 pub mod portable;
 pub mod rules;
@@ -44,6 +47,7 @@ pub const PACK: Name = Name::new("agentdef");
 /// Its kinds of row and the tables of its own.
 pub mod kinds {
     use core_pack_api::base::register::Name;
+    pub use forms_agentdef::facet_kinds::{FACET, FACET_TOMBSTONE};
     /// The entity that stands for one version of a definition, its name the label. A newer version stands beside the old
     /// one; none is changed in place (ADEF-I4). What the version says of the document is written from it, so its erase
     /// takes those words. One saved before its definition had a document holds the version itself: the description,
@@ -93,6 +97,14 @@ pub mod verbs {
     pub const SEAT_OF: Name = Name::new("agentdef.seat_of");
     /// The entry that fills `hubs.taker` for a fetched agent definition; only the core calls it.
     pub const TAKE_FETCHED: Name = Name::new("agentdef.take_fetched");
+    pub const FACET_SAVE: Name = Name::new("agentdef.facet.save");
+    pub const FACET_LIST: Name = Name::new("agentdef.facet.list");
+    pub const FACET_GET: Name = Name::new("agentdef.facet.get");
+    /// What a run of a facet is given: its definition and its own fields together.
+    pub const FACET_RESOLVE: Name = Name::new("agentdef.facet.resolve");
+    pub const FACET_SET_STATE: Name = Name::new("agentdef.facet.set_state");
+    /// Every facet of a person, for when the person is erased: called at a place that encloses them all.
+    pub const FACET_ERASE_PERSON: Name = Name::new("agentdef.facet.erase_person");
 }
 
 /// Its powers (ADEF-I3: saving, admitting and switching on are separate powers; reading is another).
@@ -114,6 +126,9 @@ pub mod powers {
     pub const READ: Name = Name::new("agentdef.get");
     /// seat_of, under its own name (as `agent-dispatch` asks it).
     pub const SEAT_OF: Name = Name::new("agentdef.seat_of");
+    /// facet.save, facet.set_state, facet.erase_person. Not in the preset of a member or of an agent: a facet's ceiling
+    /// is on the agent, which could take it off itself. The reads of facets are under [`READ`].
+    pub const FACET: Name = Name::new("agentdef.facet.save");
 }
 
 /// Its Setting key: the default seat (the brief, section 2, names this one key).
@@ -145,6 +160,7 @@ pub mod purposes {
     pub const ALL: &[Name] = &[
         Name::new("agentdef.definition"),
         Name::new("agentdef.version"),
+        super::kinds::FACET,
     ];
 }
 
@@ -165,7 +181,22 @@ pub mod receipt_words {
     pub const ADMITTED: Name = Name::new("agentdef.receipt.admitted");
     /// One live resident agent was bound to a saved version (`agentdef.bind`).
     pub const BOUND: Name = Name::new("agentdef.receipt.bound");
-    pub const ALL: &[Name] = &[SAVED, FORKED, ON, OFF, RETIRED, PROPOSED, ADMITTED, BOUND];
+    /// A facet was made or changed, or its state was set.
+    pub const FACET_SAVED: Name = Name::new("agentdef.receipt.facet_saved");
+    /// A facet, or every facet of a person, was erased.
+    pub const FACET_ERASED: Name = Name::new("agentdef.receipt.facet_erased");
+    pub const ALL: &[Name] = &[
+        SAVED,
+        FORKED,
+        ON,
+        OFF,
+        RETIRED,
+        PROPOSED,
+        ADMITTED,
+        BOUND,
+        FACET_SAVED,
+        FACET_ERASED,
+    ];
 }
 
 /// The words a refusal of this pack can end in. The brief's `agentdef.unknown_skill` (a check against the skills
@@ -206,6 +237,14 @@ pub mod words {
     pub const STORED_UNREADABLE: Name = Name::new("agentdef.stored_unreadable");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("agentdef.no_such_entry");
+    /// A field of a facet is not one it can have; the message names the field.
+    pub const INVALID_FACET: Name = Name::new("agentdef.invalid_facet");
+    /// The person has no such facet at the call's place.
+    pub const NO_SUCH_FACET: Name = Name::new("agentdef.no_such_facet");
+    /// The facet is not active: nothing runs as it.
+    pub const FACET_INACTIVE: Name = Name::new("agentdef.facet_inactive");
+    /// A facet of this id was deleted or erased: it does not come back, and no other is given its id.
+    pub const FACET_GONE: Name = Name::new("agentdef.facet_gone");
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
         NO_SUCH_DEFINITION,
@@ -223,6 +262,10 @@ pub mod words {
         NOT_BUILT,
         STORED_UNREADABLE,
         NO_SUCH_ENTRY,
+        INVALID_FACET,
+        NO_SUCH_FACET,
+        FACET_INACTIVE,
+        FACET_GONE,
     ];
 }
 
@@ -257,4 +300,15 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SeatOf>(n::SEAT_OF);
     w.form::<Fetched>(n::FETCHED);
     w.form::<Taken>(n::TAKEN);
+    w.form::<FacetSaveArgs>(n::FACET_SAVE_ARGS);
+    w.form::<FacetRecord>(n::FACET);
+    w.form::<FacetListArgs>(n::FACET_LIST_ARGS);
+    w.form::<FacetListOut>(n::FACETS);
+    w.form::<FacetGetArgs>(n::FACET_GET_ARGS);
+    w.form::<FacetResolveArgs>(n::FACET_RESOLVE_ARGS);
+    w.form::<FacetResolvedOut>(n::FACET_RESOLVED);
+    w.form::<FacetStateArgs>(n::FACET_STATE_ARGS);
+    w.form::<FacetStateOut>(n::FACET_STATE);
+    w.form::<FacetErasePersonArgs>(n::FACET_ERASE_PERSON_ARGS);
+    w.form::<FacetEraseReport>(n::FACET_ERASED);
 }

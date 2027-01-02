@@ -16,6 +16,10 @@ use core_rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A facet's ceiling narrows the authority of its person as a [`RunCut`] narrows a run's.
+#[path = "facet_policy.rs"]
+pub mod facet_policy;
+
 /// One carry a bridge declares: the entry whose run or try forwards, the verbs it may forward, and in what kind of
 /// life its session lives. The Gate opens a session for it ONLY in the commit of a call of `entry` whose proved actor
 /// is a person, and binds that person, the bridge's pin, the run, the place and the targets in the session's row.

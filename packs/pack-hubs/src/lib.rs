@@ -5,14 +5,17 @@
 
 pub mod advisory;
 mod body;
+pub mod bundles;
 mod declaration;
 pub mod first_hub;
 pub mod forms;
 pub mod hub_index;
 pub mod package_tree;
 pub mod ref_policy;
+pub mod repos;
 pub mod signal;
 pub mod skill_archive;
+pub mod starter_bundles;
 pub mod static_scan;
 pub mod update_proposal;
 
@@ -76,6 +79,19 @@ pub mod verbs {
     pub const JOB_UPDATE: Name = super::kinds::UPDATE;
     /// The entry that fills `hubs.scanner` / `hubs.scanner.scan` with the static pass: a read only the core calls.
     pub const STATIC_SCAN: Name = Name::new("hubs.static_scan");
+    pub const REPO_ADD: Name = Name::new("hubs.repo.add");
+    pub const REPO_LIST: Name = Name::new("hubs.repo.list");
+    /// The link goes; a bundle that was installed from it stays, and so does where it came from.
+    pub const REPO_REMOVE: Name = Name::new("hubs.repo.remove");
+    /// What the host read of a repository is checked, scanned and staged. It installs nothing.
+    pub const REPO_SYNC: Name = Name::new("hubs.repo.sync");
+    pub const BUNDLE_LIST: Name = Name::new("hubs.bundle.list");
+    pub const BUNDLE_PREVIEW: Name = Name::new("hubs.bundle.preview");
+    pub const BUNDLE_INSTALL: Name = Name::new("hubs.bundle.install");
+    pub const BUNDLE_SET_ENABLED: Name = Name::new("hubs.bundle.set_enabled");
+    pub const BUNDLE_REMOVE: Name = Name::new("hubs.bundle.remove");
+    pub const BUNDLE_PIN_PACK: Name = Name::new("hubs.bundle.pin_pack");
+    pub const BUNDLE_UNPIN_PACK: Name = Name::new("hubs.bundle.unpin_pack");
 }
 
 /// Its Setting keys: every bound the old code held as a constant. The sizes of a package, of an index and of an
@@ -115,7 +131,15 @@ pub mod purposes {
     pub const ORIGIN: Purpose = Purpose::new("hubs.origin");
     /// The key part of a signal under its hash: the scanner.
     pub const SIGNAL: Purpose = Purpose::new("hubs.signal");
-    pub const ALL: &[Name] = &[kinds::REF, kinds::ORIGIN, kinds::SIGNAL];
+    /// The keys of a bundle, of an owner of a pack, of a repository, of a bundle it offers and of an approval.
+    pub const BUNDLE: Purpose = Purpose::new("hubs.bundle");
+    pub const BUNDLE_OWNER: Purpose = Purpose::new("hubs.bundle_owner");
+    pub const REPO: Purpose = Purpose::new("hubs.repo");
+    pub const REPO_BUNDLE: Purpose = Purpose::new("hubs.repo_bundle");
+    pub const BUNDLE_APPROVAL: Purpose = Purpose::new("hubs.bundle_approval");
+    pub const ALL: &[Name] = &[
+        kinds::REF, kinds::ORIGIN, kinds::SIGNAL, kinds::BUNDLE, kinds::BUNDLE_OWNER, kinds::REPO, kinds::REPO_BUNDLE, kinds::BUNDLE_APPROVAL,
+    ];
 }
 
 /// The words a receipt of this pack can end in.
@@ -156,7 +180,44 @@ pub mod words {
     /// The proposal or its ref is not what the settlement names: another proposal replaced the one shown, or the
     /// ref's row changed since (its pin, its policy, what was taken from it). Nothing was taken.
     pub const UPDATE_CHANGED: Name = Name::new("hubs.update_changed");
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_HUB, NO_SUCH_REF, NO_SUCH_PACKAGE, ROW_INVALID, PIN_MISMATCH, HUB_ANSWER_UNREADABLE, PACKAGE_INVALID, TRANSPORT_NOT_BUILT, ADVISORY_UNREADABLE, NO_SUCH_UPDATE, UPDATE_CHANGED];
+    /// Two owners of one pack ask for two different pins of it.
+    pub const PIN_CONFLICT: Name = Name::new("hubs.pin_conflict");
+    /// The plan needs an approval that names its digest, and none came.
+    pub const APPROVAL_REQUIRED: Name = Name::new("hubs.approval_required");
+    /// The approval names a plan that is not the one that stands now. Nothing was written.
+    pub const PLAN_CHANGED: Name = Name::new("hubs.plan_changed");
+    /// The static scan found a high risk, or did not read everything.
+    pub const SCAN_BLOCKED: Name = Name::new("hubs.scan_blocked");
+    /// A repository outside claims a name of Oneiron's or of the core's.
+    pub const NAMESPACE_PROTECTED: Name = Name::new("hubs.namespace_protected");
+    /// A repository's address, its settings or what it brought breaks a rule (the text names the rule).
+    pub const REPO_INVALID: Name = Name::new("hubs.repo_invalid");
+    /// No bundle of that id ships, is offered by a linked repository or is installed.
+    pub const NO_SUCH_BUNDLE: Name = Name::new("hubs.no_such_bundle");
+    pub const NO_SUCH_REPO: Name = Name::new("hubs.no_such_repo");
+    pub const ALL: &[Name] = &[
+        UNREADABLE,
+        NO_SUCH_ENTRY,
+        NO_SUCH_HUB,
+        NO_SUCH_REF,
+        NO_SUCH_PACKAGE,
+        ROW_INVALID,
+        PIN_MISMATCH,
+        HUB_ANSWER_UNREADABLE,
+        PACKAGE_INVALID,
+        TRANSPORT_NOT_BUILT,
+        ADVISORY_UNREADABLE,
+        NO_SUCH_UPDATE,
+        UPDATE_CHANGED,
+        PIN_CONFLICT,
+        APPROVAL_REQUIRED,
+        PLAN_CHANGED,
+        SCAN_BLOCKED,
+        NAMESPACE_PROTECTED,
+        REPO_INVALID,
+        NO_SUCH_BUNDLE,
+        NO_SUCH_REPO,
+    ];
 }
 
 /// The host of the advisory service: the one outside host the pack names itself.

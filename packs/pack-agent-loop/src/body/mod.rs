@@ -1,6 +1,8 @@
 //! The body: the read of steps, the four moments, and the three entries of `dispatch.seat`.
 
 pub mod carry;
+mod facet;
+mod note;
 pub mod one_try;
 mod program;
 pub mod run;

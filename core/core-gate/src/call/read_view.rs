@@ -660,6 +660,11 @@ impl CoreCalls for ReadOnlyCalls<'_> {
     fn readers_cover_place(&self, place: &Place) -> bool {
         judge::effective_readers_cover_place(&self.readers, &self.audience, place)
     }
+    fn signature_stands(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Option<bool> {
+        Some(core_secret::signing::verify_ed25519_raw(
+            key, message, signature,
+        ))
+    }
     fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
         self.escaped.set(true);
         InnerCall::Refused(read_only_escape())

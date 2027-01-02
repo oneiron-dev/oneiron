@@ -7,7 +7,11 @@
 //! worker; a retry is a post that `regenerates`, a go-on a post that `continues`, a session ends by its quiet.
 
 use crate::conversation_shape::{AppendAsk, ConversationShape, SessionPlacement, ShapeRecord, ShapeRefused};
-use crate::forms::{Addressed, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs, Turn, TurnPlacing};
+use crate::facet_mentions::resolve_addressees;
+use crate::forms::{
+    Addressed, AskAgain, AskHow, End, FacetMention, Message, OnceFor, OnceScope, PartArgs, Turn,
+    TurnPlacing,
+};
 use crate::stream_text::{split_text, split_text_count};
 use crate::turn_messages::{MessageJoin, MessageRefused, check_message_joins_turn};
 use crate::{keys, receipts, words};
@@ -366,7 +370,7 @@ pub struct PostAsk {
     pub end: End,
     /// Set by `talk.turn.ask_again`: a request turn.
     pub asks_again: Option<AskAgain>,
-    /// A request turn holds no text, and a post that carries a file may hold none; every other post holds some.
+    /// A request turn holds no text, and a post that carries a file or a note may hold none; every other post holds some.
     pub may_be_empty: bool,
     /// Set by `talk.turn.job_end`: the new turn's named mark.
     pub mark: Option<crate::forms::TurnMark>,
@@ -413,6 +417,8 @@ pub struct PostPlan {
     pub expects_rows: Vec<ExpectedRow>,
     /// The tail row the batch puts: set by every post that goes on with a turn.
     pub tail: Option<PlannedTail>,
+    /// The facets the new turn is addressed to, each of a person it is addressed to.
+    pub addressed_facets: Vec<FacetMention>,
     /// The word the receipt ends in.
     pub word: Name,
 }
@@ -432,6 +438,8 @@ pub enum PlanRefused {
     HandleNamesNobody(String),
     /// A typed handle is carried by more than one member of the room: it names no one person.
     HandleNamesMany(String),
+    /// A typed handle names a person, and what stands after its colon is no facet's id.
+    InvalidFacet(String),
     /// The writer of a stream's saved text is no longer of the room when the stream's end or flush would post it.
     WriterLeftRoom(Id),
     AlreadyAnswered { first: Id },
@@ -451,6 +459,7 @@ impl PlanRefused {
             PlanRefused::NothingToPost => words::NOTHING_TO_POST,
             PlanRefused::Link(_) | PlanRefused::HeadHidden | PlanRefused::Message(_) | PlanRefused::AnsweredOutOfSight => words::LINK_REFUSED,
             PlanRefused::NotInRoom(_) | PlanRefused::HandleNamesNobody(_) | PlanRefused::HandleNamesMany(_) | PlanRefused::WriterLeftRoom(_) => words::NOT_IN_ROOM,
+            PlanRefused::InvalidFacet(_) => words::INVALID_FACET,
             PlanRefused::AlreadyAnswered { .. } => words::ALREADY_ANSWERED,
             PlanRefused::MissingHead { .. } | PlanRefused::Shape(_) => words::SHAPE_REFUSED,
             PlanRefused::Quote(_) => words::QUOTE_REFUSED,
@@ -460,7 +469,7 @@ impl PlanRefused {
     /// The refusal's text. For `talk.already_answered` the first answer's id is the text after the last space.
     pub fn reason(&self) -> String {
         match self {
-            PlanRefused::NothingToPost => "a post holds at least one part with text, or a file".into(),
+            PlanRefused::NothingToPost => "a post holds at least one part with text, a file or a note".into(),
             PlanRefused::Link(why) | PlanRefused::Quote(why) => why.to_string(),
             PlanRefused::MissingHead { head } => format!(
                 "head is left out and the room holds turns: head takes the turn this post follows. The room's head now: {} (talk.read.room gives it as head).",
@@ -471,6 +480,7 @@ impl PlanRefused {
             PlanRefused::NotInRoom(person) => format!("a person addressed by id is not on the roster of the room: {}", person.to_hex()),
             PlanRefused::HandleNamesNobody(handle) => format!("a handle addressed names nobody on the roster of the room; address the person by id, or by the name they carry: {handle}"),
             PlanRefused::HandleNamesMany(handle) => format!("a handle addressed is carried by more than one person on the roster of the room; address the person by id: {handle}"),
+            PlanRefused::InvalidFacet(handle) => format!("what stands after the colon is no facet's id, which is 1 to 32 small letters, digits, `_` or `-`, the first a letter or a digit: {handle}"),
             PlanRefused::WriterLeftRoom(person) => format!("the writer of a stream's saved text is no longer on the roster of the room, so the text is not posted; it stays saved under its writer, who drops it with talk.stream.cancel: {}", person.to_hex()),
             PlanRefused::AlreadyAnswered { first } => format!("the turn already has its one answer: {}", first.to_hex()),
             PlanRefused::AnsweredOutOfSight => "the turn already has its one answer, one this act is not shown".into(),
@@ -522,59 +532,13 @@ pub fn resolve_addressed(
 /// matches shown names (`member.handles`) first, and only if no member shows it matches `aliases`
 /// of members on `roster`. One member at the step that matched resolves to that member; more than
 /// one is refused by name; none at both is refused by name. Each person once, in first-named order.
+/// A handle with a facet after it (`@mira:lab`) names the person ([`resolve_addressees`] gives the facet too).
 pub fn resolve_addressed_with_aliases(
     roster: &[RosterMember],
     aliases: &[(Id, String)],
     addressed: &[Addressed],
 ) -> Result<Vec<Id>, PlanRefused> {
-    if addressed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let members: BTreeSet<Id> = roster.iter().map(|member| member.person).collect();
-    let mut people = Vec::with_capacity(addressed.len());
-    let mut named = BTreeSet::new();
-    for one in addressed {
-        let person = match one {
-            Addressed::Person(person) => members
-                .get(person)
-                .copied()
-                .ok_or(PlanRefused::NotInRoom(*person))?,
-            Addressed::Handle(typed) => {
-                let handle = typed.strip_prefix('@').unwrap_or(typed);
-                if handle.is_empty() {
-                    return Err(PlanRefused::HandleNamesNobody(String::new()));
-                }
-                let mut shown = roster
-                    .iter()
-                    .filter(|member| member.handles.iter().any(|held| held == handle))
-                    .map(|member| member.person);
-                match (shown.next(), shown.next()) {
-                    (Some(person), None) => person,
-                    (Some(_), Some(_)) => {
-                        return Err(PlanRefused::HandleNamesMany(handle.to_string()));
-                    }
-                    (None, _) => {
-                        let mut by_alias: Vec<Id> = aliases
-                            .iter()
-                            .filter(|(who, alias)| alias == handle && members.contains(who))
-                            .map(|(who, _)| *who)
-                            .collect();
-                        by_alias.sort();
-                        by_alias.dedup();
-                        match by_alias.as_slice() {
-                            [person] => *person,
-                            [] => return Err(PlanRefused::HandleNamesNobody(handle.to_string())),
-                            _ => return Err(PlanRefused::HandleNamesMany(handle.to_string())),
-                        }
-                    }
-                }
-            }
-        };
-        if named.insert(person) {
-            people.push(person);
-        }
-    }
-    Ok(people)
+    resolve_addressees(roster, aliases, addressed).map(|named| named.people)
 }
 
 pub(crate) const CONTINUED_NOT_SHOWN: &str =
@@ -582,7 +546,18 @@ pub(crate) const CONTINUED_NOT_SHOWN: &str =
 
 /// Addressing belongs to the turn, not its messages. An exact replay after resolution
 /// adds nothing; the continued turn's row is never rewritten.
-pub(crate) fn check_continued_address(turn: &Turn, addressed: &[Id]) -> Result<(), PlanRefused> {
+pub(crate) fn check_continued_address(
+    turn: &Turn,
+    addressed: &[Id],
+    facets: &[FacetMention],
+) -> Result<(), PlanRefused> {
+    // Which facets the turn was addressed to stands beside it and not in it: a post that names some again cannot be
+    // told here from one that names others.
+    if !facets.is_empty() {
+        return Err(PlanRefused::Link(
+            "continues names no facet: those the turn was addressed to stand".into(),
+        ));
+    }
     if !addressed.is_empty() && addressed != turn.addressed_to {
         return Err(PlanRefused::Link(
             "continues cannot change the people addressed; start a new turn to change recipients"
@@ -898,17 +873,18 @@ pub fn plan_post(
         .map(ExpectedRow::Stream)
         .into_iter()
         .collect();
-    let addressed_to = resolve_addressed_with_aliases(
+    let addressees = resolve_addressees(
         &standing.roster,
         &standing.roster_aliases,
         &placing.addressed,
     )?;
+    let addressed_to = addressees.people;
     let shape = shape_of(standing)?;
     check_quotes(ask, head, standing, &shape)?;
 
     if let Some(continued) = placing.continues {
         let turn = standing_turn(standing, continued, "continues", CONTINUED_NOT_SHOWN)?;
-        check_continued_address(&turn.row, &addressed_to)?;
+        check_continued_address(&turn.row, &addressed_to, &addressees.facets)?;
         if turn.end == End::Complete {
             return Err(complete_turn(standing, turn));
         }
@@ -961,6 +937,7 @@ pub fn plan_post(
             expects_no_answer: Vec::new(),
             expects_rows,
             tail,
+            addressed_facets: Vec::new(),
             word: receipts::CONTINUED,
         });
     }
@@ -1110,6 +1087,7 @@ pub fn plan_post(
         expects_no_answer,
         expects_rows,
         tail: None,
+        addressed_facets: addressees.facets,
         word,
     })
 }

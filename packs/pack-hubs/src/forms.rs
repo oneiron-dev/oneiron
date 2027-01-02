@@ -13,7 +13,9 @@ pub use crate::hub_index::ExpectedPackage;
 pub use crate::ref_policy::{HubKind, HubPin, HubSyncPolicy};
 pub use crate::signal::{ScanCompleteness, ScanGovernance, ScanRisk, ScanVerdict};
 pub use crate::skill_archive::PackageFile;
-pub use forms_hubs::{Nothing, OriginRow, PackageArgs};
+pub use forms_hubs::{
+    BundleManifest, Nothing, OriginRow, PackOwnerEdge, PackOwnerKind, PackRef, PackageArgs, RepoRecord, RepoSourceClass,
+};
 
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -51,6 +53,26 @@ pub mod names {
     /// A request that leaves the vault and its answer: the contract's `RequestFrame` and `FarAnswer`.
     pub const REQUEST_FRAME: Name = Name::new("hubs.form.request_frame");
     pub const FAR_ANSWER: Name = Name::new("hubs.form.far_answer");
+    /// The verbs `hubs.repo.*` and `hubs.bundle.*`.
+    pub const REPO_ADD: Name = Name::new("hubs.form.repo_add");
+    pub const REPO_SEEN: Name = Name::new("hubs.form.repo_seen");
+    pub const REPO_LIST: Name = Name::new("hubs.form.repo_list");
+    pub const REPO_REMOVE: Name = Name::new("hubs.form.repo_remove");
+    pub const REPO_REMOVED: Name = Name::new("hubs.form.repo_removed");
+    pub const REPO_SYNC: Name = Name::new("hubs.form.repo_sync");
+    pub const REPO_SYNCED: Name = Name::new("hubs.form.repo_synced");
+    pub const BUNDLE_LIST_ARGS: Name = Name::new("hubs.form.bundle_list_args");
+    pub const BUNDLE_LIST: Name = Name::new("hubs.form.bundle_list");
+    pub const BUNDLE_PREVIEW: Name = Name::new("hubs.form.bundle_preview");
+    pub const BUNDLE_PLAN: Name = Name::new("hubs.form.bundle_plan");
+    pub const BUNDLE_INSTALL: Name = Name::new("hubs.form.bundle_install");
+    pub const BUNDLE_INSTALLED: Name = Name::new("hubs.form.bundle_installed");
+    pub const BUNDLE_ENABLE: Name = Name::new("hubs.form.bundle_enable");
+    pub const BUNDLE_ENABLED: Name = Name::new("hubs.form.bundle_enabled");
+    pub const BUNDLE_REMOVE: Name = Name::new("hubs.form.bundle_remove");
+    pub const BUNDLE_REMOVED: Name = Name::new("hubs.form.bundle_removed");
+    pub const PACK_PIN: Name = Name::new("hubs.form.pack_pin");
+    pub const PACK_PINNED: Name = Name::new("hubs.form.pack_pinned");
 }
 
 /// The label an Owner gave a hub. It changes how a card reads and decides nothing.
@@ -444,6 +466,392 @@ impl SignalRow {
     }
 }
 
+// ---- bundles of packs, their owners, and the repositories they come from ----
+
+/// What a static scan of a whole bundle said, and whether an install is stopped by it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleScanSummary {
+    pub verdict: ScanVerdict,
+    pub completeness: ScanCompleteness,
+    pub risk: ScanRisk,
+    pub governance: ScanGovernance,
+    /// The digest of what was read: other content is another digest, and another plan.
+    pub scan_input_digest: String,
+    pub blocked: bool,
+    pub blocked_reason: Option<String>,
+}
+
+/// What is known of the signature over a sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureStanding {
+    Absent,
+    /// A signature came whose key is not one this vault was told to trust, or that this build could not check. It proves
+    /// nothing. One that was checked and does not stand refuses the sync.
+    Unchecked,
+    /// The repository's trusted key signed this content.
+    Verified,
+}
+
+/// One owner of a pack, as it is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackOwner {
+    pub owner_kind: PackOwnerKind,
+    pub owner_id: String,
+}
+
+impl PackOwner {
+    pub fn of(edge: &PackOwnerEdge) -> PackOwner {
+        PackOwner { owner_kind: edge.owner_kind, owner_id: edge.owner_id.clone() }
+    }
+}
+
+/// A pack that stays, and who keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackKept {
+    pub pack_id: String,
+    pub owners: Vec<PackOwner>,
+}
+
+/// The input of `hubs.repo.add`. What is left out follows from the rest: a remote address is read over git, a folder as a
+/// folder, and the policy is the one the pin implies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoAddArgs {
+    pub url: String,
+    pub pin: Option<HubPin>,
+    pub display_name: Option<String>,
+    pub kind: Option<HubKind>,
+    pub source_class: Option<RepoSourceClass>,
+    pub policy: Option<HubSyncPolicy>,
+    pub trusted_pubkey_hex: Option<String>,
+    pub require_signed: Option<bool>,
+}
+
+/// One repository as it is shown. The shipped catalogue stands in the list too, as `protected`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSeen {
+    pub repo_id: String,
+    pub name: String,
+    pub url: String,
+    pub pin: HubPin,
+    pub policy: HubSyncPolicy,
+    pub trust: HubTrust,
+    pub protected: bool,
+    pub require_signed: bool,
+    pub signature: SignatureStanding,
+    /// The revision and the digest of the last sync, and its moment in milliseconds since 1 January 1970.
+    pub revision: Option<String>,
+    pub index_digest: Option<String>,
+    pub synced_at: Option<u64>,
+    pub bundle_count: u32,
+    pub blocked_bundles: u32,
+    /// Whether a bundle of it waits for an approval.
+    pub approval_required: bool,
+}
+
+/// The output of `hubs.repo.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoListOut {
+    pub repos: Vec<RepoSeen>,
+}
+
+/// The input of `hubs.repo.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRemoveArgs {
+    pub repo_id: String,
+}
+
+/// The output of `hubs.repo.remove`: the bundles of it that stay installed, with where they came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRemoveOut {
+    pub repo_id: String,
+    /// False: no such repository was linked, and nothing changed.
+    pub removed: bool,
+    pub kept_bundles: Vec<String>,
+}
+
+/// One pack a repository brings: its files, and the powers it says it will ask for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoPackPayload {
+    pub pack_id: String,
+    pub files: Vec<PackageFile>,
+    pub requested_powers: Vec<String>,
+}
+
+/// One bundle a repository brings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBundlePayload {
+    pub manifest: BundleManifest,
+    pub packs: Vec<RepoPackPayload>,
+}
+
+/// Everything one sync brings. `revision` is the word of whoever read the repository: a commit pin is held against it,
+/// and every file against the hash its manifest names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSyncPayload {
+    pub revision: String,
+    pub bundles: Vec<RepoBundlePayload>,
+    /// An Ed25519 signature over the sync's digest, and the key that made it.
+    pub signature_hex: Option<String>,
+    pub publisher_pubkey_hex: Option<String>,
+}
+
+/// The input of `hubs.repo.sync`: the repository, and what the host read of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSyncArgs {
+    pub repo_id: String,
+    pub payload: Option<RepoSyncPayload>,
+}
+
+/// One bundle a sync staged. It is offered and not installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleStaged {
+    pub bundle_id: String,
+    pub manifest_digest: String,
+    pub scan_summary: BundleScanSummary,
+    pub requested_powers: Vec<String>,
+    /// Whether an install of it needs an approval: always so for one that is not installed.
+    pub approval_required: bool,
+}
+
+/// The output of `hubs.repo.sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSyncOut {
+    pub repo: RepoSeen,
+    pub staged: Vec<BundleStaged>,
+    /// Bundles an earlier sync staged and this one does not bring. One that is installed stays installed.
+    pub dropped: Vec<String>,
+}
+
+/// The input of `hubs.bundle.list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleListArgs {
+    pub installed_only: Option<bool>,
+}
+
+/// One pack of a bundle as it is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackSeen {
+    pub pack_id: String,
+    pub pin: HubPin,
+    /// Its owners now.
+    pub ref_count: u32,
+    /// The other bundles that name it, installed or not.
+    pub shared_with: Vec<String>,
+    pub direct_pinned: bool,
+    /// Whether an owner wants it on.
+    pub wanted_on: bool,
+    /// The vault keeps it whatever bundle goes.
+    pub system_protected: bool,
+}
+
+/// One bundle as it is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleSeen {
+    pub bundle_id: String,
+    pub name: String,
+    pub description: String,
+    pub publisher: String,
+    pub revision: String,
+    pub packs: Vec<PackSeen>,
+    pub tags: Vec<String>,
+    pub requested_powers: Vec<String>,
+    pub manifest_digest: String,
+    pub origin_hub: String,
+    pub trust: HubTrust,
+    pub installed: bool,
+    pub enabled: bool,
+    pub installed_revision: Option<String>,
+    /// None for a bundle that ships with the engine: nothing of it came from outside.
+    pub scan_summary: Option<BundleScanSummary>,
+    pub approval_required: bool,
+}
+
+/// The output of `hubs.bundle.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleListOut {
+    pub bundles: Vec<BundleSeen>,
+}
+
+/// What a plan is made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BundleAct {
+    /// An install, or an upgrade of what is installed.
+    Install,
+    Remove,
+}
+
+/// The input of `hubs.bundle.preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundlePreviewArgs {
+    pub bundle_id: String,
+    pub act: BundleAct,
+    /// See [`BundleInstallArgs::packs_already_present`].
+    pub packs_already_present: Option<Vec<String>>,
+}
+
+/// The output of `hubs.bundle.preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundlePlanOut {
+    pub bundle_id: String,
+    pub act: BundleAct,
+    /// The act would change nothing.
+    pub already_satisfied: bool,
+    /// Packs to take into the catalogue, those included that are there at another pin or version than is asked for now.
+    pub packs_to_install: Vec<String>,
+    pub packs_already_shared: Vec<PackKept>,
+    pub packs_to_remove: Vec<String>,
+    pub packs_kept_by_others: Vec<PackKept>,
+    pub requested_powers: Vec<String>,
+    pub widening_powers: Vec<String>,
+    pub scan_summary: Option<BundleScanSummary>,
+    pub scan_blocked: bool,
+    pub requires_checkin: bool,
+    /// What an approval names. Empty for a removal, which asks for none.
+    pub plan_digest: String,
+}
+
+/// The input of `hubs.bundle.install`, which also brings an installed bundle to the revision that is offered now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleInstallArgs {
+    pub bundle_id: String,
+    /// The digest of the plan that was approved.
+    pub approval_plan_digest: Option<String>,
+    /// The same digest again, from a person who saw that the scan stops this plan and takes the risk.
+    pub risk_ack_digest: Option<String>,
+    /// The packs the vault's catalogue holds already, from the host. One of them that no bundle and no pin owned is kept
+    /// by a pin of the person's own from now on, so that a later removal of the bundle does not name it.
+    pub packs_already_present: Option<Vec<String>>,
+}
+
+/// The output of `hubs.bundle.install`: what the bundle owns from now on. This pack keeps who owns what; to put the packs
+/// of `packs_to_install` into the catalogue, and to take those of `packs_to_remove` out, is the host's, by the core's
+/// own verbs and their own asks. A pack of `packs_to_install` may be there already, at another pin or version: it is
+/// then replaced by the one named here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleInstallOut {
+    pub bundle_id: String,
+    pub revision: String,
+    pub plan_digest: String,
+    /// Nothing was written: this revision stood already.
+    pub already_installed: bool,
+    pub packs_to_install: Vec<PackRef>,
+    pub packs_already_shared: Vec<PackKept>,
+    pub packs_to_remove: Vec<String>,
+    pub kept_shared_packs: Vec<PackKept>,
+}
+
+/// The input of `hubs.bundle.set_enabled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleEnableArgs {
+    pub bundle_id: String,
+    pub enabled: bool,
+}
+
+/// The output of `hubs.bundle.set_enabled`: the packs whose last wish turned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleEnableOut {
+    pub bundle_id: String,
+    pub enabled: bool,
+    pub packs_enabled: Vec<String>,
+    pub packs_disabled: Vec<String>,
+}
+
+/// The input of `hubs.bundle.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleRemoveArgs {
+    pub bundle_id: String,
+}
+
+/// The output of `hubs.bundle.remove`: the packs nobody owns any more, and those somebody keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleRemoveOut {
+    pub bundle_id: String,
+    /// False: it was not installed, and nothing changed.
+    pub was_installed: bool,
+    pub removed_packs: Vec<String>,
+    pub kept_shared_packs: Vec<PackKept>,
+}
+
+/// The input of `hubs.bundle.pin_pack` and `hubs.bundle.unpin_pack`, which reads no pin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackPinArgs {
+    pub pack_id: String,
+    pub pin: Option<HubPin>,
+}
+
+/// The output of both: who owns the pack after the act.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackPinOut {
+    pub pack_id: String,
+    pub direct_pinned: bool,
+    pub owners: Vec<PackOwner>,
+    /// The pack, when nobody owns it after an unpin.
+    pub removed_packs: Vec<String>,
+}
+
+/// The body of a `hubs.repo` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRow {
+    pub repo: RepoRecord,
+    pub signature: SignatureStanding,
+    pub synced_at: Option<u64>,
+}
+
+/// The body of a `hubs.repo_bundle` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBundleRow {
+    pub repo_id: String,
+    pub manifest: BundleManifest,
+    pub scan: BundleScanSummary,
+    pub requested_powers: Vec<String>,
+    pub approval_required: bool,
+}
+
+/// Where an installed bundle came from. It stays when the repository's link goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleProvenance {
+    pub repo_id: String,
+    pub canonical_url: String,
+    pub pin: HubPin,
+    pub revision: Option<String>,
+    pub index_digest: Option<String>,
+    pub signature: SignatureStanding,
+}
+
+/// The body of a `hubs.bundle` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleRow {
+    pub manifest: BundleManifest,
+    pub enabled: bool,
+    /// The powers that were approved with it.
+    pub approved_powers: Vec<String>,
+    pub scan: Option<BundleScanSummary>,
+    pub plan_digest: String,
+    /// None for a bundle that ships with the engine.
+    pub provenance: Option<BundleProvenance>,
+    pub installed_at: u64,
+}
+
+/// The body of a `hubs.bundle_approval` row: who let which exact plan through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleApprovalRow {
+    pub bundle_id: String,
+    pub plan_digest: String,
+    pub revision: String,
+    pub manifest_digest: String,
+    pub requested_powers: Vec<String>,
+    /// Whether the risk a scan found was taken with it.
+    pub risk_taken: bool,
+    pub approved_by: Id,
+    pub approved_at: u64,
+}
+
+/// The one row every change of ownership moves, so that two changes at once are never both made from the same edges.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnershipRevision {
+    pub revision: u64,
+}
+
 /// Each declared form once, including forms shared by verbs and port operations.
 pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<HubPut>(names::HUB_PUT);
@@ -477,4 +885,24 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<Taken>(names::TAKEN);
     w.form::<core_pack_api::RequestFrame>(names::REQUEST_FRAME);
     w.form::<core_pack_api::FarAnswer>(names::FAR_ANSWER);
+
+    w.form::<RepoAddArgs>(names::REPO_ADD);
+    w.form::<RepoSeen>(names::REPO_SEEN);
+    w.form::<RepoListOut>(names::REPO_LIST);
+    w.form::<RepoRemoveArgs>(names::REPO_REMOVE);
+    w.form::<RepoRemoveOut>(names::REPO_REMOVED);
+    w.form::<RepoSyncArgs>(names::REPO_SYNC);
+    w.form::<RepoSyncOut>(names::REPO_SYNCED);
+    w.form::<BundleListArgs>(names::BUNDLE_LIST_ARGS);
+    w.form::<BundleListOut>(names::BUNDLE_LIST);
+    w.form::<BundlePreviewArgs>(names::BUNDLE_PREVIEW);
+    w.form::<BundlePlanOut>(names::BUNDLE_PLAN);
+    w.form::<BundleInstallArgs>(names::BUNDLE_INSTALL);
+    w.form::<BundleInstallOut>(names::BUNDLE_INSTALLED);
+    w.form::<BundleEnableArgs>(names::BUNDLE_ENABLE);
+    w.form::<BundleEnableOut>(names::BUNDLE_ENABLED);
+    w.form::<BundleRemoveArgs>(names::BUNDLE_REMOVE);
+    w.form::<BundleRemoveOut>(names::BUNDLE_REMOVED);
+    w.form::<PackPinArgs>(names::PACK_PIN);
+    w.form::<PackPinOut>(names::PACK_PINNED);
 }

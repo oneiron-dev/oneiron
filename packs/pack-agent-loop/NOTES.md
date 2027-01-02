@@ -293,6 +293,36 @@ forms, the read `loop.steps`, the four moments, the six keys, the words.
 - The doors are `tests/fork_context.rs`. Their `agentdef.resolve` is a stand-in at its published wire, in the real
   agent-definitions' body: it goes when that pack answers the read itself.
 
+- A run that an edit request woke settles THAT request, by the loop's own call (`body::note`, `program::settle_note`): the
+  model rests with one JSON object of its words (`apply` or `suggest` by the request's mode, or `answer`), and the request,
+  the note and the passage come from the delivery and a fresh `notes.edit_request.read`, never from the model. A field
+  more, or the other mode's, calls nothing and is told as `notes.not_allowed`. The words stand on step rows alone, which
+  are written from the note and go with it.
+- A program of such a run only reads (`notes.edit_request.read`, `notes.brief.view`, `notes.suggestion.list`), and one that
+  Code Mode kept goes on only where its record names no other verb. OPEN (track 8A, M16): `codemode.execute` has no field
+  for what a program was written from, so the record of such an optional program is not sourced from the note. Its `input`
+  holds two ids, and what the model wrote of the note in its code stays after an erase of the note.
+
+## A run of a facet (`body/facet.rs`)
+
+- `SeatRun.facet_id` (`lab` of `@mira:lab`) is resolved by `agentdef.facet.resolve` at each try: when a step opens, when
+  it is sent, and before its reply is carried on. A facet that is missing, switched off, deleted or not shown, one with
+  no model left, and a child's run that names one all end with `loop.definition_not_shown`. The agent's own prompt, role
+  and memory never stand in for it. With no `facet_id` every call, byte and digest is as it was.
+- The prompt is led by the definition and the facet together; the prefix names the version of the definition.
+- The call is `Bind::Scoped`: `SeatRun.model_slot` (what the dispatcher kept with the try), else the facet's own, then the
+  other models the definition and the facet both allow, by name. Where neither names any, the role alone.
+- The board is asked with the facet as the last field of its view, and `recall.ask` inside the facet's own places. Each
+  row recall serves is judged again by the place it is KEPT at: a sibling's place lies inside the person's.
+- The request's digest is also of the facet's id, its revision and the bind: a facet that changed after the step opened
+  sends nothing for that step.
+- What it says is posted by the agent, and the next try signs it with `talk.turn.stamp_facet`. Between the two the step
+  keeps the turn and waits by that verb's name (`StepEnd::Waits`), so a signing that is held never has the post made
+  again. A talk with no such verb leaves the turn unsigned.
+- NOT here: of a facet's ceiling this seat holds the models and the memory. Its verbs, places, lines and `propose_only`
+  are the Gate's to judge (`core-gate`, `call/facet_gate.rs`), and no act is brought before that judgement yet: a program
+  of a facet's run calls what its agent may. A turn such a program posts by itself is not signed.
+
 ## Five-Loss Guard List (break-to-prove)
 
 One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.

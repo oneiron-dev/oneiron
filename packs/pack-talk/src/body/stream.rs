@@ -7,8 +7,9 @@
 
 use super::kept::{self, Ask};
 use super::{Call, done, refuse};
+use crate::facet_mentions::{Addressees, resolve_addressees};
 use crate::forms::{
-    Addressed, End, PartArgs, QuoteArgs, StreamAppendInput, StreamBeginArgs, StreamEndArgs,
+    Addressed, End, FacetMention, PartArgs, QuoteArgs, StreamAppendInput, StreamBeginArgs, StreamEndArgs,
     StreamEnded, StreamFrame, StreamProgress, StreamSeen, StreamSegment, TurnPlacing, ViewPart,
 };
 use crate::kept_forms::{turn_of, turn_row_key};
@@ -51,6 +52,9 @@ pub(crate) struct StreamRow {
     /// A framed stream preserves segment boundaries. Legacy streams still flush plain text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub framed: bool,
+    /// The facets its turn is addressed to, of the people in `placing`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addressed_facets: Vec<FacetMention>,
 }
 
 impl StreamRow {
@@ -79,6 +83,7 @@ impl StreamRow {
             turn,
             flushed: false,
             framed: false,
+            addressed_facets: Vec::new(),
         }
     }
 
@@ -183,7 +188,7 @@ fn put(key: &RowKey, place: Place, row: &StreamRow) -> Result<Draft, Refusal> {
 }
 
 /// Use the same scoped read as a post. Only a handle needs People's labels and aliases.
-fn resolve_at_begin(call: &Call<'_>, placing: &TurnPlacing) -> Result<Vec<Id>, Refusal> {
+fn resolve_at_begin(call: &Call<'_>, placing: &TurnPlacing) -> Result<Addressees, Refusal> {
     let labels = placing
         .addressed
         .iter()
@@ -217,8 +222,7 @@ fn resolve_at_begin(call: &Call<'_>, placing: &TurnPlacing) -> Result<Vec<Id>, R
             handles: member.label.into_iter().collect(),
         })
         .collect();
-    turn_plan::resolve_addressed_with_aliases(&current, &aliases, &placing.addressed)
-        .map_err(kept::refused)
+    resolve_addressees(&current, &aliases, &placing.addressed).map_err(kept::refused)
 }
 
 /// `talk.stream.begin`: the stream's row at the room's place, and its deadline.
@@ -243,8 +247,9 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
         return Err(refuse(words::NOT_IN_ROOM, "a stream is begun by the person or the agent whose turn it is, as the proved actor of the act: its saved text is kept under that writer and goes with their erase. This act is a machine's or a pack's own, and an author is never taken from the input".into()));
     }
     let mut placing = args.placing;
+    let mut addressed_facets = Vec::new();
     if !placing.addressed.is_empty() {
-        let people = resolve_at_begin(call, &placing)?;
+        let Addressees { people, facets } = resolve_at_begin(call, &placing)?;
         if let Some(continued) = placing.continues {
             let key = turn_row_key(placing.room, continued);
             let (turn, ..) = call
@@ -254,15 +259,19 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
                 .ok_or_else(|| {
                     refuse(words::LINK_REFUSED, turn_plan::CONTINUED_NOT_SHOWN.into())
                 })?;
-            turn_plan::check_continued_address(&turn, &people).map_err(kept::refused)?;
+            turn_plan::check_continued_address(&turn, &people, &facets).map_err(kept::refused)?;
         } else {
             placing.addressed = people.into_iter().map(Addressed::Person).collect();
+            addressed_facets = facets;
         }
     }
     let stream = stream_id(cx.act);
     let key = stream_key(cx.actor.id, stream);
     let idle_at = next_idle_end(call)?;
-    let row = StreamRow::begun(stream, cx.actor.id, placing, args.quote, cx.at, idle_at);
+    let row = StreamRow {
+        addressed_facets,
+        ..StreamRow::begun(stream, cx.actor.id, placing, args.quote, cx.at, idle_at)
+    };
     let batch = Batch::new().put(put(&key, cx.place, &row)?);
     Ok(armed(done(&seen(&row), batch), key, row.idle_at).ending_in(receipts::ARRIVING))
 }
@@ -558,7 +567,10 @@ fn flush(
         flushed,
     };
     kept::keep(
-        call,
+        &Call {
+            facets: &row.addressed_facets,
+            ..*call
+        },
         Ask::Post {
             ask: Box::new(ask),
             stream: Some(stream),
@@ -713,6 +725,7 @@ fn end_stream(
     kept::keep(
         &Call {
             views: &views,
+            facets: &row.addressed_facets,
             ..*call
         },
         Ask::Post {

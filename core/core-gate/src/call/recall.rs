@@ -272,6 +272,11 @@ impl CoreCalls for Reads<'_> {
     fn readers_cover_place(&self, place: &core_rows::scope::Place) -> bool {
         crate::judge::effective_readers_cover_place(&self.3, &self.4, place)
     }
+    fn signature_stands(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Option<bool> {
+        Some(core_secret::signing::verify_ed25519_raw(
+            key, message, signature,
+        ))
+    }
     fn setting_at_row(
         &self,
         _: &Name,

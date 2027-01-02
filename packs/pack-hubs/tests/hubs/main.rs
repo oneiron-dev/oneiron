@@ -1,3 +1,4 @@
+mod bundles;
 mod harness;
 mod market;
 mod mends;

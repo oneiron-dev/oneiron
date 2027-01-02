@@ -38,6 +38,8 @@ fn request(work: StepWork, landed: u32, left: Option<Vec<u8>>, wakes: Vec<WakeCa
             parent: work.parent,
         }),
         left,
+        facet_id: None,
+        model_slot: None,
     }
 }
 
@@ -88,7 +90,7 @@ pub(crate) fn run_step(
     } else {
         Vec::new()
     };
-    wake::redeliver(cx, view, agent, &undone, &mut wakes)?;
+    wake::redeliver(cx, view, agent, None, &undone, &mut wakes)?;
     let request = request(work, landed, seat_left, wakes);
     let outcome = seat::run_seat(core, seat, &request);
     let exhaust = match &outcome {
@@ -122,6 +124,7 @@ pub(crate) fn run_step(
                 class: None,
                 job: None,
                 from: Some(start.prompt.clone()),
+                facet_id: None,
             };
             (_, batch) = wake::record(cx, view, core, cursor_kind, args, &start.prompt)?;
         }
