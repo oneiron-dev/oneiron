@@ -19,6 +19,7 @@ use crate::forms::{
 };
 use crate::{cooldown, keys, model_facts, quote, role_binding, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{ActInput, Answer, InnerCall};
 use std::collections::BTreeMap;
@@ -457,6 +458,18 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
             words::UNPAID,
             format!("the payer's line could not hold the quote ({})", tried.join("; ")),
         ),
+        None if !matches!(act.body.value(act.cx, &keys::CLOUD_ALLOWLIST), Value::Absent)
+            && passed.iter().any(|passed| route_refused(&passed.why)) =>
+        {
+            Refusal::new(
+                FailureClass::RouteRefused.word(),
+                format!(
+                    "no offer permitted by {} can serve here ({}): nothing is sent",
+                    keys::CLOUD_ALLOWLIST,
+                    tried.join("; ")
+                ),
+            )
+        }
         None => Refusal::new(words::NO_OFFER, format!("no offer of the role can serve here ({})", tried.join("; "))),
     }
 }

@@ -297,7 +297,9 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         if !binding.able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
             return Err(match passed {
                 Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
-                // The one failure a BINDING tells: the role or call is kept on this machine (`role_binding::kept_on_device`).
+                // The one failure a BINDING tells: kept on this machine
+                // (`role_binding::kept_on_device`) or blocked by `model.cloud_allowlist`
+                // (`role_binding::apply_cloud_allowlist`).
                 Some(Unable::Failed(FailureClass::RouteRefused)) => {
                     let why = if role_binding::kept_here(
                         &act.body.value(act.cx, &keys::LOCAL_ONLY),
@@ -308,10 +310,17 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
                             binding.role,
                             keys::LOCAL_ONLY
                         )
-                    } else {
+                    } else if asked.call.bind.is_on_device() {
                         format!(
                             "this call for role {} is kept on this machine and this offer is not on it: nothing is sent",
                             binding.role
+                        )
+                    } else {
+                        format!(
+                            "the offer {} for role {} is not permitted by {}: nothing is sent",
+                            asked.offer,
+                            binding.role,
+                            keys::CLOUD_ALLOWLIST
                         )
                     };
                     Refusal::new(FailureClass::RouteRefused.word(), why)

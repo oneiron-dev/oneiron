@@ -225,6 +225,18 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .absent(AbsentEnd::Strictest, ValueType::List)
         .at(&[Vault, Project, Machine]),
+        // Third-party cloud offers or providers allowed at this place. Absent imposes no
+        // third-party restriction; `[]` keeps private projects 100% local-only; narrowing across
+        // Vault and Project intersects lists (`SubsetIsStricter`), and an unreadable row fails
+        // closed to `[]`.
+        KeyDecl::new(
+            keys::CLOUD_ALLOWLIST,
+            Value::Absent,
+            Value::List(Vec::new()),
+            CompareRule::SubsetIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::List)
+        .at(&[Vault, Project]),
         int(keys::COOLDOWN_FIRST_SECS, COOLDOWN_FIRST_SECS),
         int(keys::COOLDOWN_GROWTH, COOLDOWN_GROWTH),
         int(keys::COOLDOWN_LONGEST_SECS, COOLDOWN_LONGEST_SECS),

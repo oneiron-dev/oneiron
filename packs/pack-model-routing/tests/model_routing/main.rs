@@ -4,6 +4,7 @@ pub mod model;
 #[path = "../../../test_slot.rs"]
 pub mod slot;
 
+mod cloud_allowlist;
 mod fillers;
 mod gate;
 mod heals;

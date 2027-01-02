@@ -181,6 +181,13 @@ pub mod keys {
     // CHOICE[local-only-name]: the row gives this key no name. This spelling stands in until one is ruled: it is
     // written here and in the pack's `NOTES.md` and `PACK.md`, and nowhere else (code and tests use the constant).
     pub const LOCAL_ONLY: Name = Name::new("model.roles.local_only");
+    /// Third-party cloud offers or providers permitted at this place, by exact offer or provider
+    /// name. Absent imposes no third-party restriction; `[]` keeps calls local (`OnDevice` and
+    /// `OwnServer`) and refuses `ThirdParty` offers with `model.failure.route_refused`; a
+    /// non-empty list admits only matching third-party offers alongside local ones
+    /// ([`crate::role_binding::apply_cloud_allowlist`]). Never weakens [`LOCAL_ONLY`] or
+    /// `Bind::OnDevice`.
+    pub const CLOUD_ALLOWLIST: Name = Name::new("model.cloud_allowlist");
     pub const COOLDOWN_FIRST_SECS: Name = Name::new("model.cooldown.first_secs");
     pub const COOLDOWN_GROWTH: Name = Name::new("model.cooldown.growth");
     pub const COOLDOWN_LONGEST_SECS: Name = Name::new("model.cooldown.longest_secs");

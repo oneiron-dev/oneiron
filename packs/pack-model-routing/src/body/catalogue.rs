@@ -276,6 +276,14 @@ impl Act<'_> {
         {
             binding = role_binding::kept_on_device(binding, &localities);
         }
+        // `model.cloud_allowlist` runs after `kept_on_device` so it can never weaken
+        // `Bind::OnDevice` or `LOCAL_ONLY`.
+        binding = role_binding::apply_cloud_allowlist(
+            binding,
+            &self.body.value(self.cx, &keys::CLOUD_ALLOWLIST),
+            &catalogue.offers,
+            &localities,
+        );
         let health = self.health_bounds();
         let (bound, mut unable) = (std::mem::take(&mut binding.able), std::mem::take(&mut binding.unable));
         for offer in bound.into_iter().take(bounds::LIST_ENTRIES) {

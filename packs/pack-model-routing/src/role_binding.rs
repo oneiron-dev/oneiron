@@ -169,6 +169,58 @@ pub fn kept_on_device(mut binding: Binding, localities: &BTreeMap<String, Locali
     binding
 }
 
+/// Narrows a binding under the value in force of [`crate::keys::CLOUD_ALLOWLIST`].
+///
+/// When `in_force` is [`Value::Absent`], the binding is returned unchanged. Otherwise, offers with
+/// [`Locality::OnDevice`] or [`Locality::OwnServer`] remain admitted, and every other offer
+/// (`Some(Locality::ThirdParty)` or `None`, failing closed on unknown locality) is admitted only
+/// when its exact offer name or provider name appears in `in_force` as a [`Value::Text`] or
+/// [`Value::Name`] entry. Any non-absent non-list value fails closed as `[]`. Refused offers are
+/// moved to `binding.unable` as `Unable::Failed(FailureClass::RouteRefused)`, and `binding.first`
+/// is updated to the first remaining able offer when the previous `first` was refused.
+pub fn apply_cloud_allowlist(
+    mut binding: Binding,
+    in_force: &Value,
+    offers: &BTreeMap<String, Offer>,
+    localities: &BTreeMap<String, Locality>,
+) -> Binding {
+    if matches!(in_force, Value::Absent) {
+        return binding;
+    }
+    let allowed_set: BTreeSet<&str> = in_force
+        .as_list()
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| match entry {
+                    Value::Text(text) => Some(text.as_str()),
+                    Value::Name(name) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (allowed, refused): (Vec<String>, Vec<String>) =
+        std::mem::take(&mut binding.able).into_iter().partition(|offer| {
+            if matches!(localities.get(offer), Some(Locality::OnDevice | Locality::OwnServer)) {
+                return true;
+            }
+            allowed_set.contains(offer.as_str())
+                || offers
+                    .get(offer)
+                    .is_some_and(|row| allowed_set.contains(row.provider.as_str()))
+        });
+    if binding.first.as_ref().is_some_and(|first| refused.contains(first)) {
+        binding.first = allowed.first().cloned();
+    }
+    binding.able = allowed;
+    binding.unable.extend(
+        refused
+            .into_iter()
+            .map(|offer| PassedOver { offer, why: Unable::Failed(FailureClass::RouteRefused) }),
+    );
+    binding
+}
+
 /// True when a list of models admits this model: an empty list admits every one (old `list_admits`,
 /// `ensure_listed`; a listed family admits its revisions as old `family.rs` says).
 pub fn list_admits(listed: &[String], model: &str) -> bool {
@@ -337,5 +389,229 @@ mod tests {
         assert!(!list_admits(&listed, "a/bigger") && !list_admits(&listed, "b/big"));
         assert!(!list_admits(&["a/big@1".to_string()], "a/big@2"));
         assert!(list_admits(&[], "anything"));
+    }
+
+    fn cloud_fixture() -> (Binding, BTreeMap<String, Offer>, BTreeMap<String, Locality>) {
+        use Locality::{OnDevice, OwnServer, ThirdParty};
+        let mut offers = BTreeMap::new();
+        let mut localities = BTreeMap::new();
+        for (name, provider, locality) in [
+            ("cloud-a", "prov-a", Some(ThirdParty)),
+            ("cloud-a2", "prov-a", Some(ThirdParty)),
+            ("cloud-b", "prov-b", Some(ThirdParty)),
+            ("unknown", "prov-u", None),
+            ("own", "prov-own", Some(OwnServer)),
+            ("here", "prov-here", Some(OnDevice)),
+        ] {
+            offers.insert(
+                name.into(),
+                Offer {
+                    name: name.into(),
+                    model: format!("m/{name}"),
+                    provider: provider.into(),
+                    wire_model: name.into(),
+                    kinds: vec![CallKind::Generate],
+                    paid: PaidBy::Free,
+                },
+            );
+            if let Some(loc) = locality {
+                localities.insert(name.into(), loc);
+            }
+        }
+        let able: Vec<String> =
+            ["cloud-a", "cloud-a2", "cloud-b", "unknown", "own", "here"].map(String::from).into();
+        let binding = Binding {
+            role: "chat".into(),
+            first: Some("cloud-a".into()),
+            able,
+            unable: vec![PassedOver { offer: "gone".into(), why: Unable::NotInCatalogue }],
+        };
+        (binding, offers, localities)
+    }
+
+    #[test]
+    fn cloud_allowlist_absent_leaves_third_party_untouched() {
+        let (binding, offers, localities) = cloud_fixture();
+        let out = apply_cloud_allowlist(binding.clone(), &Value::Absent, &offers, &localities);
+        assert_eq!(out, binding);
+    }
+
+    #[test]
+    fn cloud_allowlist_empty_keeps_local_refuses_third_party_and_unknown_and_updates_first() {
+        let (binding, offers, localities) = cloud_fixture();
+        let out = apply_cloud_allowlist(binding, &Value::List(Vec::new()), &offers, &localities);
+        assert_eq!(out.able, ["own", "here"]);
+        assert_eq!(out.first.as_deref(), Some("own"));
+        let refused_why = Unable::Failed(FailureClass::RouteRefused);
+        assert_eq!(
+            out.unable,
+            vec![
+                PassedOver { offer: "gone".into(), why: Unable::NotInCatalogue },
+                PassedOver { offer: "cloud-a".into(), why: refused_why.clone() },
+                PassedOver { offer: "cloud-a2".into(), why: refused_why.clone() },
+                PassedOver { offer: "cloud-b".into(), why: refused_why.clone() },
+                PassedOver { offer: "unknown".into(), why: refused_why.clone() },
+            ]
+        );
+
+        let cloud_only = Binding {
+            role: "chat".into(),
+            able: vec!["cloud-a".into(), "unknown".into()],
+            unable: Vec::new(),
+            first: Some("cloud-a".into()),
+        };
+        let empty =
+            apply_cloud_allowlist(cloud_only, &Value::List(Vec::new()), &offers, &localities);
+        assert!(empty.able.is_empty());
+        assert_eq!(empty.first, None);
+        assert_eq!(
+            empty.unable,
+            vec![
+                PassedOver { offer: "cloud-a".into(), why: refused_why.clone() },
+                PassedOver { offer: "unknown".into(), why: refused_why },
+            ]
+        );
+    }
+
+    #[test]
+    fn cloud_allowlist_admits_matching_offer_or_provider_names_only() {
+        use core_pack_api::base::register::Name;
+        let (binding, offers, localities) = cloud_fixture();
+        let refused_why = Unable::Failed(FailureClass::RouteRefused);
+
+        let by_offer = apply_cloud_allowlist(
+            binding.clone(),
+            &Value::List(vec![Value::Text("cloud-b".into())]),
+            &offers,
+            &localities,
+        );
+        assert_eq!(by_offer.able, ["cloud-b", "own", "here"]);
+        assert_eq!(by_offer.first.as_deref(), Some("cloud-b"));
+        for blocked in ["cloud-a", "cloud-a2", "unknown"] {
+            assert!(
+                by_offer
+                    .unable
+                    .contains(&PassedOver { offer: blocked.into(), why: refused_why.clone() }),
+                "{blocked} must be refused"
+            );
+        }
+
+        for list in [
+            Value::List(vec![Value::Text("prov-a".into())]),
+            Value::List(vec![Value::Name(Name::new("prov-a"))]),
+        ] {
+            let by_provider = apply_cloud_allowlist(binding.clone(), &list, &offers, &localities);
+            assert_eq!(by_provider.able, ["cloud-a", "cloud-a2", "own", "here"]);
+            assert_eq!(by_provider.first.as_deref(), Some("cloud-a"));
+            for blocked in ["cloud-b", "unknown"] {
+                assert!(
+                    by_provider
+                        .unable
+                        .contains(&PassedOver { offer: blocked.into(), why: refused_why.clone() }),
+                    "{blocked} must be refused"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_allowlist_malformed_non_list_value_fails_closed() {
+        let (binding, offers, localities) = cloud_fixture();
+        let refused_why = Unable::Failed(FailureClass::RouteRefused);
+        for malformed in [
+            Value::Bool(true),
+            Value::Int(1),
+            Value::Text("cloud-a".into()),
+            Value::Map(BTreeMap::new()),
+            Value::List(vec![Value::Bool(true), Value::Int(7)]),
+        ] {
+            let out = apply_cloud_allowlist(binding.clone(), &malformed, &offers, &localities);
+            assert_eq!(out.able, ["own", "here"], "malformed={malformed:?}");
+            assert_eq!(out.first.as_deref(), Some("own"), "malformed={malformed:?}");
+            for blocked in ["cloud-a", "cloud-a2", "cloud-b", "unknown"] {
+                assert!(
+                    out.unable
+                        .contains(&PassedOver { offer: blocked.into(), why: refused_why.clone() }),
+                    "malformed={malformed:?} blocked={blocked}"
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn cloud_allowlist_never_admits_unlisted_third_party_or_unknown_offers(
+            at in proptest::collection::vec(0..4usize, 0..10),
+            providers in proptest::collection::vec(0..3usize, 0..10),
+            mode in 0..3u8,
+            listed_offers in proptest::collection::vec(0..10usize, 0..5),
+            listed_providers in proptest::collection::vec(0..3usize, 0..3),
+        ) {
+            let places = [Locality::OnDevice, Locality::OwnServer, Locality::ThirdParty];
+            let able: Vec<String> = (0..at.len()).map(|n| format!("offer-{n}")).collect();
+            let mut offers = BTreeMap::new();
+            let mut localities = BTreeMap::new();
+            for (idx, offer) in able.iter().enumerate() {
+                let provider = format!("prov-{}", providers.get(idx).copied().unwrap_or(0));
+                offers.insert(
+                    offer.clone(),
+                    Offer {
+                        name: offer.clone(),
+                        model: "m/x".into(),
+                        provider,
+                        wire_model: offer.clone(),
+                        kinds: vec![CallKind::Generate],
+                        paid: PaidBy::Free,
+                    },
+                );
+                if let Some(&loc) = places.get(at[idx]) {
+                    localities.insert(offer.clone(), loc);
+                }
+            }
+            let binding = Binding {
+                role: "chat".into(),
+                able: able.clone(),
+                unable: Vec::new(),
+                first: able.first().cloned(),
+            };
+            let in_force = match mode {
+                0 => Value::Absent,
+                1 => Value::Bool(true),
+                _ => {
+                    let mut items: Vec<Value> = listed_offers
+                        .iter()
+                        .map(|n| Value::Text(format!("offer-{n}")))
+                        .collect();
+                    items.extend(listed_providers.iter().map(|p| Value::Text(format!("prov-{p}"))));
+                    Value::List(items)
+                }
+            };
+            let out = apply_cloud_allowlist(binding.clone(), &in_force, &offers, &localities);
+            if mode == 0 {
+                prop_assert_eq!(out, binding);
+            } else {
+                let allow: BTreeSet<String> = if mode == 1 {
+                    BTreeSet::new()
+                } else {
+                    listed_offers
+                        .iter()
+                        .map(|n| format!("offer-{n}"))
+                        .chain(listed_providers.iter().map(|p| format!("prov-{p}")))
+                        .collect()
+                };
+                let admits = |offer: &String| {
+                    matches!(localities.get(offer), Some(Locality::OnDevice | Locality::OwnServer))
+                        || allow.contains(offer)
+                        || offers.get(offer).is_some_and(|row| allow.contains(&row.provider))
+                };
+                let (stay, away): (Vec<String>, Vec<String>) = able.into_iter().partition(admits);
+                prop_assert_eq!(out.able, stay.clone());
+                prop_assert_eq!(out.first.as_ref(), stay.first());
+                let why = Unable::Failed(FailureClass::RouteRefused);
+                let expected_unable: Vec<PassedOver> =
+                    away.into_iter().map(|offer| PassedOver { offer, why: why.clone() }).collect();
+                prop_assert_eq!(out.unable, expected_unable);
+            }
+        }
     }
 }
