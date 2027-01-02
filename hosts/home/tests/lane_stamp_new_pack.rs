@@ -144,12 +144,22 @@ impl Repo {
 
     fn cargo_test(&self, package: &str, target: &[&str], case: &str) {
         // These direct Cargo calls must share day_stamp's lock across checkouts.
+        // Clean the synthetic pack inside the lock before testing so a newer
+        // build of the same pack name from another concurrent checkout sharing
+        // CARGO_TARGET_DIR cannot satisfy Cargo's mtime fingerprint with stale tests.
+        let target_dir = probe::target();
+        fs::create_dir_all(&target_dir).unwrap();
         let lock = fs::OpenOptions::new()
             .append(true)
             .create(true)
-            .open(probe::target().join("lane-stamp.lock"))
+            .open(target_dir.join("lane-stamp.lock"))
             .unwrap();
         lock.lock().unwrap();
+        run(probe::command("cargo")
+            .current_dir(self.local.path())
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_TERM_COLOR", "never")
+            .args(["clean", "--offline", "-p", package]));
         let out = run(probe::command("cargo")
             .current_dir(self.local.path())
             .env("CARGO_NET_OFFLINE", "true")
