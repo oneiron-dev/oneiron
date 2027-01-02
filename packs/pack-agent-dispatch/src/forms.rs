@@ -9,6 +9,13 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{BlobHash, RowKey};
 pub use forms_dispatch::{
+    CareEffort, ClaimFence, CloneArchetype, DrivenBy, FORK_KEY, ForkAnchor, ForkKey, ForkLifecycle,
+    ForkLifecycleArgs, ForkLifecycleMoved, ForkSettlePolicy, ForkSpec, ForkState, ForkSummary,
+    ForksListArgs, ForksListed, HarnessWant, LaneClaimArgs, LaneClaimed, LaneId, LaneKey,
+    LaneRenewArgs, LaneRenewed, LaneSettleArgs, LaneSettled, NAME_MAX_BYTES, NATIVE_REF_MAX_BYTES,
+    SettleDelivery, TAKEAWAY_MAX_BYTES, WakeStrategy, fork_key, this_vault,
+};
+pub use forms_dispatch::{
     Cause, ChildStart, InboxArgs, InboxMark, InboxShown, MessageClass, Narrowing, RunRef,
     SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted, SeatRun, SpawnArgs, Spawned,
     StreamLeft, TeamApprovalCard, TeamCallerBounds, TeamConvergence, TeamDecisionMode,
@@ -40,6 +47,16 @@ pub mod names {
     pub const INBOX_SHOWN: Name = Name::new("dispatch.form.inbox_shown");
     pub const EXHAUST: Name = Name::new("dispatch.form.exhaust");
     pub const EXHAUST_SHOWN: Name = Name::new("dispatch.form.exhaust_shown");
+    pub const FORKS_LIST: Name = Name::new("dispatch.form.forks_list");
+    pub const FORKS_LISTED: Name = Name::new("dispatch.form.forks_listed");
+    pub const LANE_CLAIM: Name = Name::new("dispatch.form.lane_claim");
+    pub const LANE_CLAIMED: Name = Name::new("dispatch.form.lane_claimed");
+    pub const LANE_RENEW: Name = Name::new("dispatch.form.lane_renew");
+    pub const LANE_RENEWED: Name = Name::new("dispatch.form.lane_renewed");
+    pub const LANE_SETTLE: Name = Name::new("dispatch.form.lane_settle");
+    pub const LANE_SETTLED: Name = Name::new("dispatch.form.lane_settled");
+    pub const FORK_TRANSITION: Name = Name::new("dispatch.form.fork_transition");
+    pub const FORK_MOVED: Name = Name::new("dispatch.form.fork_moved");
     pub const SEAT_INFO: Name = Name::new("dispatch.form.seat_info");
     pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
     pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
@@ -65,6 +82,38 @@ pub struct StepWork {
     pub prompt: RowKey,
     pub narrowing: Option<Narrowing>,
     pub parent: Option<Id>,
+    /// Queued after the fork's seal, past the bytes of this form (`StepWork::queued`).
+    #[serde(skip)]
+    pub fork_spec: Option<ForkSpec>,
+}
+
+impl StepWork {
+    /// The bytes of the queue. Work that names no fork keeps the bytes it always had, and so does a fork without a
+    /// spec. A spec comes only with a sealed fork.
+    pub(crate) fn queued(&self, seal: Option<&crate::fork_forms::ForkSeal>) -> Vec<u8> {
+        use crate::body::encode;
+        match (seal, &self.fork_spec) {
+            (None, _) => encode(self),
+            (Some(seal), None) => encode(&(self, seal)),
+            (Some(seal), Some(spec)) => encode(&(self, seal, spec)),
+        }
+    }
+
+    pub(crate) fn of_queue(
+        bytes: &[u8],
+    ) -> Result<StepWork, core_pack_api::base::register::Refusal> {
+        use crate::body::decode_exact;
+        use crate::fork_forms::ForkSeal;
+        let what = "the queued bytes of dispatch.step";
+        decode_exact::<StepWork>(bytes, what)
+            .or_else(|_| decode_exact::<(StepWork, ForkSeal)>(bytes, what).map(|(work, _)| work))
+            .or_else(|_| {
+                let (mut work, _, spec): (StepWork, ForkSeal, ForkSpec) =
+                    decode_exact(bytes, what)?;
+                work.fork_spec = Some(spec);
+                Ok(work)
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +139,43 @@ pub(crate) struct ChildRecord {
     pub need: Name,
     pub prompt: RowKey,
     pub narrowing: Option<Narrowing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_spec: Option<ForkSpec>,
+}
+
+/// One lane of a being and the fork that stands on it. It is made by the first claim of the lane, or by the first try
+/// of the child that is the fork. Only its takeaway is anybody's words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ForkRecord {
+    pub fork: ForkKey,
+    pub lane: LaneKey,
+    pub child: Option<Id>,
+    pub parent: Option<Id>,
+    pub spec: ForkSpec,
+    pub state: ForkState,
+    pub home_term: u64,
+    /// One more each time the lane changes hands.
+    pub generation: u64,
+    /// One more each time somebody stops whoever drives it.
+    pub stop_rev: u64,
+    /// One more for each arrival while another drives it.
+    pub queue_rev: u64,
+    pub claim: Option<LaneClaim>,
+    pub woken_by: Option<WakeStrategy>,
+    pub native_thread_ref: Option<String>,
+    pub cursor: Option<String>,
+    pub takeaway: Option<String>,
+    pub deliverable: Option<RowKey>,
+    pub at: Moment,
+}
+
+/// `queue_rev` is the lane's at the claim: what came after it is due when the claim settles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LaneClaim {
+    pub run_id: Id,
+    pub fork_incarnation: u64,
+    pub queue_rev: u64,
+    pub expires_at: Moment,
 }
 
 /// Durable references only. Neither the prompts nor the promises are copied into a run.
@@ -519,6 +605,16 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<InboxShown>(names::INBOX_SHOWN);
     w.form::<ExhaustArgs>(names::EXHAUST);
     w.form::<ExhaustShown>(names::EXHAUST_SHOWN);
+    w.form::<ForksListArgs>(names::FORKS_LIST);
+    w.form::<ForksListed>(names::FORKS_LISTED);
+    w.form::<LaneClaimArgs>(names::LANE_CLAIM);
+    w.form::<LaneClaimed>(names::LANE_CLAIMED);
+    w.form::<LaneRenewArgs>(names::LANE_RENEW);
+    w.form::<LaneRenewed>(names::LANE_RENEWED);
+    w.form::<LaneSettleArgs>(names::LANE_SETTLE);
+    w.form::<LaneSettled>(names::LANE_SETTLED);
+    w.form::<ForkLifecycleArgs>(names::FORK_TRANSITION);
+    w.form::<ForkLifecycleMoved>(names::FORK_MOVED);
     w.form::<SeatInfoArgs>(names::SEAT_INFO);
     w.form::<()>(names::SEAT_NOTHING);
     w.form::<SeatDescribed>(names::SEAT_DESCRIBED);

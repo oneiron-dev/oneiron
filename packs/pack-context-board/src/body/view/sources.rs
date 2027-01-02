@@ -34,7 +34,7 @@ pub(crate) struct Read {
     pub output: Vec<u8>,
 }
 
-pub(super) fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
+pub(crate) fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 

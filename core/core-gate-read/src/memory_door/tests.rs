@@ -315,3 +315,85 @@ fn act_memory_rows_written_from_admits_own_archived_source_only_when_shown() {
         assert!(act.served_floor().is_none());
     }
 }
+
+/// A page of the pack's open kind whose whole text `who` wrote, as its rows say it: the class and the label are what
+/// the writing body handed Memory, which reads no People.
+fn page_written_as(v: &mut Vault, when: u64, who: &str, class: WriterClass, source: Source) -> EntityId {
+    let kind = v.tables.kinds.get(&PAGE).unwrap().clone();
+    let writer = Writer { id: id(who), class };
+    let cx = |when| WriteContext { writer, at: Moment(when) };
+    let (entity, batch) = private_page(&v.store.snapshot(), &kind, &cx(when), world("a"), who, &[]);
+    v.apply_as(writer.id, batch, when);
+    let edit = core_memory::DocumentChange {
+        offset: 0,
+        remove: 0,
+        insert: "Mira rows on Sundays.".into(),
+        source,
+        written_from: vec![],
+    };
+    let batch =
+        core_memory::edit_document(&v.store.snapshot(), &kind, &cx(when + 1), entity, edit).unwrap();
+    v.apply_as(writer.id, batch, when + 1);
+    entity
+}
+
+/// Child 2 §8.6, phase 2: the door answers who wrote a document only in the class the vault's People hold for that
+/// person. A stored body that names its writer a person makes no person's statement of words a person did not write.
+#[test]
+fn a_documents_writer_is_answered_only_in_the_class_the_vaults_people_hold() {
+    use core_people::{PersonId, PersonKind};
+    let mut v = vault();
+    let (human, agent) = (WriterClass::Human, WriterClass::Agent);
+    let a_persons = page_written_as(&mut v, 10, "ann", human, Source::UserStated);
+    let an_agents = page_written_as(&mut v, 20, "scribe", agent, Source::Generated);
+    // The agent's rows name it a person (rows another machine made, or a body the door did not stand before).
+    let raised = page_written_as(&mut v, 30, "scribe", human, Source::UserStated);
+    // Someone the vault's People do not know, named a person by their own rows.
+    let a_strangers = page_written_as(&mut v, 40, "stranger", human, Source::UserStated);
+    // A model's output that a person's act landed as an agent's: the person did not state it, and no agent wrote it.
+    let landed = page_written_as(&mut v, 50, "ann", agent, Source::Generated);
+    // A tool's output brought in by a connector outside the vault's people.
+    let fetched = page_written_as(&mut v, 60, "stranger", WriterClass::Outside, Source::ToolOutput);
+
+    let mut state = read(&v);
+    let mut folded = crate::folded::Folded::empty();
+    folded.people.admit(PersonId(id("ann")), PersonKind::Human);
+    folded.people.admit(PersonId(id("scribe")), PersonKind::Agent);
+    state.folded = Arc::new(folded);
+    let act = NarrowedView::new(&state, BodyOf::Pack(NOTES), owner(), vec![]);
+    let door = act.memory();
+    let of = |who: &str, class| Writer { id: id(who), class };
+    assert_eq!(door.document_authorship(&act, a_persons), Some((of("ann", human), Source::UserStated)));
+    assert_eq!(door.document_authorship(&act, an_agents), Some((of("scribe", agent), Source::Generated)));
+    assert_eq!(
+        door.document_authorship(&act, fetched),
+        Some((of("stranger", WriterClass::Outside), Source::ToolOutput))
+    );
+    for (entity, why) in [
+        (raised, "an agent its own rows name a person"),
+        (a_strangers, "a stranger their own rows name a person"),
+        (landed, "a person whose rows name an agent"),
+    ] {
+        // Memory's own read answers what the rows say: the proof of the class is this door's.
+        let rows = core_memory::text_ops::document_authorship_scanned(&v.store.snapshot(), entity, None);
+        assert!(rows.is_some(), "{why}: the rows prove themselves");
+        assert_eq!(door.document_authorship(&act, entity), None, "{why}");
+    }
+
+    // A reader who is not given the document is told nothing of who wrote it, and the view handed in changes nothing.
+    let elsewhere = NarrowedView::new(
+        &state,
+        BodyOf::Pack(NOTES),
+        person("bea", &[world("b")], level::PRIVATE),
+        vec![],
+    );
+    assert_eq!(elsewhere.memory().read_document(&elsewhere, a_persons), None);
+    assert_eq!(elsewhere.memory().document_authorship(&elsewhere, a_persons), None);
+    assert_eq!(elsewhere.memory().document_authorship(&act, a_persons), None);
+
+    // People who hold nobody: every writer is from outside them, and no stored class is believed.
+    let nobody = view(&v, owner());
+    for entity in [a_persons, an_agents, raised] {
+        assert_eq!(nobody.memory().document_authorship(&nobody, entity), None);
+    }
+}

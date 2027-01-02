@@ -29,6 +29,10 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::EXHAUST, kinds::EXHAUST, Shape::Table)
             .read_by(ReaderRule::Undeclared)
             .goes_with(&[core_pack_api::base::register::Name::new("people.person")]),
+        // As private as the exhaust: the verb judges who reads a being's forks, and its erase takes them.
+        KindDecl::new(kinds::FORK, kinds::FORK, Shape::Table)
+            .read_by(ReaderRule::Undeclared)
+            .goes_with(&[core_pack_api::base::register::Name::new("people.person")]),
         KindDecl::new(kinds::NOTICE, kinds::NOTICE, Shape::Table)
             .read_by(ReaderRule::AnyoneInThePlace),
     ];
@@ -64,6 +68,7 @@ pub fn declaration() -> Declaration {
     d.runs_caller_program = vec![
         verbs::INBOX,
         verbs::EXHAUST,
+        verbs::FORKS_LIST,
         verbs::SEAT_INFO,
         verbs::SEAT_NOTE,
     ];
@@ -86,6 +91,11 @@ pub fn declaration() -> Declaration {
                     verbs::WAKE,
                     verbs::INBOX,
                     verbs::EXHAUST,
+                    verbs::FORKS_LIST,
+                    verbs::LANE_CLAIM,
+                    verbs::LANE_RENEW,
+                    verbs::LANE_SETTLE,
+                    verbs::FORK_TRANSITION,
                     verbs::SEAT_INFO,
                     verbs::SEAT_NOTE,
                 ],
@@ -101,6 +111,11 @@ pub fn declaration() -> Declaration {
                     verbs::WAKE,
                     verbs::INBOX,
                     verbs::EXHAUST,
+                    verbs::FORKS_LIST,
+                    verbs::LANE_CLAIM,
+                    verbs::LANE_RENEW,
+                    verbs::LANE_SETTLE,
+                    verbs::FORK_TRANSITION,
                     verbs::SEAT_INFO,
                     verbs::SEAT_NOTE,
                 ],
@@ -115,6 +130,11 @@ pub fn declaration() -> Declaration {
                     verbs::WAKE,
                     verbs::INBOX,
                     verbs::EXHAUST,
+                    verbs::FORKS_LIST,
+                    verbs::LANE_CLAIM,
+                    verbs::LANE_RENEW,
+                    verbs::LANE_SETTLE,
+                    verbs::FORK_TRANSITION,
                     verbs::SEAT_INFO,
                     verbs::SEAT_NOTE,
                 ],
@@ -229,6 +249,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
     );
     let inbox = VerbDecl::read(verbs::INBOX, form::INBOX, form::INBOX_SHOWN);
     let exhaust = VerbDecl::read(verbs::EXHAUST, form::EXHAUST, form::EXHAUST_SHOWN);
+    let forks_list = VerbDecl::read(verbs::FORKS_LIST, form::FORKS_LIST, form::FORKS_LISTED);
+    let of_lane = |verb, args, output| {
+        VerbDecl::write(verb, args, output, REVERSIBLE_WORK, Undo::Unstated, &fx)
+    };
+    let lane_claim = of_lane(verbs::LANE_CLAIM, form::LANE_CLAIM, form::LANE_CLAIMED);
+    let lane_renew = of_lane(verbs::LANE_RENEW, form::LANE_RENEW, form::LANE_RENEWED);
+    let lane_settle = of_lane(verbs::LANE_SETTLE, form::LANE_SETTLE, form::LANE_SETTLED);
+    let fork_transition = of_lane(
+        verbs::FORK_TRANSITION,
+        form::FORK_TRANSITION,
+        form::FORK_MOVED,
+    );
     let info = VerbDecl::read(verbs::SEAT_INFO, form::SEAT_INFO, form::SEAT_DESCRIBED)
         .calling(ports::SEAT, ports::SEAT_DESCRIBE);
     let note = VerbDecl::write(
@@ -261,6 +293,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         inbox,
         notify,
         exhaust,
+        forks_list,
+        lane_claim,
+        lane_renew,
+        lane_settle,
+        fork_transition,
         info,
         note,
     ]

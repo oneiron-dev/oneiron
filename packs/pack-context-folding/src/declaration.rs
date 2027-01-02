@@ -101,6 +101,7 @@ pub fn declaration() -> Declaration {
         verbs::LIST,
         verbs::DESCRIBE,
         verbs::OUTPUT_READ,
+        verbs::SURF,
     ];
     let run_writes = [
         verbs::MARK,
@@ -111,6 +112,8 @@ pub fn declaration() -> Declaration {
         verbs::IDLE_NOTE,
         verbs::PACKET_PUT,
     ];
+    // A fence is proved with a read under the caller's own Grant.
+    d.runs_caller_program = run_writes.iter().cloned().chain([verbs::OUTPUT_READ]).collect();
     d.act_powers = run_writes.iter().cloned().map(ActPowerDecl::open).collect();
     // A member and a delegate (the resident agent's role) hold the same fold verbs for their own runs.
     let fold_powers: Vec<Name> = own
@@ -200,6 +203,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         form::OUTPUT_BYTES,
     );
     read.answer_not_kept = true;
+    let mut surf = VerbDecl::read(verbs::SURF, form::SURF_ARGS, form::SURF_PAGE);
+    surf.answer_not_kept = true;
     let mut write = VerbDecl::write(
         verbs::WRITE,
         form::WRITE_ORDER,
@@ -296,6 +301,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::FOLD_LIST),
         VerbDecl::read(verbs::DESCRIBE, form::FOLD_REF, form::FOLD_DESCRIPTION),
         read,
+        surf,
         VerbDecl::read(
             verbs::SECTION_FILL,
             form::SECTION_REQUEST,

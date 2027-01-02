@@ -1,8 +1,9 @@
 //! The forms of a candidate claim, as `extract.candidates` gives it to the pack that settles it, and the forms of
-//! `resolve.read`, the read of links that claim extraction asks `entity-resolution`. Every other crate that sends or
+//! `resolve.read` and `resolve.bind_name`, the reads that claim extraction and the settling pack ask of
+//! `entity-resolution`. Every other crate that sends or
 //! reads one names this crate: `pack-claim-extraction` is the publisher, and no other crate spells a type of it.
-//! Postcard, the fields and the cases in the order written here. `resolve.read` is `pack-entity-resolution`'s: that
-//! pack publishes its forms here too, beside those of the pack that asks for them.
+//! Postcard, the fields and the cases in the order written here. Both reads are `pack-entity-resolution`'s: that
+//! pack publishes their forms here too, beside those of the pack that asks for them.
 //!
 //! A field is added at the end of a form and a case at the end of an enum; nothing is taken out or moved. A form that
 //! grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one form: a line is added there and
@@ -215,6 +216,30 @@ pub enum ReadArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadOutput {
     pub links: Vec<Link>,
+}
+
+/// `resolve.bind_name`: which one entity a name read in pinned sources stands for, at the call's place. `kind` is a
+/// kind of entity in full, or the one word `person` for every kind of a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindNameArgs {
+    pub kind: String,
+    pub name: String,
+    /// The rows the name was read in, each at the version it was read. A name with none is bound to nothing.
+    pub witnesses: Vec<SourceAt>,
+}
+
+/// What a name stands for. Two entities of one name, a name nobody confirmed and a word of role ("my sister") are
+/// all `Unresolved`: no answer names candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BindName {
+    Known(EntityId),
+    Unresolved,
+}
+
+/// What `resolve.bind_name` gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindNameOutput {
+    pub bind: BindName,
 }
 
 impl Speaker {

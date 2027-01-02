@@ -209,6 +209,11 @@ fn rest_of_the_tree() -> Linked {
             pack_app_runtime::forms,
         )
         .pack(
+            pack_dreamer::declaration(),
+            pack_dreamer::body(),
+            pack_dreamer::forms,
+        )
+        .pack(
             pack_entity_resolution::declaration(),
             pack_entity_resolution::body(),
             pack_entity_resolution::forms,

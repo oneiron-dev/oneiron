@@ -313,6 +313,7 @@ impl Profile {
             gap_s: c.gap_s,
             per_hour: c.per_hour,
             busy: false,
+            epoch: 0,
         }
     }
 }
@@ -399,6 +400,7 @@ mod tests {
                     gap_s: GAP_S,
                     per_hour: CAP as u64,
                     busy: false,
+                    epoch: 0,
                 };
                 let req = request(&session);
                 let due = owed.as_ref().is_none_or(|(_, reset)| now >= *reset);

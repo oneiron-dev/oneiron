@@ -558,6 +558,12 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         self.read_at(view, DocumentId::head(entity), None)?;
         crate::moves::document_edited(view, entity)
     }
+    /// Given only where this door's reader is given the head of the document whole. The rows prove the writer's id
+    /// and the label; the class is the one the rows name, for this door reads no People (the Gate's door proves it).
+    fn document_authorship(&self, view: &dyn View, entity: crate::EntityId) -> Option<(crate::Writer, crate::Source)> {
+        self.read_at(view, DocumentId::head(entity), None)?;
+        crate::text_ops::document_authorship_scanned(view, entity, None)
+    }
     /// Row m3-notes-reads-flat-in-old-vault (q111): one read of the head, and its newest stamp where it reads.
     fn head_edited(&self, view: &dyn View, entity: crate::EntityId) -> (Option<Version>, Option<(Moment, core_base::fingerprint::Id)>) {
         match self.read_at(view, DocumentId::head(entity), None) {
@@ -819,6 +825,12 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<(Moment, core_base::fingerprint::Id)> {
         read_entity_seen(view, entity)?;
         crate::text_ops::document_edited_scanned(view, entity, None)
+    }
+    /// As the trusted view gives the document, as [`Self::read_at`]. The rows prove the writer's id and the label; the
+    /// class is the one the rows name, for this door reads no People (the Gate's door proves it).
+    fn document_authorship(&self, view: &dyn View, entity: crate::EntityId) -> Option<(crate::Writer, crate::Source)> {
+        read_entity_seen(view, entity)?;
+        crate::text_ops::document_authorship_scanned(view, entity, None)
     }
     /// Row m3-notes-reads-flat-in-old-vault (q111): the two reads above over one scan of the document's rows.
     fn head_edited(&self, view: &dyn View, entity: crate::EntityId) -> (Option<Version>, Option<(Moment, core_base::fingerprint::Id)>) {

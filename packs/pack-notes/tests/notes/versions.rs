@@ -2,9 +2,10 @@
 use super::kinds::{register, register_observation, registered, set};
 use super::laboratory::*;
 use core_gate::core_body::part_a::memory::{
-    self, DocumentAt, DocumentReadForm, DocumentSeen, SearchHit, SearchQuery, SeenRow,
+    self, DocumentAt, DocumentReadForm, DocumentSeen, KindSelection, READ_BY_KIND, SearchHit,
+    SearchQuery, SeenRow,
 };
-use core_gate::types::{CallId, CallReq};
+use core_gate::types::{CallId, CallReq, Receipt};
 use core_pack_api::VerbMark;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -354,6 +355,41 @@ fn brief_review_and_archive_share_the_edited_frontier_and_stable_row_version() {
     n.status(None, verbs::ARCHIVE, id);
     let archived: RelayBriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(id));
     assert_eq!(archived.row_version, Some(stored.version()));
+    // The version came with each read of the note: nothing was asked of recall to learn it.
+    let receipts: Vec<Receipt> = n
+        .snapshot()
+        .into_iter()
+        .filter(|(key, _)| key.table == core_gate::kinds::TABLE_RECEIPT)
+        .map(|(_, row)| row.read_in_form().unwrap())
+        .collect();
+    assert!(!receipts.is_empty());
+    assert!(receipts.iter().all(|r| r.verb.as_str() != "recall.ask"));
+}
+
+/// A list by kind carries the same version, in JSON too. An answer from before the version was in it reads with none.
+#[test]
+fn a_note_in_a_list_by_kind_carries_its_row_version_and_json_from_before_reads_without_one() {
+    let mut n = Notes::open();
+    let id = n.write(None, &note("observation", "Depth", "one metre"));
+    let stored = stored(&mut n, id);
+    let notes = KindSelection {
+        kind: pack_notes::kinds::NOTE,
+        limit: 0,
+    };
+    let seen: Vec<SeenRow> = n.call(None, READ_BY_KIND, &notes);
+    let [seen] = seen.as_slice() else {
+        panic!("one note")
+    };
+    assert_eq!(seen.version, stored.version());
+    let mut wire = json!(seen);
+    assert_eq!(
+        &serde_json::from_value::<SeenRow>(wire.clone()).unwrap(),
+        seen
+    );
+    wire.as_object_mut().unwrap().remove("version").unwrap();
+    let before: SeenRow = serde_json::from_value(wire).unwrap();
+    assert_eq!(before.version, Id::default());
+    assert_eq!((&before.key, &before.row), (&seen.key, &seen.row));
 }
 
 fn compare_reads(

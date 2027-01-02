@@ -46,6 +46,9 @@ const __PAGED_VERBS = Object.freeze({
     "fold.output.read": {
         inKey: "from", outKey: "total", listKey: "bytes", kind: "count", first: { from: 0, len: 65536 }
     },
+    "fold.surf": {
+        inKey: "cursor", outKey: "next", listKey: "items", kind: "token", first: { size: 20 }
+    },
     "gpu.box.history": {
         inKey: "offset", outKey: "next", listKey: "accounts", kind: "token", first: { offset: 0, limit: 100 }
     },

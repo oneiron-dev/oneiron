@@ -104,7 +104,7 @@ fn alternatives(v: &mut Vault, who: EntityId, source: &RowKey) -> Vec<Candidate>
     vec![tea, coffee]
 }
 
-fn settle(v: &mut Vault, candidates: Vec<Candidate>) -> Settled {
+pub(super) fn settle(v: &mut Vault, candidates: Vec<Candidate>) -> Settled {
     let place = candidates[0].place;
     let expected = candidates.len();
     let settled: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, place);
@@ -887,7 +887,7 @@ fn outside_writer_settles_and_reverts_conflict_under_hold_outside_claims() {
     assert_eq!(reopened.members, open.members);
 }
 
-fn named(v: &mut Vault, key: &RowKey, text: &str, name: &str, predicate: &str) -> Candidate {
+pub(super) fn named(v: &mut Vault, key: &RowKey, text: &str, name: &str, predicate: &str) -> Candidate {
     let subject = Subject::Named {
         kind: "person".into(),
         name: name.into(),

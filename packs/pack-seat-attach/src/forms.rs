@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub use forms_dispatch::{
-    Cause, ChildStart, MessageClass, Narrowing, RunRef, SeatDescribed, SeatEnd, SeatEnded,
-    SeatNote, SeatNoted, SeatRun, StreamLeft, WakeCarried,
+    CareEffort, Cause, ChildStart, CloneArchetype, ForkAnchor, ForkSettlePolicy, ForkSpec,
+    HarnessWant, LaneId, LaneKey, MessageClass, Narrowing, RunRef, SeatDescribed, SeatEnd,
+    SeatEnded, SeatNote, SeatNoted, SeatRun, SettleDelivery, StreamLeft, WakeCarried,
 };
+use core_pack_api::room_binding::read_tail;
 
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -28,6 +30,8 @@ pub mod names {
     pub const ACKED: Name = Name::new("seatattach.form.acked");
     pub const RESULT_ARGS: Name = Name::new("seatattach.form.result_args");
     pub const RESULT_TAKEN: Name = Name::new("seatattach.form.result_taken");
+    pub const CANCEL_ARGS: Name = Name::new("seatattach.form.cancel_args");
+    pub const CANCELLED: Name = Name::new("seatattach.form.cancelled");
     // NAMES[agent-dispatch]: the forms of the port `dispatch.seat`.
     pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
     pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
@@ -37,7 +41,7 @@ pub mod names {
     pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
 }
 
-// ---- the six verbs ----
+// ---- the seven verbs ----
 
 /// `seatattach.attach`: the agent (its person id), and the harness's name as the harness says it (no check of the
 /// vendor or the plan, ruling (b)).
@@ -82,6 +86,10 @@ pub struct WakesTaken {
     pub run: Option<Id>,
     pub wakes: Vec<Id>,
     pub cursor: u64,
+    /// What kind of fork the carried try is and what it would like to run on, where its start said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fork_spec: Option<ForkSpec>,
 }
 
 /// `seatattach.alive`: the agent, and the try (its run id) the harness works on.
@@ -100,6 +108,14 @@ pub struct Alive {
     pub run: Id,
     pub result: bool,
     pub wrap_at: Option<Moment>,
+    /// Above 0 once the try was cancelled: its harness stops the program that works on it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "read_tail")]
+    pub stop_rev: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took. Before the try's result every ack
@@ -143,6 +159,27 @@ pub struct ResultTaken {
     pub first: bool,
 }
 
+/// The most bytes of a cancel's reason.
+pub const REASON_MAX_BYTES: usize = 200;
+
+/// `seatattach.cancel`: the try to stop, and why in a few words (at most [`REASON_MAX_BYTES`]), which the vault keeps
+/// with the try while it is carried and nowhere else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelArgs {
+    pub agent: Id,
+    pub run: Id,
+    pub reason: String,
+}
+
+/// `first`: false when the try had ended already, by its result or an earlier cancel (nothing changed). `stop_rev`:
+/// what the try's own count of stops says now, 0 for a try that ended by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cancelled {
+    pub run: Id,
+    pub first: bool,
+    pub stop_rev: u64,
+}
+
 // ---- the stored row ----
 
 /// One attachment. `by`: the person who attached (the "harness" today is that person's own calls), bound while an
@@ -154,6 +191,7 @@ pub struct ResultTaken {
 /// carried. A run whose end was answered needs no id here: the dispatcher's record holds
 /// it over once that try landed, and a try of the same bytes that did not land is handed the earlier answer by the
 /// core (`agent-dispatch`'s names, CHANGED-6). No vault holds a row of an earlier form: the move has not shipped.
+/// A field added since is left out of a row that does not use it, so a row written before reads as it did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub agent: Id,
@@ -167,6 +205,18 @@ pub struct AttachmentRow {
     pub ended: Option<EndedTry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<EndedTry>,
+    /// The newest scheduled occurrence that ended on this seat, by where its wake stands in the inbox. Nobody retires
+    /// the wake of a job's firing, so the seat remembers how far it has come: an occurrence up to here is offered no
+    /// more. One place, however many occurrences ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrences_to: Option<InboxPlace>,
+}
+
+/// Where a wake stands in its agent's inbox, which gives the oldest first and those of one moment by their ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct InboxPlace {
+    pub at: Moment,
+    pub wake: Id,
 }
 
 /// The try the attachment carries: the dispatcher's request (its wakes by id alone: no cause, no waker), the wakes
@@ -188,6 +238,21 @@ pub struct CarriedTry {
     pub streams: Vec<StreamMark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_at: Option<Moment>,
+    /// What the dispatcher said of the fork this try is, and the lane that fork is driven on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_spec: Option<ForkSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_key: Option<LaneKey>,
+    /// 1 once the try was cancelled, with the reason given.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stop_rev: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    /// Set for a scheduled occurrence (the `run.work` wake of a job's firing, pulled from the inbox): when its wake
+    /// was recorded. Nobody asked for such a try, so no dispatcher hears its end: the seat closes it itself, where
+    /// its result, a cancel or a detach lands, and keeps no end of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<Moment>,
 }
 
 /// An empty stream has no blob. No stream content can enter a stored answer.
@@ -233,6 +298,8 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<Acked>(names::ACKED);
     w.form::<ResultArgs>(names::RESULT_ARGS);
     w.form::<ResultTaken>(names::RESULT_TAKEN);
+    w.form::<CancelArgs>(names::CANCEL_ARGS);
+    w.form::<Cancelled>(names::CANCELLED);
     w.form::<()>(names::SEAT_NOTHING);
     w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
     w.form::<SeatRun>(names::SEAT_RUN);

@@ -46,7 +46,11 @@ pub fn declaration() -> Declaration {
     // cadence job is needed while the feed is heard). The core's `memory.turn` is heard by name, not by the property
     // "source content" (EXTR-G1's second half is not built).
     // A later message is heard too: it changes no turn's version, and must make its turn owed again.
-    d.hears = vec![theirs::NOTES_NOTE, theirs::TURN, theirs::MESSAGE];
+    // A note's seal is a row of its own that leaves the note's row as it was: without hearing it, a note of a kind that
+    // is read after its seal would never become owed.
+    // A registered kind of note is heard to be shown its row at all: a pack is given another's table row of a kind it
+    // hears and of no other. A change of it makes nothing owed: each note is judged by the kind as it stands when read.
+    d.hears = vec![theirs::NOTES_NOTE, theirs::TURN, theirs::MESSAGE, theirs::NOTES_SEAL, theirs::NOTES_KIND];
     d.jobs = vec![JobDecl::hearing(verbs::SWEEP).under_power(verbs::SWEEP)];
     d.hooks = declared_hooks();
     d.work = vec![

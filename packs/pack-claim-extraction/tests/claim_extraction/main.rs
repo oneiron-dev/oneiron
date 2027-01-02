@@ -6,6 +6,7 @@ mod held_reading;
 #[path = "../../../test_memory.rs"]
 pub mod memory;
 mod model;
+mod note_policy;
 mod stand_ins;
 #[path = "../../../test_agent_pack.rs"]
 pub mod support;

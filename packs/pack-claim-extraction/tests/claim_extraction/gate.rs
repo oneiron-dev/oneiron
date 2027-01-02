@@ -27,8 +27,7 @@ fn elsewhere() -> Place {
 const WORDS: &str = "Ingrid moved the heron survey to Tuesday because the marsh flooded near Kettleby.";
 
 pub fn vault() -> Vault {
-    let build = Build::default()
-        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
+    let build = super::model::records()
         .with_pack(declaration(), pack_claim_extraction::body());
     super::support::installed(build)
 }

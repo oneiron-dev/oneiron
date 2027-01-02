@@ -258,6 +258,7 @@ fn enqueue(
             role.agent,
             role.seat.clone(),
             None,
+            None,
         )?;
         // A fresh team cannot adopt a child already started by another act.
         if start.work.is_empty() {

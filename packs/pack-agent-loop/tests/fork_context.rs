@@ -56,6 +56,7 @@ fn child(name: &str, own: VersionRef, input: &RowKey) -> SeatRun {
         prompt: input.clone(),
         narrowing: None,
         parent: None,
+        fork_spec: None,
     };
     SeatRun {
         run: RunRef::Child {

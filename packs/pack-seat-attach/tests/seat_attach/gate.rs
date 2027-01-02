@@ -5,6 +5,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::decls::setting::Value as SettingValue;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, Row, RowKey};
 use pack_seat_attach::body::attachment_key;
 use pack_seat_attach::forms::*;
@@ -197,10 +198,31 @@ fn with_children() -> Vault {
     peer.declaration.verbs.push(core_pack_api::VerbDecl::read(
         INBOX, Name::new("dispatch.form.inbox"), Name::new("dispatch.form.inbox_shown"),
     ));
+    peer.declaration.verbs.push(core_pack_api::VerbDecl::read(
+        FORKS, Name::new("dispatch.form.forks_list_args"), Name::new("dispatch.form.forks_listed"),
+    ));
     peer.installed()
 }
 
+/// A vault whose dispatcher shows an inbox, and that inbox: a firing's wake is put into it by hand.
+fn with_firings() -> (Vault, Inbox) {
+    let mut peer = dispatch();
+    let inbox = peer.inbox_kept();
+    for (verb, asked, answered) in [
+        (INBOX, "dispatch.form.inbox", "dispatch.form.inbox_shown"),
+        (FORKS, "dispatch.form.forks_list_args", "dispatch.form.forks_listed"),
+    ] {
+        let read = core_pack_api::VerbDecl::read(verb, Name::new(asked), Name::new(answered));
+        peer.declaration.verbs.push(read);
+    }
+    (peer.installed(), inbox)
+}
+
 fn queued(vault: &mut Vault, agent: Id, n: u64) -> SeatRun {
+    queued_as(vault, agent, n, None)
+}
+
+fn queued_as(vault: &mut Vault, agent: Id, n: u64, fork_spec: Option<ForkSpec>) -> SeatRun {
     let mut request = the_try(agent, n, Vec::new());
     let child = request.id;
     request.run = RunRef::Child { asker: agent, child };
@@ -211,6 +233,7 @@ fn queued(vault: &mut Vault, agent: Id, n: u64) -> SeatRun {
         prompt: RowKey::by_id(Name::new("memory.entity"), id("prompt")),
         narrowing: None,
         parent: None,
+        fork_spec,
     });
     request.wakes.push(WakeCarried {
         wake: id(&format!("spawn {n}")),
@@ -254,6 +277,89 @@ fn queued_child_waits_past_lease_while_carried_child_stays_alive() {
         let a = stored(&mut vault, agent);
         assert_eq!(a.carried.map(|c| c.id), ack.then_some(run));
     }
+}
+
+fn cancel(vault: &mut Vault, run: &SeatRun) -> Cancelled {
+    let (agent, run, reason) = (run.agent, run.id, "the owner stopped it".to_owned());
+    vault.owner(verbs::CANCEL, &CancelArgs { agent, run, reason }, home())
+}
+
+const STOPPED: SeatEnd = SeatEnd::Failed { word: words::CANCELLED };
+
+#[test]
+fn a_cancel_ends_the_carried_try_once_and_its_harness_hears_it() {
+    let (mut vault, agent) = attached(with_children());
+    let first = the_try(agent, 1, vec![wake("work", agent)]);
+    hand(&mut vault, &first);
+    let heard = |vault: &mut Vault, run| -> Alive {
+        vault.owner(verbs::ALIVE, &AliveArgs { agent, run }, home())
+    };
+    assert_eq!(heard(&mut vault, first.id).stop_rev, 0);
+    let run = first.id;
+    assert_eq!(cancel(&mut vault, &first), Cancelled { run, first: true, stop_rev: 1 });
+    let alive = heard(&mut vault, run);
+    assert!(alive.result);
+    assert_eq!(alive.stop_rev, 1);
+    assert_eq!(take(&mut vault, agent, 0).run, None, "a stopped try is offered no more");
+    assert_eq!(cancel(&mut vault, &first), Cancelled { run, first: false, stop_rev: 1 });
+    let late = ResultArgs { agent, run, end: HarnessEnd::Ended, streams: vec![] };
+    let late: ResultTaken = vault.owner(verbs::RESULT, &late, home());
+    assert!(!late.first, "a late result changes nothing");
+    let ended = hand(&mut vault, &again(&first));
+    assert_eq!((ended.end, ended.undone), (STOPPED, vec![id("work")]));
+    assert_eq!(cancel(&mut vault, &first), Cancelled { run, first: false, stop_rev: 1 });
+    // The seat is free, and a try that ended by itself keeps its end.
+    let next = the_try(agent, 2, vec![]);
+    hand(&mut vault, &next);
+    result(&mut vault, &next, vec![]);
+    assert_eq!(cancel(&mut vault, &next), Cancelled { run: next.id, first: false, stop_rev: 0 });
+    assert_eq!(hand(&mut vault, &again(&next)).end, SeatEnd::Ended);
+}
+
+#[test]
+fn a_cancel_is_the_agents_its_attachers_or_an_owners_and_names_the_carried_try() {
+    let mut vault = dispatch().installed();
+    let agent = vault.let_in_agent("agent", Some(home()));
+    let other = vault.let_in_agent("another", Some(home()));
+    let a: Id = agent.person.into();
+    attach(&mut vault, a);
+    let run = the_try(a, 1, vec![]);
+    hand(&mut vault, &run);
+    let args = |run, reason: &str| CancelArgs { agent: a, run, reason: reason.into() };
+    let before = attachment_rows(&mut vault);
+    let denied = vault.call_as(&other.key, verbs::CANCEL, &args(run.id, ""), home());
+    assert!([words::NOT_ATTACHED, Name::new("grant.missing_power")].contains(&refused(denied).word));
+    let unknown = vault.owner_answer(verbs::CANCEL, &args(id("none"), ""), home());
+    assert_eq!(refused(unknown).word, words::NOT_THIS_TRY);
+    let long = vault.owner_answer(verbs::CANCEL, &args(run.id, &"x".repeat(201)), home());
+    assert_eq!(refused(long).word, words::REASON_TOO_LONG);
+    assert_eq!(attachment_rows(&mut vault), before);
+    let own: Cancelled = vault.done_by(Some(agent.key), verbs::CANCEL, &args(run.id, ""), home());
+    assert!(own.first);
+}
+
+/// A child pulled from the inbox is the fork its start said, and a cancel ends it as any try.
+#[test]
+fn a_shadow_clones_spec_is_kept_with_the_carried_try_and_shown_to_its_harness() {
+    let want = HarnessWant {
+        model: Some("muse-ember-1.1".into()),
+        harness: None,
+        effort: Some(CareEffort::Max),
+    };
+    let spec = ForkSpec::shadow_clone(id("attempt"), None, want);
+    let (mut vault, agent) = attached(with_children());
+    let child = queued_as(&mut vault, agent, 1, Some(spec.clone()));
+    let page = take(&mut vault, agent, 0);
+    assert_eq!((page.run, page.fork_spec.as_ref()), (Some(child.id), Some(&spec)));
+    let args = AckArgs { agent, run: child.id, wakes: page.wakes };
+    let _: Acked = vault.owner(verbs::ACK, &args, home());
+    let carried = stored(&mut vault, agent).carried.unwrap();
+    assert_eq!(carried.fork_spec.as_ref(), Some(&spec));
+    assert_eq!(carried.lane_key.unwrap().lane, LaneId::Child(child.id));
+    assert!(cancel(&mut vault, &child).first);
+    let carried = stored(&mut vault, agent).carried.unwrap();
+    assert_eq!((carried.stop_rev, carried.stop_reason.as_deref()), (1, Some("the owner stopped it")));
+    assert_eq!(hand(&mut vault, &child).end, STOPPED);
 }
 
 #[test]
@@ -342,4 +448,110 @@ fn wood_clone_lead_self_attaches_at_project_without_person_row_in_project_view()
     let take = TakeArgs { agent, cursor: 0 };
     let page: WakesTaken = vault.done_by(Some(lead.key), verbs::TAKE, &take, at);
     assert_eq!(page.wakes, [id("work")]);
+}
+
+/// A long while after anything a test's vault does by itself.
+fn later(attached: &Attached, n: u64) -> Moment {
+    Moment(attached.at.0 + 1_000_000_000 + n)
+}
+
+/// What a job's firing leaves in the inbox is carried like a spawned child, but nobody hears its end: the seat closes
+/// it with its result and keeps no end of it, and the wake that stays in the inbox is offered no more.
+#[test]
+fn a_scheduled_occurrence_is_carried_once_and_closed_by_its_result() {
+    let (mut vault, inbox) = with_firings();
+    let agent = vault.let_in_agent("agent", Some(home())).person.into();
+    let attached = attach(&mut vault, agent);
+    assert_eq!(take(&mut vault, agent, 0).run, None);
+    let (work, wake) = fire(&inbox, agent, "first", later(&attached, 1));
+    let page = take(&mut vault, agent, 0);
+    assert_eq!((page.run, page.wakes.as_slice(), page.cursor), (Some(work), &[wake][..], 1));
+    assert_eq!(page.fork_spec, Some(ForkSpec::occurrence(wake, HarnessWant::default())));
+    assert!(stored(&mut vault, agent).carried.is_none(), "a take writes nothing");
+    let alive: Alive = vault.owner(verbs::ALIVE, &AliveArgs { agent, run: work }, home());
+    assert_eq!((alive.run, alive.result, alive.stop_rev), (work, false, 0));
+    let acked: Acked = vault.owner(verbs::ACK, &AckArgs { agent, run: work, wakes: page.wakes }, home());
+    assert_eq!((acked.marked, acked.taken), (1, 1));
+    let carried = stored(&mut vault, agent).carried.unwrap();
+    assert_eq!((carried.id, carried.run.clone(), carried.occurrence), (work, None, Some(later(&attached, 1))));
+    assert!(matches!(carried.lane_key.unwrap().lane, LaneId::Fork(_)));
+
+    // A second firing waits while the first is carried.
+    let (next, next_wake) = fire(&inbox, agent, "second", later(&attached, 2));
+    assert_eq!(take(&mut vault, agent, 0).run, Some(work));
+
+    let report = stream("wood_clone.report", b"what the occurrence did", false);
+    let args = ResultArgs { agent, run: work, end: HarnessEnd::Ended, streams: vec![report] };
+    let taken: ResultTaken = vault.owner(verbs::RESULT, &args, home());
+    assert!(taken.first);
+    let row = stored(&mut vault, agent);
+    assert!(row.carried.is_none() && row.ended.is_none() && row.unanswered.is_empty());
+    assert_eq!((row.handed, row.occurrences_to), (1, Some(InboxPlace { at: later(&attached, 1), wake })));
+    let rows = attachment_rows(&mut vault);
+    assert_eq!(rows.len(), 1, "the heartbeat's record went with the try");
+    assert_eq!(inbox.lock().unwrap().len(), 2, "its wake stands in the inbox as before");
+
+    let alive = vault.owner_answer(verbs::ALIVE, &AliveArgs { agent, run: work }, home());
+    assert_eq!(refused(alive).word, words::NOT_THIS_TRY);
+    let page = take(&mut vault, agent, 1);
+    assert_eq!((page.run, page.wakes.as_slice(), page.cursor), (Some(next), &[next_wake][..], 2));
+    // The same after the attachment is made again by the same person.
+    attach(&mut vault, agent);
+    assert_eq!(take(&mut vault, agent, 1).run, Some(next));
+}
+
+#[test]
+fn an_occurrence_waits_its_turn_with_the_children_and_ends_by_a_cancel_or_a_detach_too() {
+    let (mut vault, inbox) = with_firings();
+    let agent = vault.let_in_agent("agent", Some(home())).person.into();
+    let attached = attach(&mut vault, agent);
+    // The oldest first, whichever it is: a child spawned before the firing.
+    let child = queued(&mut vault, agent, 1);
+    let (first, first_wake) = fire(&inbox, agent, "first", later(&attached, 1));
+    assert_eq!(take(&mut vault, agent, 0).run, Some(child.id));
+    result(&mut vault, &child, vec![]);
+    assert_eq!(take(&mut vault, agent, 0).run, None, "the child's end waits to be heard");
+    assert_eq!(hand(&mut vault, &child).end, SeatEnd::Ended);
+    assert_eq!(take(&mut vault, agent, 1).run, Some(first));
+
+    // A cancel ends it at once, and its harness hears that there is no such try.
+    let ack = AckArgs { agent, run: first, wakes: vec![first_wake] };
+    let _: Acked = vault.owner(verbs::ACK, &ack, home());
+    let stop = CancelArgs { agent, run: first, reason: "the owner stopped it".into() };
+    let stopped: Cancelled = vault.owner(verbs::CANCEL, &stop, home());
+    assert_eq!(stopped, Cancelled { run: first, first: true, stop_rev: 1 });
+    let alive = vault.owner_answer(verbs::ALIVE, &AliveArgs { agent, run: first }, home());
+    assert_eq!(refused(alive).word, words::NOT_THIS_TRY);
+    let row = stored(&mut vault, agent);
+    assert!(row.carried.is_none() && row.unanswered.is_empty());
+    assert_eq!(take(&mut vault, agent, 2).run, None);
+
+    // A detach ends the next one, and the attachment made after it starts from its own moment.
+    let (second, second_wake) = fire(&inbox, agent, "second", later(&attached, 2));
+    let ack = AckArgs { agent, run: second, wakes: vec![second_wake] };
+    let _: Acked = vault.owner(verbs::ACK, &ack, home());
+    assert_eq!(detach(&mut vault, agent).ended, Some(second));
+    let row = stored(&mut vault, agent);
+    assert!(row.carried.is_none() && row.unanswered.is_empty());
+    assert_eq!(row.occurrences_to, Some(InboxPlace { at: later(&attached, 2), wake: second_wake }));
+    let again = attach(&mut vault, agent);
+    assert_eq!(take(&mut vault, agent, 3).run, None);
+    let (third, _) = fire(&inbox, agent, "third", later(&again, 3));
+    assert_eq!(take(&mut vault, agent, 3).run, Some(third));
+}
+
+#[test]
+fn a_firing_of_before_the_attachment_and_a_wake_that_names_no_work_are_not_carried() {
+    let (mut vault, inbox) = with_firings();
+    let agent = vault.let_in_agent("agent", Some(home())).person.into();
+    vault.tick_after(10);
+    let attached = attach(&mut vault, agent);
+    fire(&inbox, agent, "early", Moment(attached.at.0 - 1));
+    assert_eq!(take(&mut vault, agent, 0).run, None);
+    // Whoever may wake the agent writes the cause: one with no work's id in it refuses the harness nothing.
+    fire(&inbox, agent, "broken", later(&attached, 1));
+    inbox.lock().unwrap().last_mut().unwrap().1.cause.row.key = b"no id".to_vec();
+    assert_eq!(take(&mut vault, agent, 0).run, None);
+    let (work, _) = fire(&inbox, agent, "whole", later(&attached, 2));
+    assert_eq!(take(&mut vault, agent, 0).run, Some(work));
 }

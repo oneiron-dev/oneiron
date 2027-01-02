@@ -41,6 +41,8 @@ pub mod git_organ;
 mod handover;
 pub mod heap;
 pub mod hook;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod kagebunshin;
 mod host_install;
 mod launchd;
 pub mod library_job;

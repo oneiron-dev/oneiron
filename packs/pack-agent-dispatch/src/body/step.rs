@@ -2,7 +2,7 @@
 //! through the shared `seat` hand-over and advances, parks, or ends the work from `SeatEnded`.
 
 use super::seat::{self, SeatHandover};
-use super::{decode_exact, encode, exhaust, wake};
+use super::{decode_exact, encode, exhaust, lanes, wake};
 use crate::forms::{
     Cause, ChildStart, ExhaustArgs, MessageClass, RunRef, SeatEnd, SeatRun, StepLeft, StepWork,
     WakeArgs, WakeCarried,
@@ -36,6 +36,7 @@ fn request(work: StepWork, landed: u32, left: Option<Vec<u8>>, wakes: Vec<WakeCa
             prompt: work.prompt,
             narrowing: work.narrowing,
             parent: work.parent,
+            fork_spec: work.fork_spec,
         }),
         left,
     }
@@ -48,11 +49,11 @@ pub(crate) fn run_step(
     cursor_kind: &KindDecl,
     tried: &WorkTry,
 ) -> Result<Answer, Refusal> {
-    let what = "the queued bytes of dispatch.step";
-    let work: StepWork = decode_exact(&tried.bytes, what).or_else(|_| {
-        decode_exact::<(StepWork, crate::fork_forms::ForkSeal)>(&tried.bytes, what)
-            .map(|(work, _)| work)
-    })?;
+    let mut work = StepWork::of_queue(&tried.bytes)?;
+    let fork = lanes::of_child(view, &work, cx.at)?;
+    if let Some(fork) = &fork {
+        work.fork_spec = Some(fork.spec().clone());
+    }
     let (landed, seat_left, undone) = match &tried.left {
         None => (0, None, Vec::new()),
         Some(bytes) => {
@@ -90,19 +91,26 @@ pub(crate) fn run_step(
     };
     wake::redeliver(cx, view, agent, &undone, &mut wakes)?;
     let request = request(work, landed, seat_left, wakes);
-    let outcome = seat::run_seat(core, seat, &request);
-    let exhaust = match &outcome {
-        SeatHandover::Ended(ended) => {
-            let attempt = ExhaustArgs {
-                agent,
-                run: child,
-                landed: u64::from(landed) + 1,
-            };
-            exhaust::record(cx, core, attempt, ended)?
-        }
-        _ => Batch::new(),
+    let outcome = if fork.as_ref().is_some_and(|fork| fork.stopped(child)) {
+        SeatHandover::Refused(Refusal::new(words::FORK_STOPPED, "the fork was stopped"))
+    } else {
+        seat::run_seat(core, seat, &request)
+    };
+    let attempt = ExhaustArgs {
+        agent,
+        run: child,
+        landed: u64::from(landed) + 1,
+    };
+    let ended = match &outcome {
+        SeatHandover::Ended(ended) => Some(ended.clone()),
+        _ => None,
+    };
+    let exhaust = match &ended {
+        Some(ended) => exhaust::record(cx, core, attempt, ended)?,
+        None => Batch::new(),
     };
     let next = next_move(outcome, landed, attached)?;
+    let class = fork.as_ref().map(lanes::OfChild::class);
     let mut batch = Batch::new();
     if let Some(start) = &request.child {
         let signal = match next {
@@ -117,9 +125,9 @@ pub(crate) fn run_step(
         if let Some((agent, kind)) = signal {
             let args = WakeArgs {
                 agent,
-                cause: cause(kind),
+                cause: cause(kind.clone()),
                 line: None,
-                class: None,
+                class: class.filter(|_| kind == kinds::CHILD),
                 job: None,
                 from: Some(start.prompt.clone()),
             };
@@ -135,9 +143,18 @@ pub(crate) fn run_step(
             }
         }
     }
+    let settled = match fork {
+        Some(fork) => {
+            let prompt = request.child.as_ref().map(|start| &start.prompt);
+            let shown = prompt.is_some_and(|prompt| view.get(prompt).is_some());
+            let ended = ended.as_ref();
+            lanes::settle_child(cx, fork, &next, attempt, attached, ended, shown)?
+        }
+        None => Batch::new(),
+    };
     Ok(Answer {
         next,
-        batch: batch.and(exhaust),
+        batch: batch.and(exhaust).and(settled),
         ..Answer::default()
     })
 }

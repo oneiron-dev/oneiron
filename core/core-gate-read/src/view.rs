@@ -401,6 +401,9 @@ pub struct NarrowedView {
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
+    /// The vault's People as this act was judged on them: what the class of a person a stored row names as its
+    /// writer is proved by ([`NarrowedView::class_of_person`]), never by a word of that row's body.
+    people: crate::folded::Shared<core_people::PeoplePart>,
     /// Need G50 (TALK-N8): the act's place, for a pack's body: its scan of the four kept kinds serves only rows whose
     /// place holds it ([`NarrowedView::kept_rows_from`]). `None`: no bound.
     kept_from: Option<Place>,
@@ -960,6 +963,7 @@ impl NarrowedView {
             held_from_helper: std::cell::Cell::new(false),
             made: RefCell::default(),
             writer: None,
+            people: read.folded.people.clone(),
             kept_from: None,
             judges_writes,
             packs: Vec::new(),
@@ -1304,6 +1308,18 @@ impl NarrowedView {
     /// The proved writer of this view's act, when the view was made for one.
     pub(crate) fn writer(&self) -> Option<core_rows::memory::Writer> {
         self.writer
+    }
+
+    /// The class of `person` as the vault's People hold them in the state this act was judged on: a human, an agent,
+    /// and anyone they do not know writes as from outside them (the rule the act's own writer is made by,
+    /// `judge::Judged::writer`). It reads no row and no word of a body.
+    pub(crate) fn class_of_person(&self, person: Id) -> core_rows::memory::WriterClass {
+        use core_rows::memory::WriterClass;
+        match self.people.kind(&core_people::PersonId(person)) {
+            Some(core_people::PersonKind::Human) => WriterClass::Human,
+            Some(core_people::PersonKind::Agent) => WriterClass::Agent,
+            None => WriterClass::Outside,
+        }
     }
 
     /// What Memory's moves made for this act so far ([`MadeByMemory`]).

@@ -1,4 +1,4 @@
-//! The declaration of the seat: data only. Two kinds (the attachment, the log of `alive` calls), six verbs, three entries of the port `dispatch.seat`, three normal keys and five risky opening keys.
+//! The declaration of the seat: data only. Two kinds (the attachment, the log of `alive` calls), seven verbs, three entries of the port `dispatch.seat`, three normal keys and five risky opening keys.
 
 use crate::forms::names as form;
 use crate::{ATTACHMENT_ROWS, PACK, keys, kinds, outside, verbs, words};
@@ -85,6 +85,14 @@ pub fn declaration() -> Declaration {
             Undo::OneWay,
             &[ATTACHMENT_ROWS],
         ),
+        VerbDecl::write(
+            verbs::CANCEL,
+            form::CANCEL_ARGS,
+            form::CANCELLED,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[ATTACHMENT_ROWS],
+        ),
         VerbDecl::read(
             verbs::SEAT_DESCRIBE,
             form::SEAT_NOTHING,
@@ -115,6 +123,7 @@ pub fn declaration() -> Declaration {
         verbs::ACK,
         verbs::RESULT,
         verbs::DETACH,
+        verbs::CANCEL,
     ];
     d.keys = vec![
         int(keys::WAKES_PAGE, WAKES_PAGE),
@@ -137,6 +146,7 @@ pub fn declaration() -> Declaration {
         verbs::ACK,
         verbs::RESULT,
         verbs::DETACH,
+        verbs::CANCEL,
     ];
     d.act_powers = act_verbs.iter().cloned().map(ActPowerDecl::open).collect();
     d.words = Words {
@@ -148,12 +158,14 @@ pub fn declaration() -> Declaration {
             words::ATTACHED_BY_ANOTHER,
             words::NOT_THIS_TRY,
             words::SEAT_GONE,
+            words::CANCELLED,
+            words::REASON_TOO_LONG,
             words::UNREADABLE,
             words::NO_SUCH_AGENT,
             words::TRY_CARRIED,
         ],
-        // Detach, take, alive, ack and result: an agent's Grant and a member's, and the body binds each call to the
-        // agent itself or its attacher while an Owner (detach also to any Owner). Attach: the Owner (every power); "the
+        // Detach, take, alive, ack, result and cancel: an agent's Grant and a member's, and the body binds each call to
+        // the agent itself or its attacher while an Owner (detach and cancel also to any Owner). Attach: the Owner (every power); "the
         // holder of an agent, for it" names no role a preset can give (see NOTES.md).
         role_presets: [DELEGATE, MEMBER]
             .into_iter()
@@ -165,6 +177,7 @@ pub fn declaration() -> Declaration {
                     verbs::ALIVE,
                     verbs::ACK,
                     verbs::RESULT,
+                    verbs::CANCEL,
                 ]
                 .into_iter()
                 .chain(

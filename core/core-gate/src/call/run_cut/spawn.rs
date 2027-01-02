@@ -98,6 +98,8 @@ pub(crate) struct ChildRecord {
     pub(crate) need: Name,
     pub(crate) prompt: RowKey,
     pub(crate) narrowing: Option<SpawnNarrowing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fork_spec: Option<forks::ForkSpec>,
 }
 
 /// Published `agentdef` wire forms verified by the Gate (no dependency on pack crates).
@@ -553,6 +555,7 @@ pub(crate) fn check_spawn_batch(
             None => {
                 let args = decode_spawn_args(&f.input).ok_or_else(run_narrowed)?;
                 rec.fork.is_none()
+                    && rec.fork_spec.is_none()
                     && rec.definition == args.definition
                     && rec.requested_version == args.version
                     && rec.need == args.need
@@ -711,9 +714,22 @@ pub(crate) fn validate_spawn_enqueue(
     if piece.kind != DISPATCH_STEP || piece.key != bound.child.to_stored() {
         return Err(run_narrowed());
     }
+    let spec = bound
+        .child_draft
+        .as_ref()
+        .and_then(|rec| rec.fork_spec.as_ref());
     let sw: StepWork = if let Some(fork) = &bound.binding.fork {
-        let (sw, seal): (StepWork, forks::ForkSeal) =
-            decode_exact(&piece.bytes).ok_or_else(run_narrowed)?;
+        let (sw, seal): (StepWork, forks::ForkSeal) = match spec {
+            None => decode_exact(&piece.bytes).ok_or_else(run_narrowed)?,
+            Some(spec) => {
+                let (sw, seal, queued): (_, _, forks::ForkSpec) =
+                    decode_exact(&piece.bytes).ok_or_else(run_narrowed)?;
+                if queued != *spec {
+                    return Err(run_narrowed());
+                }
+                (sw, seal)
+            }
+        };
         if seal != fork.seal {
             return Err(run_narrowed());
         }

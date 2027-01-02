@@ -72,6 +72,8 @@ pub mod outside {
     /// Code Mode's read of a program: that of a block, and that of a plan of recall's, which runs as every pack on its
     /// way.
     pub const CODEMODE_VIEW: Name = Name::new("codemode.view");
+    /// The dispatcher's read of the forks a being runs, for the `you:` line.
+    pub const DISPATCH_FORKS_LIST: Name = Name::new("dispatch.forks.list");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

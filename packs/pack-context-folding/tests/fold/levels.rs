@@ -17,6 +17,7 @@ fn a_packet_written_from_a_sealed_row_is_refused_and_nothing_is_written() {
         run: run(),
         text: "kept for the next fold".into(),
         read: vec![public, sealed],
+        fence_generation: None,
     };
     let denial = refused(v.owner_answer(verbs::PACKET_PUT, &packet, home()));
     assert_eq!(denial.word, words::SPAN_SEALED);

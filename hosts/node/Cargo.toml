@@ -20,6 +20,13 @@ iroh = ["dep:host-iroh-transport"]
 name = "host-node"
 test = false
 
+# The native fork supervisor (`kagebunshin serve | room-seat | probe | --print-systemd-units`), which retires the
+# Python seat watchers and `sol`. Its tests are in the library (`kagebunshin`): it is not linked again as a test.
+[[bin]]
+name = "kagebunshin"
+path = "src/bin/kagebunshin.rs"
+test = false
+
 [dependencies]
 anyhow = "1"
 base64 = "=0.22.1"
@@ -42,6 +49,7 @@ core-secret = { workspace = true }
 core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
+forms-dispatch = { path = "../../packs/forms-dispatch" }
 getrandom = { workspace = true }
 host-door-client = { workspace = true }
 # The path between machines over iroh (OF-535), behind the default feature `iroh`.
@@ -94,6 +102,7 @@ pack-linux-scope = { path = "../../packs/pack-linux-scope" }
 pack-program = { path = "../../packs/pack-program" }
 pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-room-participation = { path = "../../packs/pack-room-participation" }
+pack-seat-attach = { path = "../../packs/pack-seat-attach" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 pack-timers = { path = "../../packs/pack-timers" }

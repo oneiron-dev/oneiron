@@ -1,4 +1,4 @@
-//! Gate mirror of the two fork codecs and agentdef's selection read. Only
+//! Gate mirror of the fork codecs and agentdef's selection read. Only
 //! authenticated read answers, never dispatch's seal, determine the cut.
 use super::*;
 use crate::call::run_cut::view::ViewCut;
@@ -52,6 +52,79 @@ struct ForkArgs {
     prompt: RowKey,
     narrowing: Option<SpawnNarrowing>,
     id: Option<Id>,
+}
+
+/// What kind of fork a start says its child is (`ForkSpec` of forms-dispatch). It gives no power and cuts none: the Gate
+/// reads it to hold the child's row and its queued step to the caller's own words, and judges nothing by it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ForkSpec {
+    archetype: Archetype,
+    anchor: Anchor,
+    want: Want,
+    shares_vault_memory: bool,
+    settle: Settle,
+    slot: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Archetype {
+    WoodClone,
+    ShadowClone,
+    Worker,
+    FunctionFork,
+    ReaderFork,
+    OccurrenceFork,
+    HomeFork,
+    Custom(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Anchor {
+    Conversation {
+        place: Place,
+        room: Id,
+        thread: Option<Id>,
+    },
+    Attempt {
+        task: Option<Id>,
+        attempt: Id,
+    },
+    Occurrence {
+        wake_id: Id,
+    },
+    Home,
+    Call,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Want {
+    model: Option<String>,
+    harness: Option<String>,
+    effort: Option<Effort>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Effort {
+    Light,
+    Medium,
+    High,
+    XHigh,
+    Max,
+    NotApplicable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Settle {
+    delivery: Delivery,
+    poof_on_end: bool,
+    takeaway_max_bytes: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Delivery {
+    NextFrame,
+    Wake,
+    Steer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,23 +233,35 @@ pub(super) struct Launch {
     args: ForkArgs,
     /// What the call changes of the view its child is given.
     context: Option<ContextPatch>,
+    spec: Option<ForkSpec>,
     request: ContentHash,
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Option<Launch>, Refusal> {
-    let (named, args, context) = match bytes {
-        [2, tail @ ..] => (None, decode_exact(tail).ok_or_else(run_narrowed)?, None),
+    let (named, args, context, spec) = match bytes {
+        [2, tail @ ..] => {
+            let args = decode_exact(tail).ok_or_else(run_narrowed)?;
+            (None, args, None, None)
+        }
         [3, tail @ ..] => {
             let (anchor, args) = decode_exact(tail).ok_or_else(run_narrowed)?;
-            (Some(anchor), args, None)
+            (Some(anchor), args, None, None)
         }
         [4, tail @ ..] => {
             let (args, context) = decode_exact(tail).ok_or_else(run_narrowed)?;
-            (None, args, Some(context))
+            (None, args, Some(context), None)
         }
         [5, tail @ ..] => {
             let (anchor, args, context) = decode_exact(tail).ok_or_else(run_narrowed)?;
-            (Some(anchor), args, Some(context))
+            (Some(anchor), args, Some(context), None)
+        }
+        [6, tail @ ..] => {
+            let (args, context, spec) = decode_exact(tail).ok_or_else(run_narrowed)?;
+            (None, args, context, Some(spec))
+        }
+        [7, tail @ ..] => {
+            let (anchor, args, context, spec) = decode_exact(tail).ok_or_else(run_narrowed)?;
+            (Some(anchor), args, context, Some(spec))
         }
         _ => return Ok(None),
     };
@@ -184,6 +269,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Option<Launch>, Refusal> {
         named,
         args,
         context,
+        spec,
         request: ContentHash::of(bytes),
     }))
 }
@@ -214,6 +300,7 @@ impl Launch {
         self.named == original.named
             && widened_back == original.args
             && self.context == original.context
+            && self.spec == original.spec
             && narrowing_not_wider(
                 original.args.narrowing.as_ref(),
                 self.args.narrowing.as_ref(),
@@ -224,6 +311,7 @@ impl Launch {
 
     pub(super) fn matches(&self, rec: &ChildRecord) -> bool {
         rec.fork.as_ref().is_some_and(|s| s.request == self.request)
+            && rec.fork_spec == self.spec
             && self
                 .named
                 .is_none_or(|pair| pair == (rec.definition, rec.requested_version))

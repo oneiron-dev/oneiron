@@ -198,6 +198,18 @@ Row one-reader-of-time-phrases changed: `extract.phrase.read` reads through `lea
 the pack's own copy is gone), and a phrase wholly before 1970 (`60 years ago`) is refused
 `extract.reference_out_of_range`, where it was answered the one second 0 to 0.
 
+## Version 0.7.0: the policy in force for a note (`src/note_policy.rs`)
+
+- A note is read only where the pack `notes` allows it now: the kind's defaults (shipped, or its registered row), the
+  Setting `notes.kind.extraction` at the kind's row and then the vault's, then the note's own override. A kind of
+  `after_seal` is read once its seal stands. A word nobody knows, a kind nobody registered and a Setting that is not
+  shown keep the note out. The answer is `ExcludedByNotePolicy`, and nothing is owed.
+- One policy for the list, for the candidates and for the re-check, whether the note is an entity or an old record. A
+  record with no field at all is from before notes had a policy and is read.
+- `notes.seal` is heard because a seal leaves the note's row as it was: without it no such note would become owed.
+  `notes.kind` is heard only to be shown: a changed kind makes no note owed until the note is next written or sealed.
+- A sealed pad's scratch lines are blanked, byte for byte, before the text is read.
+
 ## Five-Loss Guard List (break-to-prove)
 
 One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.

@@ -6,6 +6,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::RowKey;
+use core_pack_api::room_binding::read_tail;
 use serde::{Deserialize, Serialize};
 
 pub use crate::fold_ledger::FoldKind;
@@ -42,6 +43,8 @@ pub mod names {
     pub const FOLD_DESCRIPTION: Name = Name::new("fold.form.fold_description");
     pub const OUTPUT_READ_ARGS: Name = Name::new("fold.form.output_read_args");
     pub const OUTPUT_BYTES: Name = Name::new("fold.form.output_bytes");
+    pub const SURF_ARGS: Name = Name::new("fold.form.surf_args");
+    pub const SURF_PAGE: Name = Name::new("fold.form.surf_page");
     /// The names of the board's two forms of its port, as the board publishes them.
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
@@ -387,6 +390,11 @@ pub struct MarkArgs {
     pub kind: Option<FoldKind>,
     pub note: Option<String>,
     pub step: u64,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// The answer of `fold.mark`: the mark's number and the span it holds (a fold by kind reaches at most `step`).
@@ -402,6 +410,11 @@ pub struct Marked {
 pub struct FoldRef {
     pub run: Id,
     pub fold: u64,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// The answer of `fold.unmark`: the mark it took back, with its span (the input of a `fold.mark` that undoes it).
@@ -419,6 +432,11 @@ pub struct CompactArgs {
     /// The run's log, its turns in order.
     pub turns: Vec<RowKey>,
     pub note: Option<String>,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// The answer of `fold.compact`: the pending marks the fold takes.
@@ -436,6 +454,11 @@ pub struct StubArgs {
     pub turns: Vec<RowKey>,
     /// Per folded turn: the turn, its handles (its own first), the ids it names.
     pub outputs: Vec<FoldedTurn>,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// What a stub by kind keeps of one folded turn.
@@ -459,6 +482,11 @@ pub struct UnfoldArgs {
     pub run: Id,
     pub fold: u64,
     pub step: u64,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// The answer of `fold.unfold`: the span that comes back, appended after step `at - 1`.
@@ -526,6 +554,11 @@ pub struct PacketArgs {
     pub text: String,
     /// The rows the packet was written from; each is its source.
     pub read: Vec<RowKey>,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// The answer of `fold.packet.put`: the packet's key.
@@ -550,6 +583,11 @@ pub struct IdleNoteArgs {
     pub session: String,
     /// When the provider's cache of the run's prefix ends, in milliseconds since the epoch of the clock.
     pub cache_expires_ms: u64,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// The answer of `fold.idle.note`: the moment the idle check is armed for, or none (dropped).
@@ -622,6 +660,11 @@ pub struct OutputReadArgs {
     pub handle: String,
     pub from: u64,
     pub len: u64,
+    /// The generation of the claim the caller drives this run under (`dispatch.lane.claim`), where it has one. Said, it
+    /// must be the claim that stands now, so a driver whose lane was taken over writes no more; it opens no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fence_generation: Option<u64>,
 }
 
 /// The answer of `fold.output.read`.
@@ -629,6 +672,98 @@ pub struct OutputReadArgs {
 pub struct OutputBytes {
     pub bytes: Vec<u8>,
     pub total: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// fold.surf (read; its answer is not kept)
+// ---------------------------------------------------------------------------------------------
+
+/// A place in a run's history: a step, or a fold, which stands right before the first step it folds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfAt {
+    pub step: u64,
+    pub fold: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SurfWay {
+    /// To older steps, the newest first.
+    #[default]
+    Back,
+    /// To newer steps, the oldest first.
+    On,
+}
+
+/// The history of `run`, a page at a time. With no cursor a read back starts at the newest step, a read on at the first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfArgs {
+    /// The caller's own run, or that of another fork whose rows the caller may read.
+    pub run: Id,
+    /// Past this place: the `next` of the page before, or any place the caller knows.
+    pub cursor: Option<SurfAt>,
+    #[serde(default)]
+    pub way: SurfWay,
+    /// At most 100 (none: 20).
+    pub size: Option<u32>,
+}
+
+/// One closed step, as a reference to its row with its first line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfStep {
+    pub step: u64,
+    pub key: RowKey,
+    pub version: Id,
+    /// The first line of what the model said, or else of its program.
+    pub line: Option<String>,
+    pub model: Option<String>,
+    /// The handle of what the step printed (`fold.output.read`) and its bytes in all.
+    pub console: Option<(String, u64)>,
+    pub end: ClosedStepEnd,
+    /// The folds that stand for this step in the window.
+    pub folds: Vec<u64>,
+}
+
+/// One landed fold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfFold {
+    pub fold: u64,
+    pub handle: String,
+    pub key: RowKey,
+    pub version: Id,
+    /// The steps it stands for. A fold of the talk before the run has none.
+    pub steps: Vec<u64>,
+    pub kind: Option<FoldKind>,
+    /// The stub, cut to its first thousand bytes; `None` once a source is erased.
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SurfItem {
+    Step(SurfStep),
+    Fold(SurfFold),
+}
+
+impl SurfItem {
+    pub fn at(&self) -> SurfAt {
+        match self {
+            SurfItem::Step(step) => SurfAt {
+                step: step.step,
+                fold: None,
+            },
+            SurfItem::Fold(fold) => SurfAt {
+                step: fold.steps.iter().min().copied().unwrap_or(0),
+                fold: Some(fold.fold),
+            },
+        }
+    }
+}
+
+/// The items the caller is shown, in the order asked; `next` where one more that is shown follows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfPage {
+    pub run: Id,
+    pub items: Vec<SurfItem>,
+    pub next: Option<SurfAt>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -669,8 +804,23 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<FoldDescription>(names::FOLD_DESCRIPTION);
     w.form::<OutputReadArgs>(names::OUTPUT_READ_ARGS);
     w.form::<OutputBytes>(names::OUTPUT_BYTES);
+    w.form::<SurfArgs>(names::SURF_ARGS);
+    w.form::<SurfPage>(names::SURF_PAGE);
     w.form::<board_forms::SectionRequest>(names::SECTION_REQUEST);
     w.form::<board_forms::SectionAnswer>(names::SECTION_ANSWER);
     w.form::<LandOrder>(names::LAND_ORDER);
     w.form::<Landing>(names::LANDING);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb through the form its declaration names: every form is walked, none twice, and nothing is
+    /// walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let check = walked.against(&crate::declaration());
+        assert!(check.is_ok(), "{check:?}");
+    }
 }

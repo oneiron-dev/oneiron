@@ -8,6 +8,8 @@ mod bounds;
 mod context;
 #[path = "fork_spawn/definitions.rs"]
 mod definitions;
+#[path = "fork_spawn/kagebunshin.rs"]
+mod kagebunshin;
 #[path = "runs/seat.rs"]
 pub mod seat;
 #[path = "fork_spawn/substitution.rs"]

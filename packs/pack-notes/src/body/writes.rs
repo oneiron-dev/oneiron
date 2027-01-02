@@ -249,12 +249,27 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
         title: args.title,
         text: args.text,
         fields: fields_of(&args.kind, &args.tags, &args.about, &overrides, None),
-        source: args.source,
+        source: source_at_birth(act.writer().class, args.source),
         written_from: args.written_from,
     };
     let (note, batch) = act.put_note(&stored_as, write)?;
     let pin = act.written_pin(note, &batch);
     wrote(&Created { note, bytes, pin }, batch)
+}
+
+/// The label a note's first text is written under. A caller that names none is read as `Observed` (the form's word
+/// for "left out": a form is not told who writes). The body IS told, by proof: such a note of a person's is the
+/// person's own statement and an agent's is the agent's own, the labels [`edit`] writes for the same two. So a
+/// note and its later edits by the same writer carry one label, and a reader that proves who said a note's words
+/// (`MemoryCalls::document_authorship`) is not left with the label both a person and an agent may give. A label the
+/// caller named that is not the left-out one stands as given, and so does `Observed` from any other writer: Memory
+/// judges whether a label fits its writer, and this widens nothing it refuses.
+fn source_at_birth(writer: WriterClass, given: Source) -> Source {
+    match (given, writer) {
+        (Source::Observed, WriterClass::Human) => Source::UserStated,
+        (Source::Observed, WriterClass::Agent) => Source::Generated,
+        (given, _) => given,
+    }
 }
 
 /// `notes.edit`: a note's whole text, written anew as one change of its document. What the old text and the new share

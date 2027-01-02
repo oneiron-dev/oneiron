@@ -17,11 +17,14 @@ use proofs_host::{Build, Vault};
 
 type Fields = &'static [(&'static str, &'static str)];
 const OBS: Fields = &[("kind", "observation")];
-const EXCLUDED: [Fields; 4] = [
+const EXCLUDED: [Fields; 6] = [
     &[("kind", "observation"), ("level", "writer_only")],
     &[("kind", "observation"), ("extraction", "disabled")],
     &[("kind", "observation"), ("extraction", "private_only")],
     &[("kind", "diary")],
+    // A word nobody knows and a kind nobody registered keep the note out: never a wider policy by a slip of a word.
+    &[("kind", "observation"), ("extraction", "enabled")],
+    &[("kind", "nobody registered this")],
 ];
 pub(super) const REPLY: &str = concat!(
     r#"{"candidates":[{"subject":"new:P1","predicate":"fact.moved","#,
@@ -99,7 +102,7 @@ fn real_entity_note_document_is_owed_and_extracted() {
     assert_eq!(candidate.value, "the heron survey");
     let expected = sources.into_iter().skip(1).map(|source| Unread {
         source,
-        why: UnreadWhy::NotEligible,
+        why: UnreadWhy::ExcludedByNotePolicy,
     });
     assert_eq!(found.unread, expected.collect::<Vec<_>>());
     done(&mut v, eligible);
@@ -120,9 +123,9 @@ fn extract_hold_owed_note_policy_transition_deletes_stale_owed_row() {
         v.ticks(4);
         assert!(page(&mut v, home()).spans.is_empty());
         assert_eq!(owed_rows(&mut v), 0, "{fields:?}");
-        model::unread(&mut v, excluded.clone(), UnreadWhy::NotEligible);
+        model::unread(&mut v, excluded.clone(), UnreadWhy::ExcludedByNotePolicy);
         let enabled = if fields == [("kind", "diary")] {
-            update(&mut v, &[("kind", "diary"), ("extraction", "enabled")])
+            update(&mut v, &[("kind", "diary"), ("extraction", "allowed")])
         } else {
             update(&mut v, OBS)
         };

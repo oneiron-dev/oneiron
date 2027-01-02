@@ -166,6 +166,7 @@ impl Log {
             kind,
             note: note.map(str::to_owned),
             step: self.turns.len() as u64 - 1,
+            fence_generation: None,
         }
     }
 
@@ -182,6 +183,7 @@ impl Log {
             fold: marked.fold,
             turns: self.turns.clone(),
             outputs,
+            fence_generation: None,
         };
         let put: StubPut = self.owner(door, fold::STUB_PUT, args);
         (marked.fold, put.key)
@@ -192,6 +194,7 @@ impl Log {
             run: self.run,
             fold,
             step,
+            fence_generation: None,
         };
         let u: Unfolded = self.owner(door, fold::UNFOLD, args);
         assert_eq!((u.fold, u.at), (fold, step + 1));
@@ -203,6 +206,7 @@ impl Log {
             run: self.run,
             turns: self.turns.clone(),
             note: note.map(str::to_owned),
+            fence_generation: None,
         }
     }
 
@@ -366,6 +370,7 @@ fn deny_mark(vault: &SeatWindowVault, host: &mut Host, steps: &Log, holder: &Age
         let unmark = FoldRef {
             run: steps.run,
             fold: marked.fold,
+            fence_generation: None,
         };
         door.owner_call_done(fold::UNMARK.as_str(), Some(steps.place), json!(unmark));
 
@@ -851,6 +856,7 @@ fn plan_matches_the_sent_runs_sources() {
         let args = FoldRef {
             run: mixed.run,
             fold: found.fold,
+            fence_generation: None,
         };
         let description: FoldDescription = mixed.owner(door, fold::DESCRIBE, args);
         assert_eq!(description.sources, mixed.turns[..5]);

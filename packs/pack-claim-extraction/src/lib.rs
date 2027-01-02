@@ -19,6 +19,7 @@ pub mod resolve_forms;
 pub mod screen_score;
 pub mod sieve_rules;
 pub mod tag_forms;
+mod note_policy;
 mod sieve_words;
 mod talk;
 pub mod turn_projection;
@@ -127,10 +128,22 @@ pub mod theirs {
     /// The core's record of one part of an imported message, whose text is that part's whole words: the keeper writes
     /// it, and `body/imported.rs` finds it by its key.
     pub const CONVERSATION_PART: Name = Name::new("memory.conversation.part");
-    /// `notes`'s note: a Record of Memory's whose text is the person's own words (landed).
+    /// `notes`'s note: an Entity of Memory's with a text document. A Record of this kind is the older shape, still read.
     pub const NOTES_NOTE: Name = Name::new("notes.note");
     /// A writer-only note is never a general text document.
     pub const NOTES_PRIVATE_NOTE: Name = Name::new("notes.private_note");
+    /// The seal that hangs on a note, keyed by the note's stored id then `/seal`: a kind of `after_seal` is read from it on.
+    pub const NOTES_SEAL: Name = Name::new("notes.seal");
+    /// A registered kind of note, with its defaults.
+    pub const NOTES_KIND: Name = Name::new("notes.kind");
+    /// The Setting that stands over a kind's default of extraction, at the kind's row or the vault.
+    pub const NOTES_KIND_EXTRACTION: Name = Name::new("notes.kind.extraction");
+    /// The core's reads of a Setting, both under the power `memory.read`: the one in force at the act's place, and the
+    /// one at a row.
+    pub const SETTING_READ: Name = Name::new("setting.read");
+    pub const SETTING_READ_AT_ROW: Name = Name::new("setting.read_at_row");
+    /// The core's refusal of a key no installed pack declares.
+    pub const SETTING_UNKNOWN_KEY: Name = Name::new("setting.unknown_key");
     /// The verb `pack-memory-consolidation` ships to settle candidates. // NAMES[memory-consolidation]
     pub const CONSOLIDATE_SETTLE: Name = Name::new("consolidate.settle");
     /// `model-routing`'s generation whose answer is kept nowhere (landed; its names page and `src/lib.rs`).

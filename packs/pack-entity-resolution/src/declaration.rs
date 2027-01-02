@@ -69,6 +69,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let hear = VerbDecl::write(verbs::HEAR, form::HEAR_ARGS, form::HEAR_OUTPUT, STANDING_GRANT_WORK, Undo::Unstated, &fx);
     vec![
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_OUTPUT),
+        VerbDecl::read(verbs::BIND_NAME, form::BIND_NAME_ARGS, form::BIND_NAME_OUTPUT),
         // A question put to a person is not taken back: the brief declares it one-way.
         VerbDecl::write(verbs::NEED, form::NEED_ARGS, form::NEED_OUTPUT, REVERSIBLE_WORK, Undo::OneWay, &fx),
         VerbDecl::write(verbs::SETTLE, form::SETTLE_ARGS, form::SETTLE_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::UNSETTLE }, &fx),
@@ -100,7 +101,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 fn role_presets() -> Vec<RolePreset> {
-    let member = [verbs::READ, verbs::NEED, verbs::SETTLE, verbs::UNSETTLE];
+    let member = [verbs::READ, verbs::BIND_NAME, verbs::NEED, verbs::SETTLE, verbs::UNSETTLE];
     vec![
         RolePreset { role: MEMBER, powers: member.to_vec() },
         RolePreset { role: STEWARD, powers: member.into_iter().chain([verbs::RECHECK]).collect() },

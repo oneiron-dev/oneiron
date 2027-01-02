@@ -64,6 +64,37 @@ fn a_lease_of_zero_parks_for_the_default_and_ends_one_past_it() {
 }
 
 #[test]
+fn a_row_of_before_the_forks_reads_as_a_try_of_none() {
+    let mut row = seat();
+    let spec = ForkSpec::worker(id(7), HarnessWant::default());
+    hand(&mut row, 1, 0, 0);
+    let now = core_pack_api::rows::form::encode(&row).unwrap();
+    for name in ["fork_spec", "lane_key", "stop_rev", "stop_reason"] {
+        assert!(!now.windows(name.len()).any(|w| w == name.as_bytes()), "{name} is left out");
+    }
+    assert_eq!(core_pack_api::rows::form::decode::<AttachmentRow>(&now).unwrap(), row);
+
+    let (asker, child) = (id(1), request(3, 0).id);
+    let mut of_child = SeatRun { run: RunRef::Child { asker, child }, ..request(3, 0) };
+    of_child.child = Some(ChildStart {
+        definition: id(2),
+        version: 1,
+        need: Name::new("review"),
+        prompt: RowKey::by_id(Name::new("memory.entity"), id(3)),
+        narrowing: None,
+        parent: None,
+        fork_spec: Some(spec.clone()),
+    });
+    let mut row = seat();
+    hand_over(&mut row, of_child, Moment(0), 100, kept_of(None), None).unwrap();
+    let carried = row.carried.clone().unwrap();
+    let lane = spec.lane(forms_dispatch::this_vault(), asker, child);
+    assert_eq!((carried.fork_spec, carried.lane_key), (Some(spec), Some(lane)));
+    let kept = core_pack_api::rows::form::encode(&row).unwrap();
+    assert_eq!(core_pack_api::rows::form::decode::<AttachmentRow>(&kept).unwrap(), row);
+}
+
+#[test]
 fn a_run_a_detach_ended_is_answered_with_its_kept_end_after_another_run_ended_and_never_carried_again() {
     let mut row = seat();
     hand(&mut row, 1, 0, 0);
@@ -199,6 +230,133 @@ fn an_ack_after_the_result_changes_no_mark() {
     let (acked, wrote) = ack(&mut row, &run, &[id(0), id(1)], Moment(3)).unwrap();
     assert!(!wrote && acked.marked == 0 && row == before);
     assert_eq!(hand(&mut row, 2, 1, 4).0.undone, [id(0), id(1)]);
+}
+
+/// The try of the firing `n`, as the seat carries it from the inbox: its work, its wake, and when it was recorded.
+fn fired(row: &mut AttachmentRow, n: u32, at: u64) -> (Id, Id) {
+    let (work, wake) = (id(3000 + n), id(4000 + n));
+    assert!(row.carried.is_none());
+    row.carried = Some(occurrence(row.agent, work, wake, Moment(at)));
+    (work, wake)
+}
+
+#[test]
+fn a_row_that_carries_no_occurrence_is_written_as_before_them() {
+    let mut row = seat();
+    hand(&mut row, 1, 0, 0);
+    let now = core_pack_api::rows::form::encode(&row).unwrap();
+    assert!(!now.windows(10).any(|w| w == b"occurrence"), "neither field of an occurrence is written");
+    assert_eq!(core_pack_api::rows::form::decode::<AttachmentRow>(&now).unwrap(), row);
+
+    let mut row = seat();
+    let (work, wake) = fired(&mut row, 1, 7);
+    let carried = row.carried.clone().unwrap();
+    let spec = ForkSpec::occurrence(wake, HarnessWant::default());
+    let lane = spec.lane(forms_dispatch::this_vault(), row.agent, work);
+    assert!(matches!(lane.lane, LaneId::Fork(_)));
+    assert_eq!((carried.run, carried.id, carried.wakes.as_slice()), (None, work, &[wake][..]));
+    assert_eq!((carried.fork_spec, carried.lane_key, carried.occurrence), (Some(spec), Some(lane), Some(Moment(7))));
+    assert!(result(&mut row, &work, HarnessEnd::Ended, &[], Moment(8)).unwrap());
+    let kept = core_pack_api::rows::form::encode(&row).unwrap();
+    assert_eq!(core_pack_api::rows::form::decode::<AttachmentRow>(&kept).unwrap(), row);
+}
+
+#[test]
+fn an_occurrence_is_closed_where_its_end_lands_and_no_end_of_it_is_kept() {
+    let closed = |row: &AttachmentRow, wake, at| {
+        assert!(row.carried.is_none() && row.unanswered.is_empty() && row.ended.is_none());
+        assert_eq!(row.occurrences_to, Some(InboxPlace { at: Moment(at), wake }));
+    };
+    // Its result.
+    let mut row = seat();
+    let (work, wake) = fired(&mut row, 1, 5);
+    let (acked, wrote) = ack(&mut row, &work, &[wake], Moment(6)).unwrap();
+    assert!(wrote && acked.marked == 1 && row.carried.is_some());
+    let left = StreamMark { label: Name::new("wood_clone.report"), blob: None, byte_len: 0, used_a_secret: false };
+    assert!(result(&mut row, &work, HarnessEnd::Ended, &[left], Moment(7)).unwrap());
+    closed(&row, wake, 5);
+    assert_eq!(row.handed, 1);
+    assert_eq!(result(&mut row, &work, HarnessEnd::Ended, &[], Moment(8)).unwrap_err().word, words::NOT_THIS_TRY);
+    assert_eq!(ack(&mut row, &work, &[wake], Moment(8)).unwrap_err().word, words::NOT_THIS_TRY);
+    // A cancel.
+    let mut row = seat();
+    let (work, wake) = fired(&mut row, 2, 5);
+    let said = cancel(&mut row, &work, "stop".into(), Moment(6)).unwrap();
+    assert_eq!(said, (Cancelled { run: work, first: true, stop_rev: 1 }, true));
+    closed(&row, wake, 5);
+    assert_eq!(cancel(&mut row, &work, "stop".into(), Moment(7)).unwrap_err().word, words::NOT_THIS_TRY);
+    // A detach: it is gone, and the next attachment is not told of it again.
+    let mut row = seat();
+    let (work, wake) = fired(&mut row, 3, 5);
+    assert_eq!(detach(&mut row), Some(work));
+    closed(&row, wake, 5);
+    let again = attach(Some(&row), row.agent, row.by, "tool".into(), row.place, Moment(9)).unwrap();
+    closed(&again, wake, 5);
+}
+
+#[test]
+fn the_seat_moves_on_past_an_occurrence_and_never_back() {
+    let mut row = seat();
+    let place = |n: u32, at| InboxPlace { at: Moment(at), wake: id(4000 + n) };
+    assert!(!occurrence_is_behind(&row, place(1, 0)));
+    let (late, ended) = fired(&mut row, 2, 20);
+    assert!(result(&mut row, &late, HarnessEnd::Ended, &[], Moment(21)).unwrap());
+    assert!(occurrence_is_behind(&row, place(2, 20)), "the one that ended");
+    for n in 3..40 {
+        assert!(occurrence_is_behind(&row, place(n, 19)), "an older one, whatever its id");
+        assert!(!occurrence_is_behind(&row, place(n, 21)), "a newer one, whatever its id");
+        // Those of one moment stand by their ids, as the inbox gives them.
+        assert_eq!(occurrence_is_behind(&row, place(n, 20)), id(4000 + n) < ended);
+    }
+    // An older one that ends later (it was carried before the mark moved) moves the mark nowhere.
+    let (early, _) = fired(&mut row, 1, 10);
+    assert!(result(&mut row, &early, HarnessEnd::Failed { word: words::SEAT_GONE }, &[], Moment(22)).unwrap());
+    assert_eq!(row.occurrences_to, Some(place(2, 20)));
+    assert_eq!(row.handed, 2);
+}
+
+#[test]
+fn an_occurrence_holds_the_seat_while_its_harness_lives_and_leaves_no_end_when_it_lapses() {
+    for kept in [kept_of(None), 1] {
+        let mut row = seat();
+        let (work, wake) = fired(&mut row, 1, 0);
+        ack(&mut row, &work, &[wake], Moment(10)).unwrap();
+        let over = |row: &mut AttachmentRow, at, alive| hand_over(row, request(1, 0), Moment(at), 100, kept, alive);
+        assert_eq!(over(&mut row, 50, None).unwrap_err().word, words::NOT_THIS_TRY, "the occurrence is live");
+        assert_eq!(over(&mut row, 300, Some(Moment(250))).unwrap_err().word, words::NOT_THIS_TRY, "its harness calls in");
+        assert_eq!(row.carried.as_ref().map(|c| c.id), Some(work));
+        // Past its lease the next run is carried at once: nothing of the occurrence is waited for, whatever is kept.
+        let (parked, wrote) = over(&mut row, 300, None).unwrap();
+        assert!(wrote && matches!(parked.end, SeatEnd::Parked { .. }));
+        assert_eq!(row.carried.as_ref().map(|c| c.id), Some(request(1, 0).id));
+        assert!(row.unanswered.is_empty());
+        assert_eq!(row.occurrences_to, Some(InboxPlace { at: Moment(0), wake }));
+    }
+}
+
+#[test]
+fn the_row_stays_the_same_size_however_many_occurrences_end_on_it() {
+    let mut row = seat();
+    let mut sizes = BTreeSet::new();
+    for n in 0..1000 {
+        // Moments and counts of one width: the row's bytes then differ by what it holds alone.
+        let at = 1_000_000 + u64::from(n) * 1000;
+        let (work, wake) = fired(&mut row, n, at);
+        ack(&mut row, &work, &[wake], Moment(at + 1)).unwrap();
+        match n % 3 {
+            0 => assert!(result(&mut row, &work, HarnessEnd::Ended, &[], Moment(at + 2)).unwrap()),
+            1 => assert!(cancel(&mut row, &work, "stop".into(), Moment(at + 2)).unwrap().1),
+            _ => {
+                detach(&mut row);
+                row.attached = true;
+            }
+        }
+        if n >= 200 {
+            sizes.insert(postcard::to_allocvec(&row).unwrap().len());
+        }
+    }
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    assert_eq!(row.handed, 1000);
 }
 
 proptest! {

@@ -460,3 +460,74 @@ fn wood_clone_lead_admitted_resident_wins_tie_and_unattached_replies_need_a_visi
         Some("gate.run_narrowed" | "gate.carry_outside_place")
     )));
 }
+
+/// A fork that goes with its attempt leaves where its deliverable is and the last words that used no secret.
+#[test]
+fn a_settled_shadow_clone_leaves_its_deliverable_and_takeaway() {
+    let replies = Steps::default();
+    let mut vault = installed(outside_seats(&replies, &[ENDPOINT]));
+    let prompt = create_note(&mut vault, "prompt", "do the work", home());
+    let fields = definition_fields("shadow", vec![powers::READ], Some(ENDPOINT));
+    let (saved, agent) = save_and_admit(&mut vault, fields, home());
+    let (me, key) = (vault.owner_person().0, proofs_host::models::id("attempt"));
+    let child = pack_agent_dispatch::child_id(&me, &key);
+    let claim = LaneClaimArgs {
+        lane: LaneKey {
+            vault: this_vault(),
+            principal: me,
+            lane: LaneId::Child(child),
+        },
+        run_id: child,
+        home_term: 0,
+        fork_incarnation: 0,
+        ttl_ms: 60_000,
+        spec: Some(ForkSpec::shadow_clone(key, None, HarnessWant::default())),
+    };
+    let _: LaneClaimed = vault.owner(verbs::LANE_CLAIM, &claim, home());
+    let stream = |label, bytes: &str, used_a_secret| StreamLeft {
+        label: Name::new(label),
+        bytes: bytes.as_bytes().to_vec(),
+        used_a_secret,
+    };
+    let streams = vec![
+        stream("tool.report", "both designs hold", false),
+        stream("tool.trace", "a private trace", true),
+    ];
+    respond(
+        &replies,
+        entry(&ENDPOINT, "run"),
+        SeatEnded {
+            end: SeatEnd::Ended,
+            undone: vec![],
+            streams: streams.clone(),
+        },
+    );
+    let mut args = named(&saved.made, &prompt);
+    args.id = Some(key);
+    assert_eq!(start_child(&mut vault, None, &args, home()).child, child);
+    vault.tick_after(1001);
+    let asked = ForksListArgs {
+        principal: me,
+        include_ended: true,
+        archetype: Some(CloneArchetype::ShadowClone),
+        anchor: None,
+        size: None,
+        brief: false,
+        driven_by: None,
+    };
+    let listed: ForksListed = vault.owner(verbs::FORKS_LIST, &asked, home());
+    let [fork] = listed.forks.as_slice() else {
+        panic!("one shadow clone: {listed:?}")
+    };
+    assert_eq!(fork.state, ForkState::Ended);
+    assert_eq!(fork.takeaway.as_deref(), Some("both designs hold"));
+    let left = fork.deliverable.as_ref().expect("it left streams");
+    assert_eq!(left.table, kinds::EXHAUST);
+    let attempt = ExhaustArgs {
+        agent,
+        run: child,
+        landed: 1,
+    };
+    let shown: ExhaustShown = vault.owner(verbs::EXHAUST, &attempt, home());
+    assert_eq!(shown.streams, streams);
+}

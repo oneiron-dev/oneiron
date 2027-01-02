@@ -1105,6 +1105,19 @@ pub trait MemoryCalls {
     fn document_edited(&self, _view: &dyn View, _entity: EntityId) -> Option<(Moment, Id)> {
         None
     }
+    /// Child 2 §8.6, phase 2: the ONE writer and the ONE source label of the text of `entity`'s document as
+    /// [`MemoryCalls::read_document`] gives it, where every operation that text was made of proves the same two: so a
+    /// body that reads a document another person wrote tells "a person's own statement" from "a model's output" by
+    /// proof, never by the stamp of the entity's row (whoever put the row last) and never by a word of a body.
+    /// `None`, one answer for all of these: [`MemoryCalls::read_at`] gives no read of its head; the text was made of
+    /// no operation; an operation's row is not the one its key names (its hash does not hold, or its words were
+    /// redacted), or names a writer its stamp does not; two operations of the text (an insert, a delete, a join of
+    /// another line) name another writer, class or source; a writer's class is not the one the vault's People hold
+    /// for that person. It can NOT reach more than that read: one writer and one label, never a row, a word, or
+    /// whether a second writer stands. A Memory that reads no document, or cannot prove a writer, answers `None`.
+    fn document_authorship(&self, _view: &dyn View, _entity: EntityId) -> Option<(Writer, Source)> {
+        None
+    }
     /// Row m3-notes-reads-flat-in-old-vault (q111): ONE read of the head of `entity`'s document for a note a list
     /// gives: the version its head stands at, as [`MemoryCalls::read_at`] at `DocumentId::head(entity)` gives it,
     /// and the moment and the actor of its newest row, as [`MemoryCalls::document_edited`] gives them; so a listed

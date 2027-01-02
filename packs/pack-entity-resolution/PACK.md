@@ -6,6 +6,8 @@ alias, a sound and a handle are hints, not identifiers. The vector of public des
 candidates and removes none.
 
 - `resolve.read`: the links of turns, or every link that names an entity, decided again for the reader.
+- `resolve.bind_name`: the one entity a name read in pinned sources stands for at this place, or `Unresolved` (two of one
+  name, a name nobody confirmed, a word of role). It makes no entity and names no candidate.
 - `resolve.need`: call it before acting for a person named in talk. Work inside the vault (a note, a read, a local task,
   talk) is never held by a name: go ahead on any answer; `Proceed` lists who it may be. For an act that leaves the vault
   (a message sent, an order placed) pass `leaves_vault: true` and go ahead only on `Settled`.

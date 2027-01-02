@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 /// The candidate as `extract.candidates` answers it, written once in the crate `forms-claim-extraction`: a caller hands
 /// `consolidate.settle` the candidates it was given, unchanged.
 pub use forms_claim_extraction::{ByteSpan, Candidate, Cited, MadeFrom, SourceAt, Speaker, Subject};
+/// The forms of `resolve.bind_name`, from the same crate.
+pub(crate) use forms_claim_extraction::{BindName, BindNameArgs, BindNameOutput};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {

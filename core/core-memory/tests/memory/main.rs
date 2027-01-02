@@ -2,6 +2,7 @@ mod access;
 mod another_notions_row;
 mod arrival;
 mod asked_key;
+mod authorship;
 mod body_moves;
 mod children;
 mod claim_about_record;

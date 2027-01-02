@@ -18,6 +18,18 @@ use proofs_host::{Build, Vault};
 pub const NOTE: Name = Name::new("notes.note");
 pub const PRIVATE: Name = Name::new("notes.private_note");
 
+/// The seal that hangs on a note: a pack that hears it asks that whoever is named `notes` declares it.
+pub fn seal() -> KindDecl {
+    let seal = Name::new("notes.seal");
+    KindDecl::new(seal.clone(), seal, Shape::Table)
+}
+
+/// A kind of note somebody registered: heard, and so declared, like the seal.
+pub fn registered() -> KindDecl {
+    let kind = Name::new("notes.kind");
+    KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace)
+}
+
 pub fn notes() -> Build {
     let mut d = Declaration::new(Name::new("notes"), Version::new(0, 1, 0));
     let document = |kind| {
@@ -31,6 +43,8 @@ pub fn notes() -> Build {
     d.kinds = vec![
         document(NOTE),
         document(PRIVATE).read_by(ReaderRule::Holders),
+        seal(),
+        registered(),
     ];
     Build::default().with_declaration(d)
 }

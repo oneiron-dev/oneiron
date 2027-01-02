@@ -5,6 +5,7 @@
 pub mod advance;
 mod exhaust;
 pub mod inbox;
+pub(crate) mod lanes;
 pub mod seat;
 pub mod spawn;
 pub mod step;
@@ -119,6 +120,21 @@ impl CompiledBody for AgentDispatch {
         if name == &verbs::EXHAUST {
             return exhaust::read(cx, view, core, decode_exact(&args, "dispatch.exhaust")?);
         }
+        if name == &verbs::FORKS_LIST {
+            return lanes::run_list(cx, view, core, decode_exact(&args, name.as_str())?);
+        }
+        if name == &verbs::LANE_CLAIM {
+            return lanes::run_claim(cx, view, core, decode_exact(&args, name.as_str())?);
+        }
+        if name == &verbs::LANE_RENEW {
+            return lanes::run_renew(cx, view, core, decode_exact(&args, name.as_str())?);
+        }
+        if name == &verbs::LANE_SETTLE {
+            return lanes::run_settle(cx, view, core, decode_exact(&args, name.as_str())?);
+        }
+        if name == &verbs::FORK_TRANSITION {
+            return lanes::run_transition(cx, view, core, decode_exact(&args, name.as_str())?);
+        }
         if name == &verbs::SEAT_INFO {
             return seat::info(cx, core, decode_exact(&args, "dispatch.seat_info")?);
         }
@@ -163,6 +179,11 @@ impl CompiledBody for AgentDispatch {
             (verbs::CURSOR_MOVE, exact::<CursorMove>),
             (verbs::INBOX, exact::<InboxArgs>),
             (verbs::EXHAUST, exact::<ExhaustArgs>),
+            (verbs::FORKS_LIST, exact::<ForksListArgs>),
+            (verbs::LANE_CLAIM, exact::<LaneClaimArgs>),
+            (verbs::LANE_RENEW, exact::<LaneRenewArgs>),
+            (verbs::LANE_SETTLE, exact::<LaneSettleArgs>),
+            (verbs::FORK_TRANSITION, exact::<ForkLifecycleArgs>),
             (verbs::SEAT_INFO, exact::<SeatInfoArgs>),
             (verbs::SEAT_NOTE, exact::<SeatNote>),
             (verbs::NOTIFY, exact::<Notice>),
@@ -177,6 +198,6 @@ impl CompiledBody for AgentDispatch {
     }
 
     fn row_indexes(&self) -> Vec<RowIndex> {
-        vec![wake::WAKES_BY_AGENT]
+        vec![wake::WAKES_BY_AGENT, lanes::OPEN_FORKS]
     }
 }

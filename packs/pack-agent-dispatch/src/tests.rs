@@ -412,6 +412,41 @@ fn the_inbox_keeps_order_visibility_and_legacy_pages_across_index_upgrades() {
     }
 }
 
+/// Work that names no spec keeps the queue's bytes, sealed or not, and a spec stands after the seal.
+#[test]
+fn a_spec_is_queued_past_the_bytes_of_before() {
+    use crate::fork_forms::ForkSeal;
+    use core_pack_api::ContentHash;
+    let id = |n: u8| Id::of(Purpose::new("dispatch.tests.queue"), &[&[n]]);
+    let mut work = StepWork {
+        child: id(1),
+        asker: id(2),
+        agent: id(3),
+        seat: Name::new("loop"),
+        definition: id(4),
+        version: 1,
+        need: Name::new("review.code"),
+        prompt: RowKey::by_id(Name::new("memory.entity"), id(5)),
+        narrowing: None,
+        parent: None,
+        fork_spec: None,
+    };
+    let seal = ForkSeal {
+        request: ContentHash::of(b"request"),
+        resolution: ContentHash::of(b"resolution"),
+    };
+    let plain = postcard::to_allocvec(&work).unwrap();
+    let sealed = [plain.clone(), postcard::to_allocvec(&seal).unwrap()].concat();
+    assert_eq!(work.queued(None), plain);
+    assert_eq!(work.queued(Some(&seal)), sealed);
+    assert_eq!(StepWork::of_queue(&plain).unwrap(), work);
+    assert_eq!(StepWork::of_queue(&sealed).unwrap(), work);
+    work.fork_spec = Some(ForkSpec::worker(id(6), HarnessWant::default()));
+    let named = work.queued(Some(&seal));
+    assert!(named.starts_with(&sealed));
+    assert_eq!(StepWork::of_queue(&named).unwrap(), work);
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION.
 #[test]
 fn declaration_pin() {

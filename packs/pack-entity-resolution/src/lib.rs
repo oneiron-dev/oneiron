@@ -47,6 +47,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Read links, by turn or by the entity they name, decided again for the reader.
     pub const READ: Name = Name::new("resolve.read");
+    /// The one entity a name stands for at the call's place, or nothing: no candidate is named and no row is made.
+    pub const BIND_NAME: Name = Name::new("resolve.bind_name");
     /// Before an act for a person named by a mention: who it is. While nobody confirmed the name, an act that leaves
     /// the vault is "asked"; work inside the vault goes ahead.
     pub const NEED: Name = Name::new("resolve.need");

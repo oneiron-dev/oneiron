@@ -74,7 +74,11 @@ impl ExtractBody {
             let mut texts = match texts_of(view, core, &source.key, &row, &BTreeSet::new()) {
                 Ok(texts) => texts,
                 Err(no_text) => {
-                    let why = if no_text == NoText::NotOfTheTurn { UnreadWhy::NotOfTheTurn } else { UnreadWhy::NotEligible };
+                    let why = match no_text {
+                        NoText::NotOfTheTurn => UnreadWhy::NotOfTheTurn,
+                        NoText::Excluded => UnreadWhy::ExcludedByNotePolicy,
+                        NoText::NotRead => UnreadWhy::NotEligible,
+                    };
                     found.unread.push(Unread { source, why });
                     continue;
                 }

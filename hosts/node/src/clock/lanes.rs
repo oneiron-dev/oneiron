@@ -22,7 +22,7 @@
 //! fallback: by default the Owner's words wake the lead and nothing else does. Each decision is one line on the
 //! clock's standard error.
 
-use super::{ClockError, ClockResult, Profile, fresh_name, stopping};
+use super::{ClockAnchorKind, ClockError, ClockLaneKey, ClockResult, Profile, fresh_name, stopping};
 use crate::vault_ids::whole_id;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
@@ -722,7 +722,7 @@ pub(super) fn lane_workspace(p: &Profile, room: &str, place: Place) -> ClockResu
     let name = p.new.file_name().ok_or(ClockError::InvalidProfile)?;
     let parent = p.new.parent().ok_or(ClockError::InvalidProfile)?;
     let lanes = parent.join(format!("{}.lanes", name.to_string_lossy()));
-    let dir = lanes.join(room);
+    let dir = lanes.join(lane_stem(p, room));
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -772,9 +772,19 @@ pub(super) fn lane_workspace(p: &Profile, room: &str, place: Place) -> ClockResu
     Ok(dir)
 }
 
+/// The name of a lane's own profile file and workspace folder (F18): the room, as before, for the room's lane; the
+/// room and the fork's lane id for one fork of several of the same lead in that room, so that two forks in one room
+/// (a thread fork beside a channel fork, a Shadow Clone beside a Wood Clone) never share a workspace or a profile.
+pub(super) fn lane_stem(p: &Profile, room: &str) -> String {
+    ClockLaneKey::room(&p.vault, &p.lead, room)
+        .fork(p.anchor.unwrap_or(ClockAnchorKind::Room), p.slot.as_deref())
+        .file_stem()
+}
+
 fn write_lane(folder: &Path, lane: &Profile) -> ClockResult<PathBuf> {
-    let path = folder.join(format!("{}.json", lane.room));
-    let temp = folder.join(format!(".{}.{}", lane.room, std::process::id()));
+    let stem = lane_stem(lane, &lane.room);
+    let path = folder.join(format!("{stem}.json"));
+    let temp = folder.join(format!(".{stem}.{}", std::process::id()));
     let text = serde_json::to_vec(lane).map_err(|_| ClockError::InvalidProfile)?;
     let _ = fs::remove_file(&temp);
     let mut file = fs::OpenOptions::new()

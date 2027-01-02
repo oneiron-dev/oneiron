@@ -13,9 +13,11 @@ use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 mod fork_forms;
+mod kagebunshin;
 mod team_recipe;
 
 pub use fork_forms::{ForkArgs, SpawnInput};
+pub use kagebunshin::*;
 pub use team_recipe::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +77,10 @@ pub struct ChildStart {
     pub prompt: RowKey,
     pub narrowing: Option<Narrowing>,
     pub parent: Option<Id>,
+    /// What kind of fork the child is, where its start said one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub fork_spec: Option<ForkSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +88,7 @@ pub struct SeatDescribed {
     pub outside: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeatRun {
     pub run: RunRef,
     pub id: Id,
@@ -94,6 +100,96 @@ pub struct SeatRun {
     pub wrap_at: Option<Moment>,
     pub child: Option<ChildStart>,
     pub left: Option<Vec<u8>>,
+}
+
+// Postcard has no boundary between the child and what was left, so the child cannot read its own tail here. Keep the
+// run's original bytes and append the child's spec after them, only if it has one.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "SeatRun")]
+struct SeatRunFields {
+    run: RunRef,
+    id: Id,
+    agent: Id,
+    landed: u32,
+    wakes: Vec<WakeCarried>,
+    line: Option<RowKey>,
+    recipe: Option<RowKey>,
+    wrap_at: Option<Moment>,
+    child: Option<ChildStart>,
+    left: Option<Vec<u8>>,
+}
+
+impl Serialize for SeatRun {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let spec = self.child.as_ref().map(|c| &c.fork_spec);
+        let Some(spec) = spec.filter(|spec| spec.is_some() && !to.is_human_readable()) else {
+            return SeatRunFields::serialize(self, to);
+        };
+        let child = self.child.as_ref().map(|c| {
+            let asked = (&c.need, &c.prompt, &c.narrowing);
+            (&c.definition, c.version, asked, &c.parent)
+        });
+        let wakes = (&self.wakes, &self.line, &self.recipe, self.wrap_at);
+        let head = (&self.run, &self.id, &self.agent, self.landed, wakes);
+        (head, child, &self.left, spec).serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for SeatRun {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            return SeatRunFields::deserialize(from);
+        }
+        #[derive(Deserialize)]
+        struct Child {
+            definition: Id,
+            version: u32,
+            need: Name,
+            prompt: RowKey,
+            narrowing: Option<Narrowing>,
+            parent: Option<Id>,
+        }
+        #[derive(Deserialize)]
+        struct Run {
+            run: RunRef,
+            id: Id,
+            agent: Id,
+            landed: u32,
+            wakes: Vec<WakeCarried>,
+            line: Option<RowKey>,
+            recipe: Option<RowKey>,
+            wrap_at: Option<Moment>,
+            child: Option<Child>,
+            left: Option<Vec<u8>>,
+            #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+            fork_spec: Option<ForkSpec>,
+        }
+        let run = Run::deserialize(from)?;
+        if run.fork_spec.is_some() && run.child.is_none() {
+            return Err(serde::de::Error::custom("only a child's run has a spec"));
+        }
+        let fork_spec = run.fork_spec;
+        Ok(SeatRun {
+            run: run.run,
+            id: run.id,
+            agent: run.agent,
+            landed: run.landed,
+            wakes: run.wakes,
+            line: run.line,
+            recipe: run.recipe,
+            wrap_at: run.wrap_at,
+            child: run.child.map(|c| ChildStart {
+                definition: c.definition,
+                version: c.version,
+                need: c.need,
+                prompt: c.prompt,
+                narrowing: c.narrowing,
+                parent: c.parent,
+                fork_spec,
+            }),
+            left: run.left,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

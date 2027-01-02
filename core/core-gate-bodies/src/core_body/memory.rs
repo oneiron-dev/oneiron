@@ -3146,6 +3146,37 @@ mod tests {
     use core_rows::scope::{Axis, Moment, Place};
     use core_rows::store::BlobHash;
 
+    /// A list by kind hands each row's exact version, the pin a caller names it by. The version is made of the STORED
+    /// row, its readers included, before the answer drops them: the row served no longer hashes to it.
+    #[test]
+    fn a_list_by_kind_serves_the_stored_version_of_a_row_held_to_named_readers_and_of_one_that_is_not() {
+        let (mut b, ana) = Bench::new().with_owner();
+        let place = project("garden");
+        let mut put = |text| -> RowKey {
+            b.ask(&PUT_RECORD, ana, place, &record_input(text, Source::UserStated))
+        };
+        let (open, held) = (put("beans climb"), put("the key is under the pot"));
+        let row = b.view().get(&held).unwrap();
+        let draft = core_rows::store::Draft::new(held.clone(), row.kind, row.place, row.body)
+            .with_readers(Some(core_rows::readers::Readers::named([ana.id])));
+        b.apply(ana.id, core_rows::store::Batch::new().put(draft)).unwrap();
+
+        let kind = KindSelection {
+            kind: core_memory::shapes::KIND_RECORD,
+            limit: 0,
+        };
+        let seen: Vec<SeenRow> = b.ask(&READ_BY_KIND, ana, place, &kind);
+        assert_eq!(seen.len(), 2);
+        for (key, is_held) in [(open, false), (held, true)] {
+            let stored = b.view().get(&key).unwrap();
+            assert_eq!(stored.readers.is_some(), is_held);
+            let shown = seen.iter().find(|shown| shown.key == key).unwrap();
+            assert_eq!(shown.version, stored.version());
+            assert_eq!(shown.row, stored.with_readers(None));
+            assert_eq!(shown.row.version() != shown.version, is_held);
+        }
+    }
+
     #[test]
     fn a_record_is_kept_and_read_back_by_id_kind_place_time_and_search() {
         let (mut b, ana) = Bench::new().with_owner();

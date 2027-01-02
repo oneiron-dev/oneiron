@@ -48,7 +48,7 @@ fn word_of_the_entry(vault: &mut Vault) -> Option<Name> {
 fn a_child_try_reads_its_named_definition_and_sends_its_prompt_by_reference_to_that_host() {
     let (mut vault, slot) = vault(Setup::default());
     let prompt = RowKey::new(Name::new("chat.message"), vec![0xab, 0x01]);
-    let child = ChildStart { definition: agent(), version: 1, need: Name::new("review.code"), prompt, narrowing: None, parent: None };
+    let child = ChildStart { definition: agent(), version: 1, need: Name::new("review.code"), prompt, narrowing: None, parent: None, fork_spec: None };
     let run = SeatRun { run: RunRef::Child { asker: agent(), child: agent() }, child: Some(child), ..the_try() };
     let ended: SeatEnded = vault.owner(TRY, &run, home());
     assert_eq!(ended.end, SeatEnd::Ended);

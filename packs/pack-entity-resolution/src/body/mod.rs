@@ -1,6 +1,7 @@
 //! The compiled body: the entry that hears (`lookup`), the verbs a person or a sender calls (`verbs`), and the
 //! helpers they share.
 
+mod bind_name;
 mod lookup;
 mod verbs;
 
@@ -75,6 +76,7 @@ impl CompiledBody for ResolveBody {
         match name {
             n if n == &v::HEAR => self.hear(cx, view, input, core),
             n if n == &v::READ => self.read(cx, view, self.args(name, cx, input)?, core),
+            n if n == &v::BIND_NAME => self.bind_name(cx, view, self.args(name, cx, input)?, core),
             n if n == &v::NEED => self.need(cx, view, self.args(name, cx, input)?, core),
             n if n == &v::SETTLE => self.settle(cx, view, self.args(name, cx, input)?, core),
             n if n == &v::UNSETTLE => self.unsettle(cx, view, self.args(name, cx, input)?, core),

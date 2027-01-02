@@ -4,6 +4,7 @@ use crate::bench::{NEED, Unnamed, anchored, id};
 use crate::definitions::{Patch, bytes};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::definition::ContextPatch;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
@@ -11,8 +12,10 @@ use core_pack_api::{Declaration, Version};
 use host_node::forms::Forms;
 use pack_agent_definitions::forms::VersionRef;
 use pack_agent_definitions::rules::tree::{Edit, Entry};
-use pack_agent_dispatch::fork_forms::SpawnInput;
-use pack_agent_dispatch::forms::{Narrowing, SpawnArgs, names};
+use pack_agent_dispatch::fork_forms::{ForkArgs, SpawnInput};
+use pack_agent_dispatch::forms::{
+    CareEffort, ForkSpec, HarnessWant, Narrowing, SpawnArgs, names,
+};
 use pack_agent_dispatch::verbs::SPAWN;
 use proptest::collection::vec;
 use proptest::option;
@@ -149,6 +152,42 @@ proptest! {
         let read: SpawnInput = postcard::from_bytes(&published).expect("the published bytes");
         let shown = serde_json::to_value(&read).expect("an object");
         prop_assert_eq!(spoken(shown), spoken(text));
+    }
+
+    /// A start with a spec of the fork has byte forms of its own, 6 and 7, and the same one object; without one it is
+    /// the start it was.
+    #[test]
+    fn a_fork_with_a_spec_has_forms_of_its_own(
+        launch in launches(),
+        anchor in option::of((ids(), option::of(any::<u32>()))),
+        in_context in any::<bool>(),
+        (attempt, task, effort) in (ids(), option::of(ids()), any::<bool>()),
+    ) {
+        let (_, kind, template, one_shot, need, prompt, narrowing, key) = launch.clone();
+        let want = HarnessWant {
+            model: Some("muse-ember-1.1".into()),
+            harness: None,
+            effort: effort.then_some(CareEffort::Max),
+        };
+        let spec = Box::new(ForkSpec::shadow_clone(attempt, task, want));
+        let args = ForkArgs { kind, template, one_shot, need, prompt, narrowing, id: key };
+        let context = in_context.then(|| Box::new(ContextPatch::default()));
+        let mut text = object(&launch);
+        text["fork_spec"] = json!(spec);
+        if let Some(context) = &context {
+            text["context"] = json!(context);
+        }
+        if let Some((definition, version)) = anchor {
+            text["definition"] = json!(definition);
+            text["version"] = json!(version);
+        }
+        let input = SpawnInput::WithSpec { anchor, args, context, spec };
+        let published = bytes(&input);
+        prop_assert_eq!(published[0], if anchor.is_some() { 7 } else { 6 });
+        prop_assert_eq!(at_the_door(&spoken(text.clone())), Some(published.clone()));
+        let read: SpawnInput = postcard::from_bytes(&published).expect("the published bytes");
+        prop_assert_eq!(&read, &input);
+        prop_assert_eq!(spoken(serde_json::to_value(&read).expect("an object")), spoken(text));
     }
 
     /// The start of a named definition keeps every byte it had, and its object.

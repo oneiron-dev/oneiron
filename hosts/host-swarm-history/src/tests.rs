@@ -524,6 +524,7 @@ fn carried_wake_links_only_after_the_run() {
         prompt: rowkey("skills.skill", b"prompt"),
         narrowing: None,
         parent: None,
+        fork_spec: None,
     });
     let s = project(&TimelineInputs {
         wakes: &[WakeInput {
