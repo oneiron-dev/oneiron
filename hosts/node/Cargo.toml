@@ -21,11 +21,10 @@ name = "host-node"
 test = false
 
 # The native fork supervisor (`kagebunshin serve | room-seat | probe | --print-systemd-units`), which retires the
-# Python seat watchers and `sol`. Its tests are in the library (`kagebunshin`): it is not linked again as a test.
+# Python seat watchers and `sol`. Its tests are in the library (`kagebunshin`).
 [[bin]]
 name = "kagebunshin"
 path = "src/bin/kagebunshin.rs"
-test = false
 
 [dependencies]
 anyhow = "1"
