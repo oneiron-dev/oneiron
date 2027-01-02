@@ -21,6 +21,7 @@
 
 pub mod door;
 pub mod dormancy;
+pub mod dreamer_recipe;
 pub mod drivers;
 pub mod persist;
 pub mod process;

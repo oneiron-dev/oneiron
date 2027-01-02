@@ -191,6 +191,7 @@ pub struct Cancelled {
 /// carried. A run whose end was answered needs no id here: the dispatcher's record holds
 /// it over once that try landed, and a try of the same bytes that did not land is handed the earlier answer by the
 /// core (`agent-dispatch`'s names, CHANGED-6). No vault holds a row of an earlier form: the move has not shipped.
+/// A field added since is left out of a row that does not use it, so a row written before reads as it did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub agent: Id,
@@ -204,6 +205,18 @@ pub struct AttachmentRow {
     pub ended: Option<EndedTry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<EndedTry>,
+    /// The newest scheduled occurrence that ended on this seat, by where its wake stands in the inbox. Nobody retires
+    /// the wake of a job's firing, so the seat remembers how far it has come: an occurrence up to here is offered no
+    /// more. One place, however many occurrences ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrences_to: Option<InboxPlace>,
+}
+
+/// Where a wake stands in its agent's inbox, which gives the oldest first and those of one moment by their ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct InboxPlace {
+    pub at: Moment,
+    pub wake: Id,
 }
 
 /// The try the attachment carries: the dispatcher's request (its wakes by id alone: no cause, no waker), the wakes
@@ -235,6 +248,11 @@ pub struct CarriedTry {
     pub stop_rev: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
+    /// Set for a scheduled occurrence (the `run.work` wake of a job's firing, pulled from the inbox): when its wake
+    /// was recorded. Nobody asked for such a try, so no dispatcher hears its end: the seat closes it itself, where
+    /// its result, a cancel or a detach lands, and keeps no end of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<Moment>,
 }
 
 /// An empty stream has no blob. No stream content can enter a stored answer.

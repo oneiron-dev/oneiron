@@ -53,11 +53,38 @@ pub fn dispatch() -> Dispatch {
 
 pub struct Dispatch {
     pub declaration: Declaration,
-    pending: std::sync::Mutex<Vec<(Id, WakeShown)>>,
+    pending: Inbox,
     forks: std::sync::Mutex<Vec<(Id, Id, ForkSpec)>>,
 }
 
+/// What waits in the stand-in's inbox, each wake with its agent. A test holds it to put in what no try of the
+/// dispatcher brings: the wake of a job's firing.
+pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(Id, WakeShown)>>>;
+
+/// A job fires for `agent`: its wake stands on the firing's work, as the Gate writes it, and nobody retires it.
+/// Answers the work's id and the wake's.
+pub fn fire(inbox: &Inbox, agent: Id, label: &str, at: core_pack_api::rows::scope::Moment) -> (Id, Id) {
+    let (work, wake) = (id(&format!("work {label}")), id(&format!("firing {label}")));
+    let table = Name::new("run.work");
+    let cause = Cause { row: RowKey::by_id(table.clone(), work), kind: table };
+    let shown = WakeShown {
+        wake,
+        cause,
+        class: MessageClass::FollowUp,
+        from: Some(RowKey::by_id(Name::new("memory.entity"), id("recipe"))),
+        at,
+        place: home(),
+        job: None,
+    };
+    inbox.lock().unwrap().push((agent, shown));
+    (work, wake)
+}
+
 impl Dispatch {
+    pub fn inbox_kept(&self) -> Inbox {
+        self.pending.clone()
+    }
+
     pub fn installed(self) -> Vault {
         let d = self.declaration.clone();
         let build = Build::default()

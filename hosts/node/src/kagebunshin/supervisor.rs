@@ -14,6 +14,10 @@
 //!   the attempt reads its takeaway and goes on.
 //! - **Stops of the vault.** An `alive` that answers a `stop_rev` above 0 ends the run's process group at once. The
 //!   seat hands a cancelled try out no more, so a run it let go of is asked after until its end is known.
+//! - **Scheduled occurrences.** The wake of a job's firing (`run.work`) that the seat carries is no spawn and has no
+//!   prompt: its recipe runs on a thread of its own through the Door alone ([`super::dreamer_recipe`]), with the same
+//!   lane, heartbeat, ack, result and stop as any fork. No harness is started for it and no model of this host is
+//!   asked.
 //! - **Turns** run each on their own thread and driver; their events stream back into a per-run buffer that is kept
 //!   on disk as it grows (`stream.partial`). The run id names the turn's process group: [`Supervisor::cancel_run`] is
 //!   `/stop` (`SIGTERM` → grace → `SIGKILL`).
@@ -24,6 +28,7 @@
 
 use super::door::{DoorError, DoorResult, KagebunshinDoor, actor_of};
 use super::dormancy::WoodClone;
+use super::dreamer_recipe;
 use super::drivers::{DriverFactory, TurnEvent, TurnObserver, TurnOutcome, TurnRequest, WORD_NO_HARNESS, WORD_STOPPED};
 use super::drivers::raw_api::ShadowSettle;
 use super::persist;
@@ -98,6 +103,19 @@ pub struct SupervisorConfig {
     pub dormancy: DormancyPolicy,
     /// Environment every fork's harness gets, set explicitly (door, key, binaries), never only inherited.
     pub fork_env: Vec<(String, String)>,
+    /// Where the recipe of a scheduled occurrence works, one pass for each place. A wake of the vault's clock stands
+    /// at the vault's own place, and what a recipe tends stands in the worlds: the unit names them. None named: the
+    /// recipe works at the place of its wake alone.
+    #[serde(default)]
+    pub recipe_places: Vec<Value>,
+    /// How long one step of a recipe may stay held (its send to a model has not ended, or it waits for an approval)
+    /// before its occurrence gives it up.
+    #[serde(default = "recipe_step_wait")]
+    pub recipe_step_wait: Duration,
+}
+
+fn recipe_step_wait() -> Duration {
+    dreamer_recipe::STEP_WAIT
 }
 
 impl SupervisorConfig {
@@ -118,6 +136,8 @@ impl SupervisorConfig {
             default_tuple: ModelHarnessTuple::new("muse-ember-1.1", HarnessKind::RawApiCpa, Effort::Max),
             dormancy: DormancyPolicy::default(),
             fork_env: Vec::new(),
+            recipe_places: Vec::new(),
+            recipe_step_wait: recipe_step_wait(),
         }
     }
 
@@ -133,6 +153,7 @@ impl SupervisorConfig {
         cfg.busy_poll = secs("KAGEBUNSHIN_BUSY_POLL_S", cfg.busy_poll);
         cfg.inbox_every = secs("KAGEBUNSHIN_INBOX_EVERY_S", cfg.inbox_every);
         cfg.refused_backoff = secs("KAGEBUNSHIN_REFUSED_BACKOFF_S", cfg.refused_backoff);
+        cfg.recipe_step_wait = secs("KAGEBUNSHIN_RECIPE_STEP_WAIT_S", cfg.recipe_step_wait);
         if let Some(h) = get("KAGEBUNSHIN_ATTACH_HARNESS") {
             cfg.attach_harness = h;
         }
@@ -140,6 +161,12 @@ impl SupervisorConfig {
             let effort = get("KAGEBUNSHIN_DEFAULT_EFFORT").and_then(|e| Effort::parse(&e)).unwrap_or(Effort::Max);
             cfg.default_tuple = ModelHarnessTuple::for_model(&model, effort)
                 .ok_or_else(|| format!("no harness serves {model}"))?;
+        }
+        if let Some(places) = get("KAGEBUNSHIN_RECIPE_PLACES").filter(|v| !v.is_empty()) {
+            cfg.recipe_places = serde_json::from_str::<Vec<Value>>(&places)
+                .ok()
+                .filter(|places| places.iter().all(Value::is_object))
+                .ok_or("KAGEBUNSHIN_RECIPE_PLACES is not a JSON list of places")?;
         }
         let door = need("ONEIRON_DOOR")?;
         let key = need("ONEIRON_AS")?;
@@ -220,6 +247,10 @@ pub struct ForkRecord {
     /// Its lane in the vault was settled, or refuses to be.
     #[serde(default)]
     pub lane_settled: bool,
+    /// Set for a scheduled occurrence: the work of the job's firing its wake stands on. A recipe runs it
+    /// ([`dreamer_recipe`]), never a harness.
+    #[serde(default)]
+    pub firing: Option<Value>,
 }
 
 /// One lane's fenced claim.
@@ -582,9 +613,44 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             depth: 0,
             stop_rev: 0,
             lane_settled: false,
+            firing: None,
         };
         self.state.register(record);
         self.log(&format!("run {}: a {} is asked for", short(run), archetype.wire()));
+    }
+
+    /// A scheduled occurrence the seat carries: the wake of a job's firing, which hands on its recipe's row.
+    fn register_occurrence(&mut self, run: &str, wake: &Value) {
+        let archetype = ForkArchetype::OccurrenceFork;
+        let place = wake.get("place").cloned().unwrap_or(Value::Null);
+        let record = ForkRecord {
+            run: run.into(),
+            lane: self.lane_of(run, archetype, &place),
+            archetype,
+            tuple: self.cfg.default_tuple.clone(),
+            status: ForkStatus::Queued,
+            epoch: 0,
+            attempts: 0,
+            acked: false,
+            posts: 0,
+            wake: wake.get("wake").cloned().unwrap_or(Value::Null),
+            prompt: wake.get("from").cloned().unwrap_or(Value::Null),
+            brief: None,
+            place,
+            at: wake["at"].as_i64().unwrap_or(0),
+            word: None,
+            native_ref: None,
+            group: None,
+            parked_until_ms: None,
+            wood: None,
+            fork_spec: None,
+            depth: 0,
+            stop_rev: 0,
+            lane_settled: false,
+            firing: Some(wake["cause"]["row"].clone()),
+        };
+        self.state.register(record);
+        self.log(&format!("run {}: a scheduled occurrence is carried", short(run)));
     }
 
     fn refresh_inbox(&mut self, carried: Option<&str>) -> DoorResult<()> {
@@ -592,19 +658,25 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         let wakes = self.read_inbox()?;
         let key = |w: &Value| -> (i64, String) { (w["at"].as_i64().unwrap_or(0), run_id_of(&w["wake"])) };
         let mut spawns: BTreeMap<String, Value> = BTreeMap::new();
+        // The firings of a job, by their work: the seat carries one as a try of its own, the oldest first.
+        let mut occurrences: BTreeMap<String, Value> = BTreeMap::new();
         for w in &wakes {
-            if w.pointer("/cause/kind").and_then(Value::as_str) == Some("dispatch.spawn")
-                && w.pointer("/cause/row/table").and_then(Value::as_str) == Some("dispatch.child")
-            {
-                spawns.insert(run_id_of(&w["cause"]["row"]["key"]), w.clone());
-            }
+            let kind = w.pointer("/cause/kind").and_then(Value::as_str);
+            let table = w.pointer("/cause/row/table").and_then(Value::as_str);
+            let run = || run_id_of(&w["cause"]["row"]["key"]);
+            match (kind, table) {
+                (Some("dispatch.spawn"), Some("dispatch.child")) => spawns.insert(run(), w.clone()),
+                (Some("run.work"), Some("run.work")) => occurrences.insert(run(), w.clone()),
+                _ => None,
+            };
         }
         if let Some(c) = carried {
             let known = self.state.forks.get(c);
             if known.is_none_or(|r| r.status == ForkStatus::Retired) {
-                match spawns.get(c).cloned() {
-                    Some(w) => self.register_spawn(c, &w),
-                    None => self.carried_without_spawn(c, &wakes)?,
+                match (spawns.get(c).cloned(), occurrences.get(c).cloned()) {
+                    (Some(w), _) => self.register_spawn(c, &w),
+                    (None, Some(w)) => self.register_occurrence(c, &w),
+                    (None, None) => self.carried_without_spawn(c, &wakes)?,
                 }
             }
             if let Some(floor) = spawns.get(c).map(|w| key(w)) {
@@ -662,7 +734,10 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         if let Some(r) = self.state.forks.get_mut(run) {
             r.acked = true;
         }
-        let text = format!("This harness carries dispatch.spawn alone; the run's wakes are: {}.", kinds.join(", "));
+        let text = format!(
+            "This harness carries a spawn or a scheduled occurrence alone; the run's wakes are: {}.",
+            kinds.join(", ")
+        );
         self.finish_text(run, Some(WORD_NOT_A_SPAWN), &text);
         Ok(())
     }
@@ -776,6 +851,65 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         Ok(listed.forks.into_iter().find(|f| f.child.is_some_and(|c| c.to_hex() == run)).map(|f| f.spec))
     }
 
+    /// A scheduled occurrence starts: no prompt, no definition and no harness. Its recipe runs on a thread of its own
+    /// through the Door alone, on the occurrence's own lane, here and in the vault.
+    fn start_occurrence(&mut self, run: &str, r: ForkRecord) {
+        let ids = (read_id(&self.agent()), read_id(run), read_id(&run_id_of(&r.wake)));
+        let (Some(agent), Some(work), Some(wake)) = ids else {
+            let text = "The occurrence names no agent, work and wake that read as ids: nothing was done.";
+            self.finish_text(run, Some(dreamer_recipe::WORD_RECIPE_UNREADABLE), text);
+            return;
+        };
+        let said = r.fork_spec.clone().filter(|spec| spec.anchor == ForkAnchor::Occurrence { wake_id: wake });
+        let spec = said.unwrap_or_else(|| ForkSpec::occurrence(wake, HarnessWant::default()));
+        let epoch = match self.state.claim(&r.lane, run, now_ms(), self.cfg.claim_lease.as_millis() as u64) {
+            Ok(epoch) => epoch,
+            Err(e) => {
+                self.log(&format!("run {}: its lane is held ({e:?}); waits", short(run)));
+                return;
+            }
+        };
+        let _ = persist::private_dir(&self.fork_dir(run));
+        let attempts = r.attempts + 1;
+        let occurrence = dreamer_recipe::Occurrence {
+            run: run.into(),
+            recipe: r.prompt.clone(),
+            place: r.place.clone(),
+            work_places: self.cfg.recipe_places.clone(),
+            lane: LaneClaimArgs {
+                lane: spec.lane(this_vault(), agent, work),
+                run_id: work,
+                home_term: 0,
+                fork_incarnation: attempts.into(),
+                ttl_ms: self.cfg.claim_lease.as_millis() as u64,
+                spec: Some(spec.clone()),
+            },
+            step_wait: self.cfg.recipe_step_wait,
+        };
+        let cancel = self.runs.register(run);
+        let door = Arc::clone(&self.door);
+        // A recipe streams nothing: its report is its outcome.
+        let (_, events) = mpsc::channel();
+        let handle = thread::spawn(move || dreamer_recipe::run(&*door, &occurrence, &cancel));
+        self.turns.insert(
+            run.into(),
+            Turn {
+                handle,
+                events,
+                stream: String::new(),
+                flushed: 0,
+            },
+        );
+        if let Some(st) = self.state.forks.get_mut(run) {
+            st.attempts = attempts;
+            st.status = ForkStatus::Running;
+            st.fork_spec = Some(spec);
+            st.epoch = epoch;
+        }
+        self.save();
+        self.log(&format!("run {}: its recipe started, try {attempts}, epoch {epoch}", short(run)));
+    }
+
     fn start_fork(&mut self, run: &str) -> DoorResult<()> {
         let mut r = self.state.forks.get(run).cloned().expect("registered");
         if r.stop_rev > 0 {
@@ -785,6 +919,10 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         if r.attempts >= MAX_ATTEMPTS {
             let text = format!("Cut off by restarts of the supervisor {} times; not tried again.", r.attempts);
             self.finish_text(run, Some(WORD_INTERRUPTED), &text);
+            return Ok(());
+        }
+        if r.firing.is_some() {
+            self.start_occurrence(run, r);
             return Ok(());
         }
         if r.fork_spec.is_none() && r.brief.is_none() && self.carried.as_deref() != Some(run) {
@@ -1030,6 +1168,8 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             return;
         }
         let (word, text, native) = match outcome {
+            // A recipe's report is the vault's own answers: no model of this host served it.
+            TurnOutcome::Report { text, native_ref, .. } if r.firing.is_some() => (None, text, native_ref),
             TurnOutcome::Report { text, served_model, native_ref, .. } => {
                 (None, format!("{text}\n\n[served by {served_model} through {}]", r.tuple.harness), native_ref)
             }
@@ -1113,9 +1253,26 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             if stopped || self.last_alive.get(&run).is_some_and(|t| t.elapsed() < self.cfg.heartbeat) {
                 continue;
             }
+            let result_waited = r.firing.is_some() && r.status == ForkStatus::Finished && self.post_after.contains_key(&run);
             match self.beat(&run) {
                 Ok((_, true)) => self.posted(&run, "after an approval"),
                 Err(DoorError::Refusal { word, .. }) if word == "seatattach.not_this_try" => {
+                    // A scheduled occurrence is closed where its result lands, and the seat keeps no end of it for
+                    // `alive` to tell. One whose result waited for an approval looks let go once the yes is given:
+                    // the result is asked again under its one name, and the vault's own answer says that it landed.
+                    if result_waited {
+                        match self.post(&run) {
+                            Ok(()) if self.state.forks.get(&run).is_some_and(|r| r.status == ForkStatus::Posted) => continue,
+                            // Held still: asked after again a heartbeat on.
+                            Ok(()) => {
+                                self.last_alive.insert(run.clone(), Instant::now());
+                                continue;
+                            }
+                            // The vault refuses the result itself: the try was ended another way.
+                            Err(DoorError::Refusal { .. }) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
                     self.stopped_by_the_vault(&run, 1);
                 }
                 beat => {
@@ -1451,6 +1608,7 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             depth: 0,
             stop_rev: 0,
             lane_settled: false,
+            firing: None,
         });
         self.save();
     }
@@ -1568,7 +1726,7 @@ mod tests {
     use pack_seat_attach::forms::{Alive, WakesTaken};
     use std::os::unix::process::CommandExt;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     /// F18 in the supervisor: two forks of the same Being in the same room hold two lanes at once; a second holder of
     /// one lane is refused while it lives; an overtaken epoch can neither renew nor settle.
@@ -1722,6 +1880,186 @@ echo '{"type":"result","is_error":false,"result":"The ledger has 42 rows.","sess
         // The ack and result calls are named by run: a retry is the same call.
         let calls = sup.door.calls();
         assert!(calls.iter().any(|c| c.0 == "seatattach.result" && c.2.as_deref() == Some("kagebunshin-result-run-1-0")));
+    }
+
+    /// The vault of a Dreamer's seat, scripted: the seat carries the wake of a job's firing, which hands on the recipe
+    /// `path`, until its result has landed. Answers the door, the run (the firing's work) and its wake.
+    fn vault_of_an_occurrence(results: Arc<Mutex<Vec<Value>>>, path: &'static str) -> (ScriptedDoor, String, String) {
+        vault_of_an_occurrence_but(results, path, |_, _| None)
+    }
+
+    /// The same vault, where `over` answers first what it answers at all.
+    fn vault_of_an_occurrence_but(
+        results: Arc<Mutex<Vec<Value>>>,
+        path: &'static str,
+        over: impl Fn(&str, &Value) -> Option<DoorResult<Value>> + Send + Sync + 'static,
+    ) -> (ScriptedDoor, String, String) {
+        let (agent, work, wake) = (id("the dreamer"), id("the firing's work"), id("the firing's wake"));
+        let (run, wake_hex) = (work.to_hex(), wake.to_hex());
+        let spec = ForkSpec::occurrence(wake, HarnessWant::default());
+        let lane = spec.lane(this_vault(), agent, work);
+        let fence = ClaimFence {
+            home_term: 0,
+            lane,
+            generation: 1,
+            run_id: work,
+            fork_incarnation: 1,
+            stop_rev: 0,
+            queue_rev: 0,
+            expires_at: Moment(1),
+        };
+        let landed = Arc::clone(&results);
+        let source = json!({"key": {"table": "memory.entity", "key": [7]}, "version": "v"});
+        let (carried, woken) = (run.clone(), wake_hex.clone());
+        let door = vault_but(results, &run, move |verb, args| {
+            if let Some(answer) = over(verb, args) {
+                return Some(answer);
+            }
+            Some(match verb {
+                "scope.read_rooms" => Ok(json!({"answer": "done", "output": [],
+                    "receipt": {"actor": {"kind": "Person", "id": agent}}})),
+                // The seat closes an occurrence with its result: it is carried no more.
+                "seatattach.wakes.take" if !landed.lock().unwrap().is_empty() => {
+                    ScriptedDoor::done(json!({"run": null, "wakes": [], "cursor": 1}))
+                }
+                "seatattach.wakes.take" => {
+                    ScriptedDoor::done(json!({"run": carried, "wakes": [woken], "cursor": 1, "fork_spec": spec}))
+                }
+                "dispatch.inbox" if args["cursor"] == json!([]) => ScriptedDoor::done(json!({"wakes": [
+                    {"wake": woken, "at": 5, "place": {"world": "the vault"}, "class": "FollowUp",
+                     "cause": {"kind": "run.work", "row": {"table": "run.work", "key": carried}},
+                     "from": {"table": "memory.entity", "key": "the recipe"}}], "cursor": ["next"]})),
+                "memory.read_row" => ScriptedDoor::done(json!({"row": {"body": {
+                    "kind": dreamer_recipe::RECIPE_KIND, "fields": {"path": path}}}})),
+                "setting.read" => ScriptedDoor::done(json!({"value": {"Bool": true}})),
+                "dispatch.lane.claim" => ScriptedDoor::done(json!(LaneClaimed::Claimed(fence.clone()))),
+                "dispatch.lane.settle" => ScriptedDoor::done(json!({})),
+                "extract.owed.page" => ScriptedDoor::done(json!({"spans": [{"source": source, "state": "Owed"}], "next": null})),
+                "extract.candidates" => ScriptedDoor::done(json!({
+                    "candidates": [{"source": source, "value": "rows on Sundays"}], "unread": [], "left_out": []})),
+                "consolidate.settle" => ScriptedDoor::done(json!({"round": null, "items": [
+                    {"candidate": 0, "outcome": {"NewClaim": {"claim": {"table": "memory.claim", "key": [9]}}}}]})),
+                "extract.owed.done" => ScriptedDoor::done(json!({"changed": 1, "unchanged": 0})),
+                "dreamer.pass" => ScriptedDoor::done(json!({"note": "the-note", "sources": 2})),
+                _ => return None,
+            })
+        });
+        (door, run, wake_hex)
+    }
+
+    /// Astra P1: the wake of a Dreamer job's firing is no spawn, and is not ended as one. The seat carries it, the
+    /// supervisor runs its recipe through the Door alone (no prompt, no definition, no harness, no `recall.ask`),
+    /// beats `alive`, acks once and posts the recipe's report.
+    #[test]
+    fn a_scheduled_occurrence_runs_its_recipe_through_the_door_and_posts_its_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let (door, run, wake) = vault_of_an_occurrence(Arc::clone(&results), dreamer_recipe::CONTINUOUS_FILE);
+        let mut sup = supervisor_at(dir.path(), "no harness is asked".into(), None, door);
+        sup.cfg.recipe_places = vec![json!({"world": "a world"})];
+        tick_until(&mut sup, |s| s.record(&run).is_some_and(|r| r.status == ForkStatus::Posted));
+        let r = sup.record(&run).unwrap().clone();
+        assert_eq!((r.archetype, r.word.as_deref(), r.attempts, r.epoch), (ForkArchetype::OccurrenceFork, None, 1, 1));
+        assert_eq!(r.firing, Some(json!({"table": "run.work", "key": run})));
+        assert_eq!(r.lane.anchor_kind, ClockAnchorKind::Occurrence);
+        assert!(r.fork_spec.is_some_and(|spec| spec.archetype == forms_dispatch::CloneArchetype::OccurrenceFork));
+
+        let door = &sup.door;
+        let recipe = [
+            "memory.read_row", "setting.read", "dispatch.lane.claim", "extract.owed.page", "extract.candidates",
+            "consolidate.settle", "extract.owed.done", "dreamer.pass", "dispatch.lane.settle",
+        ];
+        for verb in recipe {
+            assert_eq!(door.count(verb), 1, "{verb}: {:?}", door.verbs());
+        }
+        for verb in ["recall.ask", "agentdef.resolve", "memory.read_document_at", "dispatch.forks.list"] {
+            assert_eq!(door.count(verb), 0, "{verb}");
+        }
+        assert!(door.count("seatattach.alive") >= 1);
+        let calls = door.calls();
+        let acks: Vec<_> = calls.iter().filter(|c| c.0 == "seatattach.wakes.ack").collect();
+        assert_eq!(acks.len(), 1);
+        assert_eq!((&acks[0].1["run"], &acks[0].1["wakes"]), (&json!(run), &json!([wake])));
+        let claim: LaneClaimArgs = serde_json::from_value(calls.iter().find(|c| c.0 == "dispatch.lane.claim").unwrap().1.clone()).unwrap();
+        assert!(matches!(claim.lane.lane, LaneId::Fork(_)));
+        assert_eq!((claim.run_id.to_hex(), claim.fork_incarnation), (run.clone(), 1));
+
+        let posted = results.lock().unwrap().clone();
+        assert_eq!(posted.len(), 1);
+        assert_eq!((&posted[0]["end"], &posted[0]["streams"][0]["label"]), (&json!("Ended"), &json!("wood_clone.report")));
+        let bytes: Vec<u8> = serde_json::from_value(posted[0]["streams"][0]["bytes"].clone()).unwrap();
+        let report = String::from_utf8(bytes).unwrap();
+        assert!(report.starts_with("Takeaway: dreamer.continuous: 1 span(s) owed at 1 place(s), 1 marked done, 0 left owed;"), "{report}");
+        assert!(report.contains("note the-note") && !report.contains("served by") && !report.contains(WORD_NOT_A_SPAWN), "{report}");
+        assert_eq!(std::fs::read_to_string(sup.fork_dir(&run).join("report.md")).unwrap().trim_end(), report);
+        // Its lane here was settled, and the seat carries nothing: the supervisor is idle again.
+        assert!(sup.running().is_empty());
+        sup.tick().unwrap();
+        assert_eq!(results.lock().unwrap().len(), 1);
+    }
+
+    /// Where the Owner is asked before an agent's act, the result of an occurrence waits for his yes. The yes lets it
+    /// land, and the seat closes the occurrence there, keeping no end of it: the seat hands the run out no more and
+    /// `alive` knows no such try. That is no stop and no lost run. The supervisor asks the result again under its one
+    /// name, and the vault's answer posts it.
+    #[test]
+    fn an_occurrence_whose_result_waited_for_an_approval_is_posted_when_the_seat_lets_it_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let waited = Arc::new(AtomicBool::new(false));
+        let asked = Arc::clone(&waited);
+        let no_such_try = || DoorError::Refusal {
+            verb: "seatattach.alive".into(),
+            word: "seatattach.not_this_try".into(),
+            why: "the seat carries no such try".into(),
+            actor: None,
+        };
+        let over = move |verb: &str, _: &Value| match verb {
+            // The first asking is held; the yes is given at once, and the held result lands in the vault.
+            "seatattach.result" if !asked.swap(true, Ordering::SeqCst) => Some(Err(DoorError::Held(verb.into()))),
+            "seatattach.wakes.take" if asked.load(Ordering::SeqCst) => Some(ScriptedDoor::done(json!({"run": null, "wakes": [], "cursor": 1}))),
+            "seatattach.alive" if asked.load(Ordering::SeqCst) => Some(Err(no_such_try())),
+            _ => None,
+        };
+        let (door, run, _) = vault_of_an_occurrence_but(Arc::clone(&results), dreamer_recipe::CONTINUOUS_FILE, over);
+        let mut sup = supervisor_at(dir.path(), "no harness is asked".into(), None, door);
+        tick_until(&mut sup, |s| s.record(&run).is_some_and(|r| r.status == ForkStatus::Posted));
+        let r = sup.record(&run).unwrap().clone();
+        assert_eq!((r.word.as_deref(), r.stop_rev, r.posts), (None, 0, 0), "{:?}", sup.said);
+        assert!(waited.load(Ordering::SeqCst));
+        assert!(!sup.said.iter().any(|line| line.contains("stopped in the vault") || line.contains("dropped")), "{:?}", sup.said);
+        // Asked twice under one name: the held asking, and the one the vault answered.
+        let calls = sup.door.calls();
+        let names: Vec<_> = calls.iter().filter(|c| c.0 == "seatattach.result").map(|c| c.2.clone()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[0].is_some() && names[0] == names[1], "{names:?}");
+        assert_eq!(results.lock().unwrap().len(), 1);
+        // And it stays so: the run is not listed, and nothing of it is dropped or asked again.
+        for _ in 0..(MISSES_TO_RETIRE + 2) {
+            thread::sleep(sup.cfg.inbox_every);
+            sup.tick().unwrap();
+        }
+        assert_eq!(sup.record(&run).map(|r| r.status), Some(ForkStatus::Posted));
+        assert_eq!(sup.door.count("seatattach.result"), 2);
+    }
+
+    /// A wake that hands on a recipe off the list ends as a failure of its own word: the occurrence is acked and
+    /// answered so that the seat moves on, and no step of any recipe was called.
+    #[test]
+    fn an_occurrence_of_a_recipe_off_the_list_fails_closed_and_is_still_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let (door, run, _) = vault_of_an_occurrence(Arc::clone(&results), "recipes/night.md");
+        let mut sup = supervisor_at(dir.path(), "no harness is asked".into(), None, door);
+        tick_until(&mut sup, |s| s.record(&run).is_some_and(|r| r.status == ForkStatus::Posted));
+        assert_eq!(sup.record(&run).unwrap().word.as_deref(), Some(dreamer_recipe::WORD_UNKNOWN_RECIPE));
+        let posted = results.lock().unwrap().clone();
+        assert_eq!(posted[0]["end"], json!({"Failed": {"word": dreamer_recipe::WORD_UNKNOWN_RECIPE}}));
+        assert_eq!(posted[0]["streams"][0]["label"], "wood_clone.failure");
+        assert_eq!(sup.door.count("seatattach.wakes.ack"), 1);
+        for verb in ["setting.read", "dispatch.lane.claim", "extract.owed.page", "consolidate.settle", "dreamer.pass", "recall.ask"] {
+            assert_eq!(sup.door.count(verb), 0, "{verb}");
+        }
     }
 
     /// `/stop` mid-turn by run id: the turn's whole process group ends (a grandchild that ignores SIGTERM included),
@@ -2015,6 +2353,7 @@ sleep 60"#,
             depth: 0,
             stop_rev: 0,
             lane_settled: false,
+            firing: None,
         });
         let path = state_dir.join("kagebunshin-state.json");
         persist::save_json(&path, &state).unwrap();

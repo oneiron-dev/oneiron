@@ -2,8 +2,8 @@
 //! of an attachment row (attach, hand-over, ack, result, detach), so one property drives them in any order.
 
 use crate::forms::{
-    Acked, AttachmentRow, Cancelled, CarriedTry, EndedTry, HarnessEnd, MarkedEnd, RunRef, SeatEnd,
-    SeatRun, StreamMark,
+    Acked, AttachmentRow, Cancelled, CarriedTry, EndedTry, ForkSpec, HarnessEnd, HarnessWant,
+    InboxPlace, MarkedEnd, RunRef, SeatEnd, SeatRun, StreamMark,
 };
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
@@ -86,7 +86,7 @@ pub fn attach(stored: Option<&AttachmentRow>, agent: Id, by: Id, harness: String
             }
             Ok(row)
         }
-        None => Ok(AttachmentRow { agent, by, harness, place, attached: true, at, handed: 0, carried: None, ended: None, unanswered: Vec::new() }),
+        None => Ok(AttachmentRow { agent, by, harness, place, attached: true, at, handed: 0, carried: None, ended: None, unanswered: Vec::new(), occurrences_to: None }),
     }
 }
 
@@ -111,9 +111,57 @@ fn close(a: &mut AttachmentRow, c: CarriedTry, end: SeatEnd, landed: u32) -> End
 /// it, and never dropped: `hand_over` carries a new run only while the kept ends and the carried try stay within
 /// `seatattach.ended_kept`, so this push keeps the row within it too.
 fn close_unanswered(a: &mut AttachmentRow, c: CarriedTry) {
+    if c.occurrence.is_some() {
+        return close_occurrence(a, c);
+    }
     let end = c.end.as_ref().map_or(SeatEnd::Failed { word: words::SEAT_GONE }, harness_end);
     let e = close(a, c, end, 0);
     a.unanswered.push(e);
+}
+
+/// The try of a scheduled occurrence, as the seat carries it from the wake of a job's firing: its id is the firing's
+/// work, its one wake is that wake, and it says by itself which fork it is (an occurrence fork on that wake) and the
+/// lane that fork is driven on. `at`: when the wake was recorded.
+pub fn occurrence(agent: Id, work: Id, wake: Id, at: Moment) -> CarriedTry {
+    let spec = ForkSpec::occurrence(wake, HarnessWant::default());
+    let lane_key = Some(spec.lane(forms_dispatch::this_vault(), agent, work));
+    CarriedTry {
+        run: None,
+        id: work,
+        wakes: vec![wake],
+        taken: BTreeSet::new(),
+        last_call: at,
+        end: None,
+        streams: Vec::new(),
+        wrap_at: None,
+        fork_spec: Some(spec),
+        lane_key,
+        stop_rev: 0,
+        stop_reason: None,
+        occurrence: Some(at),
+    }
+}
+
+/// True when the seat has an occurrence at `place` behind it: one that ended here, or an older one.
+pub fn occurrence_is_behind(a: &AttachmentRow, place: InboxPlace) -> bool {
+    a.occurrences_to.is_some_and(|to| place <= to)
+}
+
+/// A scheduled occurrence is closed by the seat itself, and no end of it is kept: nobody asked for it, so no try of
+/// a dispatcher comes to hear one, and what it did stands in the vault. Its wake stays in the inbox for good, so the
+/// seat moves on past it (`occurrences_to`) and never carries it again.
+fn close_occurrence(a: &mut AttachmentRow, c: CarriedTry) {
+    a.handed += c.wakes.len() as u64;
+    if let (Some(at), Some(&wake)) = (c.occurrence, c.wakes.first()) {
+        a.occurrences_to = a.occurrences_to.max(Some(InboxPlace { at, wake }));
+    }
+}
+
+/// An occurrence that has its end is carried no longer.
+fn close_an_ended_occurrence(a: &mut AttachmentRow) {
+    if let Some(c) = a.carried.take_if(|c| c.occurrence.is_some() && c.end.is_some()) {
+        close_occurrence(a, c);
+    }
 }
 
 /// True when the try's run has passed its own end (`wrap_at`) with no result. It stops only what KEEPS the try
@@ -194,7 +242,7 @@ pub fn ack(a: &mut AttachmentRow, run: &Id, wakes: &[Id], at: Moment) -> Result<
 }
 
 /// The first result ends the try (the lease runs no more) and keeps each stream's mark, no byte; answers whether it
-/// was the first (a repeat changes nothing).
+/// was the first (a repeat changes nothing). A scheduled occurrence is closed with it: there is no such try after.
 pub fn result(
     a: &mut AttachmentRow,
     run: &Id,
@@ -210,11 +258,13 @@ pub fn result(
     // A row of the pack's own table holds no word of content (DISP-N2 for a stream that used a secret).
     c.streams = streams.to_vec();
     c.last_call = at;
+    close_an_ended_occurrence(a);
     Ok(true)
 }
 
 /// A cancel of the carried try, and whether the row changed: it ends with [`words::CANCELLED`], with no stream, and
-/// counts its stop. A try that ended by itself keeps its own end, and a repeat changes nothing.
+/// counts its stop. A try that ended by itself keeps its own end, and a repeat changes nothing. A scheduled
+/// occurrence is closed with it: its harness hears the stop as "no such try".
 pub fn cancel(
     a: &mut AttachmentRow,
     run: &Id,
@@ -235,7 +285,9 @@ pub fn cancel(
     c.stop_rev += 1;
     c.stop_reason = Some(reason).filter(|reason| !reason.trim().is_empty());
     c.last_call = at;
-    Ok((said(true, c.stop_rev), true))
+    let stop_rev = c.stop_rev;
+    close_an_ended_occurrence(a);
+    Ok((said(true, stop_rev), true))
 }
 
 /// The answer of `dispatch.seat.run` for `request`, and whether the row changed. `last_alive` is
@@ -286,6 +338,12 @@ pub fn hand_over(
         let last_call = last_alive.map_or(c.last_call, |t| t.max(c.last_call));
         c.end.is_none() && (gone(last_call, at, lease) || past_wrap(c, at))
     };
+    // An occurrence whose harness went away holds the seat no longer, and leaves no end to be kept.
+    if a.attached
+        && let Some(c) = a.carried.take_if(|c| c.occurrence.is_some() && lapsed(c))
+    {
+        close_occurrence(a, c);
+    }
     match a.carried.take() {
         Some(c) if c.id == request.id => {
             let end = match &c.end {
@@ -342,6 +400,7 @@ pub fn hand_over(
                 lane_key,
                 stop_rev: 0,
                 stop_reason: None,
+                occurrence: None,
             });
             Ok((parked, true))
         }

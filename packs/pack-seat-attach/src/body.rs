@@ -3,7 +3,7 @@
 
 use crate::forms::{
     AckArgs, AgentArgs, Alive, AliveArgs, AttachArgs, Attached, AttachmentRow, CancelArgs,
-    CarriedTry, Detached, ForkSpec, LaneKey, REASON_MAX_BYTES, ResultArgs, ResultTaken, SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted,
+    CarriedTry, Detached, ForkSpec, InboxPlace, LaneKey, REASON_MAX_BYTES, ResultArgs, ResultTaken, SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted,
     SeatRun, StreamLeft, StreamMark, TakeArgs, WakesTaken,
 };
 use crate::{declaration, keys, kinds, lease, outside, verbs, words};
@@ -16,7 +16,7 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     Pin, ReadLogged, read_input,
 };
-use forms_dispatch::{ForksListArgs, ForksListed, InboxArgs, InboxShown};
+use forms_dispatch::{ForksListArgs, ForksListed, InboxArgs, InboxShown, WakeShown};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,9 +199,29 @@ fn ended_kept(cx: &ActContext) -> usize {
     })
 }
 
+/// What the inbox holds that a harness carries without a hand-over of the dispatcher: a child somebody spawned, and a
+/// scheduled occurrence (the wake of a job's firing, which stands on the firing's work).
+enum Waiting {
+    Child,
+    Occurrence,
+}
+
+impl Waiting {
+    fn of(wake: &WakeShown) -> Option<Self> {
+        match (wake.cause.kind.as_str(), wake.cause.row.table.as_str()) {
+            ("dispatch.spawn", "dispatch.child") => Some(Self::Child),
+            ("run.work", "run.work") => Some(Self::Occurrence),
+            _ => None,
+        }
+    }
+}
+
 /// A bound child fill cannot write rows. Dispatch retires its spawn wake in
 /// the same commit that hears its end. Check every page before pruning, even
 /// wakes too old to offer on this attachment. Only the harness reads the inbox.
+///
+/// A scheduled occurrence is offered with the children, the oldest of both first. Nobody retires its wake, so it is
+/// offered from the attachment's own mark on (`occurrences_to`), and its try is closed by the seat (`lease`).
 fn prune_and_find_child(
     core: &dyn CoreCalls,
     a: &mut AttachmentRow,
@@ -229,19 +249,27 @@ fn prune_and_find_child(
             break;
         }
         for w in page.wakes {
-            if w.cause.kind.as_str() != "dispatch.spawn"
-                || w.cause.row.table.as_str() != "dispatch.child"
-            {
-                continue;
-            }
-            let id = Id::from_stored(&w.cause.row.key).ok_or_else(lease::not_this_try)?;
-            pending.insert(id);
-            if first.is_none()
-                && w.place.is_inside(&a.place)
-                && w.at >= a.at
-                && !lease::has_ended(a, id)
-            {
-                first = Some((id, w.wake, w.at));
+            let offered = w.place.is_inside(&a.place) && w.at >= a.at;
+            match Waiting::of(&w) {
+                None => {}
+                Some(Waiting::Child) => {
+                    let id = Id::from_stored(&w.cause.row.key).ok_or_else(lease::not_this_try)?;
+                    pending.insert(id);
+                    if first.is_none() && offered && !lease::has_ended(a, id) {
+                        first = Some((id, w.wake, w.at, Waiting::Child));
+                    }
+                }
+                Some(Waiting::Occurrence) => {
+                    // Whoever may wake the agent wrote this cause: one that names no work is no occurrence, and
+                    // never a reason to refuse the harness.
+                    let Some(id) = Id::from_stored(&w.cause.row.key) else {
+                        continue;
+                    };
+                    let place = InboxPlace { at: w.at, wake: w.wake };
+                    if first.is_none() && offered && !lease::occurrence_is_behind(a, place) {
+                        first = Some((id, w.wake, w.at, Waiting::Occurrence));
+                    }
+                }
             }
         }
         args.cursor = page.cursor;
@@ -250,7 +278,7 @@ fn prune_and_find_child(
     a.unanswered.retain(|e| !e.child || pending.contains(&e.id));
     let mut pruned = a.unanswered.len() != before;
     if let Some(c) = &a.carried {
-        if c.run.is_some() || pending.contains(&c.id) {
+        if c.run.is_some() || c.occurrence.is_some() || pending.contains(&c.id) {
             return Ok((None, pruned));
         }
         // Dispatch heard the child's result (or its lease expired at the port).
@@ -258,21 +286,26 @@ fn prune_and_find_child(
         a.carried = None;
         pruned = true;
     }
-    let fork = first.and_then(|(id, ..)| own_fork(core, a.agent, id));
-    let (fork_spec, lane_key) = fork.unzip();
-    let next = first.map(|(id, wake, at)| CarriedTry {
-        run: None,
-        id,
-        wakes: vec![wake],
-        taken: Default::default(),
-        last_call: at,
-        end: None,
-        streams: Vec::new(),
-        wrap_at: None,
-        fork_spec,
-        lane_key,
-        stop_rev: 0,
-        stop_reason: None,
+    let next = first.map(|(id, wake, at, waiting)| match waiting {
+        Waiting::Occurrence => lease::occurrence(a.agent, id, wake, at),
+        Waiting::Child => {
+            let (fork_spec, lane_key) = own_fork(core, a.agent, id).unzip();
+            CarriedTry {
+                run: None,
+                id,
+                wakes: vec![wake],
+                taken: Default::default(),
+                last_call: at,
+                end: None,
+                streams: Vec::new(),
+                wrap_at: None,
+                fork_spec,
+                lane_key,
+                stop_rev: 0,
+                stop_reason: None,
+                occurrence: None,
+            }
+        }
     });
     Ok((next, pruned))
 }
@@ -537,7 +570,8 @@ impl SeatAttach {
             .as_ref()
             .filter(|c| c.id == args.run)
             .ok_or_else(lease::not_this_try)?;
-        let marks = if carried.end.is_none() {
+        // A scheduled occurrence keeps no end, so nothing of what it left is staged.
+        let marks = if carried.end.is_none() && carried.occurrence.is_none() {
             args.streams
                 .into_iter()
                 .map(|s| stage(core, s))
