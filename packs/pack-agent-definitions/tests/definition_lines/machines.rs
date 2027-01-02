@@ -8,7 +8,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{Change, Op, RowKey};
 use pack_agent_definitions::definition_forms::{
     CutSeen, Patch, ResolveAnswer, ResolveInput, Resolved,
 };
@@ -17,9 +17,10 @@ use pack_agent_definitions::forms::{
     VersionRef,
 };
 use pack_agent_definitions::rules::tree::Entry;
-use pack_agent_definitions::{verbs, version_key, words};
+use pack_agent_definitions::{kinds, verbs, version_key, words};
 use proofs_host::{LetIn, Vault, refused};
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 fn peer(here: &mut Vault) -> Vault {
     let mut copy = here.pair_a_second_machine();
@@ -675,6 +676,68 @@ fn of_two_saves_that_changed_nothing_a_resident_is_told_of_the_one_it_was_bound_
             assert_eq!(all_cuts(v, &two.ours, two.first)[0].cut, all[0].cut);
             told_of_its_own_save(v, &two.bound, &two.theirs, second, &own);
             assert_eq!(own.saved_by, two.ours.person.0);
+        }
+    }
+}
+
+/// The rows of the saves of every definition.
+fn saves_of(v: &mut Vault) -> BTreeSet<RowKey> {
+    let rows = v.rows_and_reopen().into_iter().map(|(key, _)| key);
+    rows.filter(|key| key.table == kinds::VERSION).collect()
+}
+
+/// Where the row of the save a resident was bound on is not here and one made beside it is, under the same number, the
+/// resident is told of none: not by whom, nor when, the other was saved.
+#[test]
+fn a_resident_whose_own_save_is_not_here_is_not_told_of_the_one_made_beside_it() {
+    let [once, north] = at_first();
+    let twice = entry("how", "count them twice");
+    let south = entry("where", "at the south shore");
+    let apart = [[once, south], [twice, north]];
+    for [ours, theirs] in [apart, [at_first(), at_first()]] {
+        for forked in [false, true] {
+            let mut two = TwoSaves::of(&at_first(), &ours, &theirs);
+            let (here, there, second) = (&mut two.here, &mut two.there, two.second);
+            let own = &saves_of(here) - &saves_of(there);
+            let own = own.first().expect("the save of this machine").clone();
+            let made = if forked {
+                let patch = Patch {
+                    pin: true,
+                    ..following(second)
+                };
+                save(here, None, &partial(None, "Forked counter", patch)).made
+            } else {
+                second
+            };
+            two.bound.bound_to(here, made);
+            here.exchange_with(there);
+            let told = two.bound.get(here, second.definition, None);
+            assert_eq!(told.saved_by, two.ours.person.0);
+
+            here.close();
+            {
+                let (_store, mut writer) = here.machine.closed_store_with_writer();
+                let gone = Change {
+                    expects: vec![],
+                    ops: vec![Op::Delete { key: own }],
+                };
+                writer.apply(gone).expect("the row of the save goes");
+            }
+            here.reopen();
+            for version in [None, Some(second.version)] {
+                let args = GetArgs {
+                    definition: second.definition,
+                    version,
+                };
+                let who = two.bound.resident.key;
+                let answer = here.call_as(&who, verbs::GET, &args, two.bound.project);
+                let said = refused(answer).word;
+                assert_eq!(said, words::NO_SUCH_DEFINITION, "{version:?} {forked}");
+            }
+            assert!(two.bound.cuts(here, second).is_empty());
+            // Who reads at the vault is told of the one that is here.
+            let now = get(here, Some(&two.ours), second.definition, None);
+            assert_eq!(now.saved_by, two.theirs.person.0);
         }
     }
 }

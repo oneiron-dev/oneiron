@@ -417,20 +417,22 @@ impl<'a> Reads<'a> {
     }
 
     /// Who saved what was read of a label, and when: of several saves the last. To an agent that is given the cut it is
-    /// bound to, of the definition it was made from or of one that stands on, the save it was bound on.
+    /// bound to, of the definition it was made from or of one that stands on, the save it was bound on; where no row of
+    /// that save is here, the read is refused, and nothing is told of a save made beside it.
     fn saved(&self, stands: &Stands, read: &Link) -> Result<(Id, Moment), Refusal> {
         let made = &read.exact.version;
         let when = |save: &&VersionRow| (save.saved_at, save.act);
         // Who reads the definition as it stands is told of all that was saved, bound to it or not.
         let as_it_stands = read.followed && self.is_live(&made.definition);
         let bound = (!as_it_stands).then(|| self.bound(made)).flatten();
-        let bound = bound.filter(|bound| bound.exact == read.exact);
-        let of_the_bound = bound.and_then(|bound| {
+        let bound = bound.filter(|bound| bound.exact == read.exact && bound.exact.cut.is_some());
+        if let Some(bound) = bound {
             let saves = stands.under(made.version);
-            saves.filter(|save| bound.is_of(save)).max_by_key(when)
-        });
-        let last = of_the_bound.or_else(|| stands.under(made.version).max_by_key(when));
-        if let Some(save) = last {
+            let own = saves.filter(|save| bound.is_of(save)).max_by_key(when);
+            let own = own.ok_or_else(|| no_such_definition(&made.definition))?;
+            return Ok((own.saved_by, own.saved_at));
+        }
+        if let Some(save) = stands.under(made.version).max_by_key(when) {
             return Ok((save.saved_by, save.saved_at));
         }
         let form = legacy::form(self, made)?;

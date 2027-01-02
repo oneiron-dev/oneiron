@@ -217,7 +217,8 @@ output, an import), and a fetched definition is `Source::Imported`.
   and a later save are not shown, and not one row of them is given to the pack's body. So every read answers it that
   cut, the one that names no version too, and `Cuts` tells it of its own save alone. The same holds for the versions its
   own stands on: who saved them, and when, is told of the save it was bound on. Two saves that changed nothing have one
-  cut, so the `made` row keeps the acts of its saves too (`MadeRow::saves`). Who may read the document in Memory reads
+  cut, so the `made` row keeps the acts of its saves too (`MadeRow::saves`). Where the row of that save is not here, the
+  read is refused and the save made beside it is not told in its place. Who may read the document in Memory reads
   all of it, as before.
 - TWO SAVES OF ONE VERSION on two machines are joined entry by entry, and inside one entry word by word: what either
   took out is out, what either put in is in. A list (models with their names, connectors, skills, verbs, places) is one
