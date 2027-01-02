@@ -344,23 +344,26 @@ impl CodeWeave {
             return Err(WeaveError::NotFastForward);
         }
         let pushed = self.read_push(bare, old, new)?;
-        // A new file of the vault's own that no commit holds yet, where the push puts one: neither may hide the other.
+        let push_touched_paths = self.push_touched_paths(&pushed, act)?;
         let held = self
             .head()
             .map(|head| self.frontier(head))
             .transpose()?
             .map(|head| head.entries)
             .unwrap_or_default();
-        // One that a later commit takes away again is no exception: its path is settled all the same.
-        if let Some(path) = self.live().keys().find(|path| {
-            let brings = |commit: &Pushed| commit.files.contains_key(*path);
-            !held.contains_key(*path) && pushed.iter().any(brings)
-        }) {
+        // A new file of the vault's own that no commit holds yet, where the push touches its path: neither may hide the
+        // other. A file that a later commit takes away again, or a merge of an older commit leaves out, is no
+        // exception: its path is settled all the same.
+        if let Some(path) = self
+            .live()
+            .keys()
+            .find(|path| !held.contains_key(*path) && push_touched_paths.contains(*path))
+        {
             return Err(WeaveError::PathTaken(path.clone()));
         }
         let mut landed = Landed::default();
         let mut touched = Touched {
-            opened: self.opened_over(&held, bare, &pushed, act)?,
+            opened: self.opened_over(&held, bare, &pushed, &push_touched_paths, act)?,
             ..Touched::default()
         };
         for commit in &pushed {
@@ -370,21 +373,87 @@ impl CodeWeave {
         let Some(tip) = landed.frontiers.last().copied() else {
             return Ok(landed);
         };
+        // What is settled is what was asked about before the first operation, and no path more.
+        debug_assert!(
+            touched.paths.is_subset(&push_touched_paths),
+            "a path landed that nobody asked about"
+        );
+        if let Some(path) = touched.paths.difference(&push_touched_paths).next() {
+            return Err(WeaveError::PathTaken(path.clone()));
+        }
         let entries = self.frontier(tip)?.entries;
         self.settle(&entries, &touched.files, Some(&touched.paths), act)?;
         self.move_head(tip, None, Vec::new(), act)?;
         Ok(landed)
     }
 
+    /// Every path the landing of `pushed` will touch, by the rule [`CodeWeave::land_commit`] itself lands by
+    /// ([`CodeWeave::compared`]), asked before the first operation. A pushed commit has no entries yet, but where
+    /// nothing touched a path so far, what it holds there is the very entry its parents hold; a path once touched is
+    /// left out of its side and stays in the answer.
+    fn push_touched_paths(&mut self, pushed: &[Pushed], act: &Act) -> Woven<BTreeSet<String>> {
+        let mut sides = BTreeMap::<GitOid, BTreeMap<String, Entry>>::new();
+        let mut push_touched_paths = BTreeSet::new();
+        for commit in pushed {
+            for parent in &commit.parents {
+                if !sides.contains_key(parent) {
+                    let held = self
+                        .frontier_of(*parent)
+                        .ok_or(WeaveError::UnknownParent(*parent))?;
+                    sides.insert(*parent, self.frontier(held)?.entries);
+                }
+            }
+            let before: Vec<_> = commit.parents.iter().map(|oid| &sides[oid]).collect();
+            let (unchanged, paths) = self.compared(&commit.files, &before, act)?;
+            push_touched_paths.extend(paths);
+            sides.insert(commit.oid, unchanged);
+        }
+        Ok(push_touched_paths)
+    }
+
+    /// The files of a commit that stand as every parent holds them, and the paths the commit touches: each it has
+    /// where not every parent holds the same file at the same version, and each a parent holds and it has not.
+    fn compared(
+        &mut self,
+        files: &BTreeMap<String, TreeEntry>,
+        before: &[&BTreeMap<String, Entry>],
+        act: &Act,
+    ) -> Woven<(BTreeMap<String, Entry>, BTreeSet<String>)> {
+        let mut unchanged = BTreeMap::new();
+        let mut paths: BTreeSet<String> = before
+            .iter()
+            .flat_map(|side| side.keys())
+            .filter(|path| !files.contains_key(*path))
+            .cloned()
+            .collect();
+        for (path, file) in files {
+            match before.first().and_then(|first| first.get(path)) {
+                // Every parent holds the same file at the same version: nothing to join.
+                Some(entry)
+                    if before.iter().all(|side| side.get(path) == Some(entry))
+                        && entry.mode() == file.mode
+                        && self.blob_oid(entry, act)? == file.oid =>
+                {
+                    unchanged.insert(path.clone(), entry.clone());
+                }
+                _ => {
+                    paths.insert(path.clone());
+                }
+            }
+        }
+        Ok((unchanged, paths))
+    }
+
     /// The documents a writer of the vault opened for files the head holds as bytes and has not committed: the first
     /// edit of such a file opens one. What is pushed to its path joins the document where it reads as the head does.
     /// Anything else a writer left at a path of the head has nothing to join: bytes, a document that never read so, one
-    /// the pushed commits leave no room for. A push that reaches it is refused, for neither may hide the other.
+    /// the pushed commits leave no room for. A push that touches its path is refused, for neither may hide the other.
     fn opened_over(
         &mut self,
         held: &BTreeMap<String, Entry>,
         bare: &Path,
         pushed: &[Pushed],
+        push_touched_paths: &BTreeSet<String>,
         act: &Act,
     ) -> Woven<BTreeMap<String, Opened>> {
         let mut opened = BTreeMap::new();
@@ -397,16 +466,15 @@ impl CodeWeave {
             else {
                 continue;
             };
+            let Live::Document { file, .. } = live else {
+                if push_touched_paths.contains(path) {
+                    return Err(WeaveError::PathTaken(path.clone()));
+                }
+                continue;
+            };
             let stands = TreeEntry {
                 mode: entry.mode(),
                 oid: self.blob_oid(entry, act)?,
-            };
-            let Live::Document { file, .. } = live else {
-                let same = |commit: &Pushed| commit.files.get(path) == Some(&stands);
-                if pushed.iter().all(same) {
-                    continue;
-                }
-                return Err(WeaveError::PathTaken(path.clone()));
             };
             let put: Vec<TreeEntry> = pushed
                 .iter()
@@ -426,8 +494,6 @@ impl CodeWeave {
                 Entry::Bytes { .. } => self.first_read_as(file, entry.hash())?,
                 Entry::Document { .. } => None,
             };
-            let has = |commit: &Pushed| commit.files.contains_key(path);
-            let comes_back = pushed.last().is_some_and(has) && !pushed.iter().all(has);
             match version {
                 Some(version) if texts && self.keeps_opened(bare, path, entry, pushed)? => {
                     let over = entry.clone();
@@ -440,7 +506,7 @@ impl CodeWeave {
                         },
                     );
                 }
-                None if put.is_empty() && !comes_back => {}
+                None if !push_touched_paths.contains(path) => {}
                 _ => return Err(WeaveError::PathTaken(path.clone())),
             }
         }
@@ -636,20 +702,14 @@ impl CodeWeave {
         let first = before.first().unwrap_or(&empty);
 
         // What stands unchanged, first.
-        let (mut entries, mut changed) = (BTreeMap::new(), Vec::new());
-        for (path, file) in &commit.files {
-            match first.get(path) {
-                // Every parent holds the same file at the same version: nothing to join.
-                Some(entry)
-                    if before.iter().all(|side| side.get(path) == Some(entry))
-                        && entry.mode() == file.mode
-                        && self.blob_oid(entry, act)? == file.oid =>
-                {
-                    entries.insert(path.clone(), entry.clone());
-                }
-                _ => changed.push((path, *file)),
-            }
-        }
+        let sides: Vec<_> = before.iter().collect();
+        let (mut entries, paths) = self.compared(&commit.files, &sides, act)?;
+        let changed: Vec<(&String, TreeEntry)> = commit
+            .files
+            .iter()
+            .filter(|(path, _)| paths.contains(*path))
+            .map(|(path, file)| (path, *file))
+            .collect();
         let gone: Vec<(&String, &Entry)> = first
             .iter()
             .filter(|(path, _)| !commit.files.contains_key(*path))
@@ -673,11 +733,7 @@ impl CodeWeave {
         touched
             .files
             .extend(gone.iter().filter_map(|(_, entry)| entry.file()));
-        touched.paths.extend(
-            gone.iter()
-                .map(|(path, _)| (*path).clone())
-                .chain(changed.iter().map(|(path, _)| (*path).clone())),
-        );
+        touched.paths.extend(paths);
         // A merge may keep one file at two paths. Its document stays at the path the first parent holds it at, or else
         // at the first path that takes it, and the other path opens a document of its own. One the vault opened stays
         // where any parent has it, and only else is at the path it was opened for.

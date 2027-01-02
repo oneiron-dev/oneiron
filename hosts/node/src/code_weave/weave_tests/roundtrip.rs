@@ -660,6 +660,119 @@ fn code_weave_a_push_that_adds_a_path_and_takes_it_away_again_is_refused_where_t
     assert_eq!(live_bytes(&weave, "new.bin"), mine);
 }
 
+/// A vault of two commits, exported, and a clone of it to push from: what `path` holds in the first and in the second,
+/// the head. `brought_in`: as bytes, text or not.
+fn of_two_commits(
+    root: &Path,
+    path: &str,
+    holds: [Option<&[u8]>; 2],
+    brought_in: bool,
+) -> (CodeWeave, PathBuf, PathBuf, GitOid) {
+    let mut weave = vault();
+    weave
+        .write_file(
+            "other.txt",
+            MODE_FILE,
+            b"other\n",
+            &agent("ada", "other", 1),
+        )
+        .unwrap();
+    let mut tip = None;
+    for (bytes, at) in holds.into_iter().zip(2..) {
+        let act = person("olga", "a commit", at);
+        if weave.live().contains_key(path) {
+            weave.delete(path, &act).unwrap();
+        }
+        match bytes {
+            Some(bytes) if brought_in => weave.bring_in([(path, MODE_FILE, bytes)], &act).unwrap(),
+            Some(bytes) => weave.write_file(path, MODE_FILE, bytes, &act).unwrap(),
+            None => {}
+        }
+        tip = Some(weave.commit("a commit", Some(id("green")), &act).unwrap());
+    }
+    let (bare, clone, old) = exported(&mut weave, tip.unwrap(), root, "w");
+    (weave, bare, clone, old)
+}
+
+/// The peer merges the head into the commit before it, with no fast-forward: one commit whose first parent is the older
+/// one, whose second is the head, and whose tree is the head's.
+fn merge_the_head_into_its_parent(work: &Path) {
+    peer(work, &["checkout", "-q", "--detach", "main~1"]);
+    peer(work, &["merge", "-q", "--no-ff", "-m", "both", "main"]);
+    assert_eq!(
+        peer(work, &["rev-parse", "HEAD^@", "HEAD^{tree}"]),
+        peer(work, &["rev-parse", "main~1", "main", "main^{tree}"])
+    );
+}
+
+#[test]
+fn code_weave_a_merge_of_the_head_into_an_older_commit_is_refused_where_the_vault_put_other_bytes()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let holds = [Some(b"\x00first".as_slice()), Some(b"\x00second")];
+    let (mut weave, bare, work, old) = of_two_commits(tmp.path(), "p.bin", holds, true);
+    let mine = b"\x00of the vault".as_slice();
+    weave
+        .write_file("p.bin", MODE_FILE, mine, &agent("ada", "mine", 5))
+        .unwrap();
+    merge_the_head_into_its_parent(&work);
+    let weave = refused(weave, &bare, &work, old, "p.bin");
+    assert_eq!(live_bytes(&weave, "p.bin"), mine);
+}
+
+#[test]
+fn code_weave_a_merge_of_the_head_into_an_older_commit_is_refused_where_the_vault_has_a_new_file_the_head_deleted()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let holds = [Some(b"\x00first".as_slice()), None];
+    let (mut weave, bare, work, old) = of_two_commits(tmp.path(), "p.bin", holds, true);
+    let mine = b"\x00of the vault".as_slice();
+    weave
+        .write_file("p.bin", MODE_FILE, mine, &agent("ada", "mine", 5))
+        .unwrap();
+    merge_the_head_into_its_parent(&work);
+    let weave = refused(weave, &bare, &work, old, "p.bin");
+    assert_eq!(live_bytes(&weave, "p.bin"), mine);
+}
+
+#[test]
+fn code_weave_a_merge_of_the_head_into_an_older_commit_is_refused_where_the_vault_has_another_document()
+ {
+    // The head holds the path as bytes the document never read as, or as a document that is another file.
+    for brought_in in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let holds = [Some(b"first\n".as_slice()), Some(b"second\n")];
+        let (mut weave, bare, work, old) = of_two_commits(tmp.path(), "p.txt", holds, brought_in);
+        let (mine, act) = ("of the vault\n", agent("ada", "mine", 5));
+        weave.delete("p.txt", &act).unwrap();
+        weave
+            .write_file("p.txt", MODE_FILE, mine.as_bytes(), &act)
+            .unwrap();
+        let p = weave.file_at("p.txt").unwrap();
+        merge_the_head_into_its_parent(&work);
+        let weave = refused(weave, &bare, &work, old, "p.txt");
+        assert_eq!(weave.file_at("p.txt"), Some(p), "{brought_in}");
+        assert_eq!(weave.read(p, None).unwrap().text, mine, "{brought_in}");
+    }
+}
+
+#[test]
+fn code_weave_a_merge_that_drops_bytes_only_its_second_parent_holds_takes_them_from_the_live_tree()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let holds = [None, Some(b"\x00second".as_slice())];
+    let (mut weave, bare, work, old) = of_two_commits(tmp.path(), "p.bin", holds, true);
+    merge_the_head_into_its_parent(&work);
+    peer(&work, &["rm", "-q", "p.bin"]);
+    peer(
+        &work,
+        &["commit", "-q", "--amend", "-m", "both, without it"],
+    );
+    push(&mut weave, &bare, &work, old).unwrap();
+    let live = reopened(weave).live().clone();
+    assert_eq!(live.keys().collect::<Vec<_>>(), ["other.txt"]);
+}
+
 #[test]
 fn code_weave_an_uncommitted_document_moves_with_its_file_and_a_later_file_at_the_old_path_is_another()
  {
