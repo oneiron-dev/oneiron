@@ -3,6 +3,7 @@ use super::*;
 mod candidates;
 mod hops;
 mod own;
+mod own_definition;
 mod packs;
 mod readers;
 mod revocation;

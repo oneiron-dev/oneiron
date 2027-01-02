@@ -5832,12 +5832,53 @@ impl Judged {
             .written_by(self.writer(read))
             .judging_writes_by(&judges)
             .with_packs_on_the_way(&packs)
-            .with_own_pack_alone(own_pack_alone);
+            .with_own_pack_alone(own_pack_alone)
+            .with_own_definition(self.own_definition(read, &body));
         if matches!(body, BodyOf::Pack(_)) {
             view.kept_rows_from(self.input.place)
         } else {
             view
         }
+    }
+
+    /// The rows of its own definition a bound resident is given through the pack `agentdef`
+    /// (`crate::view::own_definition`): for that pack's body alone, and where the first of the readers is the proved
+    /// actor itself, an agent in the vault whose reading is removed by no limit: of the whole vault, of the place of
+    /// its binding, or at or below the place of the call.
+    fn own_definition(
+        &self,
+        read: &ReadState,
+        body: &BodyOf,
+    ) -> Option<crate::view::own_definition::OwnDefinition> {
+        use crate::view::own_definition::{AGENTDEF, OwnDefinition};
+        if !matches!(body, BodyOf::Pack(pack) if *pack == AGENTDEF) {
+            return None;
+        }
+        let holder = self.actor.holder();
+        let (grant, people) = (&read.folded.grant, &read.folded.people);
+        let agent = holder.as_person()?;
+        if self.power.holders.first() != Some(&holder)
+            || self.readers.first().map(Reader::id) != Some(agent.0)
+            || !people.is_in(&agent)
+            || people.kind(&agent) != Some(PersonKind::Agent)
+        {
+            return None;
+        }
+        let at = read.times.authority;
+        let suppressed = |reach: &Reach, chain: &ParentChain| {
+            core_grant::judge::suppressed_at(grant, holder, &powers::READ, reach, chain, at, None)
+        };
+        let readable = |place: &Place| {
+            parent_chain_of(read, place).is_ok_and(|chain| !suppressed(&Reach::At(*place), &chain))
+        };
+        let call = self.input.place;
+        if suppressed(&Reach::Vault, &ParentChain::default())
+            || !readable(&call)
+            || read_suppressed_below_reach(read, grant, &holder, &Reach::At(call), false, at)
+        {
+            return None;
+        }
+        OwnDefinition::of(&read.snapshot, agent.0, at, call, readable)
     }
 
     /// Who writes in this act, as Memory's content trust reads it (persona's need W1): the proved actor's id (the id

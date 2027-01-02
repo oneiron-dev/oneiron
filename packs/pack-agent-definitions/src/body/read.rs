@@ -305,7 +305,9 @@ impl<'a> Reads<'a> {
 
     fn current(&self, stands: &Stands, version: &VersionRef) -> Result<Link, Refusal> {
         let mut exact = stands.exact(version.version);
-        if exact.cut.is_none() {
+        // Where a later save is not shown to this call, the document as it stands says that save's words too: what is
+        // shown is then what stood under this label.
+        if exact.cut.is_none() || stands.newest() != version.version {
             let link = self.version(&exact)?;
             return Ok(Link {
                 followed: true,

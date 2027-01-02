@@ -32,6 +32,7 @@ use std::sync::Arc;
 pub mod case_sources;
 pub mod inputs;
 mod narrowed_reader;
+pub(crate) mod own_definition;
 pub mod run_sight;
 mod tier_b;
 mod word_sources;
@@ -446,6 +447,8 @@ pub struct NarrowedView {
     run_sight: Option<Box<RunSightState>>,
     /// What the input-only runs on this act's way were given ([`NarrowedView::with_inputs_only`]).
     inputs: inputs::InputsOnly,
+    /// The rows of the caller's own definition, for the body of `agentdef` alone ([`own_definition`]).
+    own_definition: Option<Box<own_definition::OwnDefinition>>,
     /// Set when the body ran a Memory search (`plain_search` or `search_each`) through this view.
     searched: std::cell::Cell<bool>,
     /// Objective 52: how many searches, walks or counts weigh rows through this view now ([`View::weighs`]); a sum
@@ -979,6 +982,7 @@ impl NarrowedView {
             document_scans: RefCell::new(BTreeMap::new()),
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
+            own_definition: None,
             searched: std::cell::Cell::new(false),
             weighing: std::cell::Cell::new(0),
             weighed: RefCell::default(),
@@ -1055,6 +1059,10 @@ impl NarrowedView {
     }
 
     fn kept_scope(&self) -> Option<KeptScope<'_>> {
+        // What a binding gives depends on rows and a place that the kept scope does not name.
+        if self.own_definition.is_some() {
+            return None;
+        }
         let readers = self
             .readers
             .iter()
@@ -1386,6 +1394,9 @@ impl NarrowedView {
         self.document_judgements.borrow_mut().clear();
         self.row_judgements.borrow_mut().clear();
         self.document_scans.borrow_mut().clear();
+        if let Some(own) = self.own_definition.as_deref() {
+            own.forget();
+        }
         if let Some(state) = self.run_sight.as_deref() {
             state.case_sources_cache.borrow_mut().take();
         }
@@ -2265,6 +2276,7 @@ impl NarrowedView {
                     }
                     let held = self.held_for_in(view, at, own, key, row);
                     self.memory_admits_in(read, reader, held, key, row)
+                        || (at == 0 && self.own_definition_admits(read, pack, key, row))
                 });
         }
 
