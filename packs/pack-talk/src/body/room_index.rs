@@ -2586,6 +2586,19 @@ fn asks_to_recheck(
     if let Some(kept) = view.kept(&what) {
         return postcard::from_bytes(&kept).ok();
     }
+    let check = asks_to_recheck_uncached(call, room, conv, detailed)?;
+    view.keep(&what, &postcard::to_allocvec(&check).ok()?);
+    Some(check)
+}
+
+/// [`asks_to_recheck`] with no sum of its own, for a caller that is itself being summed.
+fn asks_to_recheck_uncached(
+    call: &Call<'_>,
+    room: Id,
+    conv: ConversationId,
+    detailed: bool,
+) -> Option<Vec<Id>> {
+    let prefix = family_in(conv, CLOSED_ASK);
     let mut check = Vec::new();
     for (key, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
         let Some((_, ask)) = key.get(prefix.len()..).and_then(of_time_suffix) else {
@@ -2610,13 +2623,27 @@ fn asks_to_recheck(
             check.push(ask);
         }
     }
-    view.keep(&what, &postcard::to_allocvec(&check).ok()?);
     Some(check)
 }
 
 /// The asks (and, when `detailed`, job ends and answering turn facts) of `room` by its index.
 /// `None` when the required marker is absent so the caller falls back to a whole-room scan.
 pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option<IndexedRoom> {
+    asks_rechecked_by(call, room, detailed, asks_to_recheck)
+}
+
+/// The asks of [`asks_by_index`], not detailed, for a caller inside [`View::counted`]: a view sums one thing at a
+/// time, so a sum opened (or found) in there would hide the tables it was read from from the count.
+pub(super) fn asks_by_index_uncached(call: &Call<'_>, room: Id) -> Option<IndexedRoom> {
+    asks_rechecked_by(call, room, false, asks_to_recheck_uncached)
+}
+
+fn asks_rechecked_by(
+    call: &Call<'_>,
+    room: Id,
+    detailed: bool,
+    recheck: fn(&Call<'_>, Id, ConversationId, bool) -> Option<Vec<Id>>,
+) -> Option<IndexedRoom> {
     let marker = call.view.get(&asks_marker_key(room))?;
     if detailed && marker.body.as_slice() != ASKS_AND_JOB_ENDS_MARKER {
         return None;
@@ -2630,7 +2657,7 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
         .scan(&kinds::ROOM_INDEX, &family_in(conv, ASK))
         .into_iter()
         .filter_map(|(_, row)| row.read::<Id>());
-    for id in candidates.chain(asks_to_recheck(call, room, conv, detailed)?) {
+    for id in candidates.chain(recheck(call, room, conv, detailed)?) {
         if !seen.insert(id) {
             continue;
         }

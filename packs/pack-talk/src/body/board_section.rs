@@ -17,6 +17,7 @@ use core_pack_api::rows::store::{Batch, RowKey, View};
 use forms_board::{
     Cell, CellValue, Count, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter,
 };
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,7 +59,7 @@ fn rooms(call: &Call<'_>) -> BTreeMap<Id, BTreeSet<Id>> {
 
 fn candidates(call: &Call<'_>, room: Id, mut ids: BTreeSet<Id>) -> BTreeSet<Id> {
     let replies = room_index::thread_replies(call, room);
-    let asks = room_index::asks_by_index(call, room, false);
+    let asks = room_index::asks_by_index_uncached(call, room);
     if ids.is_empty() && (replies.is_none() || asks.is_none()) {
         let legacy = call.view.scan(&TABLE_TURN, &conversation_prefix(room));
         ids.extend(legacy.iter().filter_map(|(key, _)| own_id(key)));
@@ -78,7 +79,7 @@ fn candidates(call: &Call<'_>, room: Id, mut ids: BTreeSet<Id>) -> BTreeSet<Id> 
     ids
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Activity {
     id: Id,
     at: Moment,
@@ -102,6 +103,7 @@ fn complete(call: &Call<'_>, room: Id, id: Id) -> Option<(Place, Option<Id>, Act
     Some((row.place, turn.thread, activity))
 }
 
+#[derive(Serialize, Deserialize)]
 struct Attention {
     room: Id,
     root: Id,
@@ -114,7 +116,10 @@ fn in_room(call: &Call<'_>, room: Id, ids: BTreeSet<Id>, rows: &mut Vec<Attentio
     let reader = call.cx.for_whom.id;
     let mut threads = BTreeMap::<_, Vec<Activity>>::new();
     let mut roots = BTreeMap::new();
-    for id in candidates(call, room, ids) {
+    let ids = candidates(call, room, ids);
+    let keys: Vec<_> = ids.iter().map(|id| turn_row_key(room, *id)).collect();
+    call.view.ahead(&keys);
+    for id in ids {
         let Some((place, thread, turn)) = complete(call, room, id) else {
             continue;
         };
@@ -181,6 +186,13 @@ fn excerpt(call: &Call<'_>, key: &RowKey, turn: Id) -> String {
     preview.trim_end().to_owned()
 }
 
+/// Reads the rows the answer names, so that the act was handed them and did not only weigh them.
+fn named(call: &Call<'_>, rows: &[RowKey]) {
+    for key in rows {
+        let _ = call.view.get(key);
+    }
+}
+
 impl Attention {
     fn key(&self) -> RowKey {
         turn_row_key(self.room, self.latest.id)
@@ -200,10 +212,12 @@ impl Attention {
             label: label.to_owned(),
             value,
         };
+        let root = turn_row_key(self.room, self.root);
+        named(call, &[key.clone(), root.clone()]);
         let preview = excerpt(call, &key, self.latest.id);
         let cells = vec![
             cell("room", CellValue::Text(self.room.to_hex())),
-            cell("thread", CellValue::Row(turn_row_key(self.room, self.root))),
+            cell("thread", CellValue::Row(root)),
             cell("latest_turn", CellValue::Row(key.clone())),
             cell("latest_author", CellValue::Person(self.latest.author)),
             cell("latest_at", CellValue::At(self.latest.at)),
@@ -221,6 +235,39 @@ impl Attention {
     }
 }
 
+/// Ends the weighing of [`attention`] on every way out of it.
+struct Weighing<'a>(&'a dyn View);
+
+impl Drop for Weighing<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.weighs(false);
+    }
+}
+
+/// Every thread that wants the reader, newest first. Nothing here hangs on the clock or on a
+/// Setting: the Gate keeps the count, with everything it was served and its proof, until a
+/// table it was read from changes ([`View::counted`]). Rows are only weighed here; what the
+/// answer names is read again by [`fill`]. Nothing in here may keep a sum of its own ([`View::kept`]).
+fn attention(call: &Call<'_>) -> Result<Vec<Attention>, Refusal> {
+    let view = call.view.view;
+    let _ = view.weighs(true);
+    let _weighing = Weighing(view);
+    let what = encoded(&("talk.board_section.v1", call.cx.for_whom.id, call.cx.place));
+    let counted = view.counted(&what, &mut || {
+        let mut all = Vec::new();
+        for (room, ids) in rooms(call) {
+            in_room(call, room, ids, &mut all);
+        }
+        all.sort_unstable_by_key(|r| (Reverse(r.latest.at), r.room, r.root, r.latest.id));
+        Ok(encoded(&all))
+    })?;
+    Ok(postcard::from_bytes(&counted).expect("the count was encoded here"))
+}
+
+fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
 pub(in crate::body) fn fill(call: &Call<'_>, request: SectionRequest) -> Result<Answer, Refusal> {
     if request.part != Part::State {
         return Ok(done(&SectionAnswer::default(), Batch::new()));
@@ -232,21 +279,19 @@ pub(in crate::body) fn fill(call: &Call<'_>, request: SectionRequest) -> Result<
             "talk filters by a person, not by class or group".into(),
         ));
     }
-    let mut all = Vec::new();
-    for (room, ids) in rooms(call) {
-        in_room(call, room, ids, &mut all);
-    }
-    all.sort_unstable_by_key(|r| (Reverse(r.latest.at), r.room, r.root, r.latest.id));
+    let all = attention(call)?;
     let total = all.len() as u64;
     let mut counts = Vec::new();
     for (label, unread) in [("unread_threads", true), ("addressed", false)] {
         let matching = all.iter().filter(|r| (r.unread > 0) == unread);
         let count = matching.clone().count() as u64;
         if unread || count != 0 {
+            let rows: Vec<_> = matching.take(8).map(Attention::key).collect();
+            named(call, &rows);
             counts.push(Count {
                 label: label.to_owned(),
                 count,
-                rows: matching.take(8).map(Attention::key).collect(),
+                rows,
             });
         }
     }

@@ -237,6 +237,10 @@ impl View for Served<'_> {
         self.served_rows(table, &rows);
         rows
     }
+    /// A hint to the store alone: it gives no row, so it raises no band.
+    fn ahead(&self, keys: &[core_pack_api::rows::store::RowKey]) {
+        self.view.ahead(keys);
+    }
     fn seq(&self) -> u64 {
         self.view.seq()
     }

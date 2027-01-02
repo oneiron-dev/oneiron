@@ -2,17 +2,16 @@
 //! count until all are there, and the vaults of before, whose every posting was a row of its own.
 
 use super::{
-    Doc, Guard, Header, Kinds, ListRead, ListReader, PAGE, Segment, Words, encoded, posting_parts,
+    Doc, Guard, Header, Kinds, ListRead, ListReader, PAGE, Segment, Words, document_read, encoded, posting_parts,
     posting_read, whole,
 };
-use crate::pages::{PART_WORD_GUARD, PART_WORD_KINDS};
 use crate::rows::{Kept, KeptRows};
 use crate::state::over::OWN;
 use crate::{Row, RowKey};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_rows::scope::Place;
-use core_rows::words::{ByChannel, TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
+use core_rows::words::{TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -21,11 +20,11 @@ const SEGMENT_MAKERS: usize = 8;
 
 /// What the file of the words says of the row a document is of: its kind, who holds it, and whether only Memory can
 /// judge who reads it ([`Guard`]).
-type GuardKept = (Option<Name>, Option<Id>, bool);
+pub(super) type GuardKept = (Option<Name>, Option<Id>, bool);
 /// The key of the one entry that says rows of the word tables are kept as rows beside the words.
-const KEPT_AS_ROWS: &[u8] = b"kept as rows";
+pub(super) const KEPT_AS_ROWS: &[u8] = b"kept as rows";
 
-/// What a file of the words holds beside the words' rows ([`Words::sides`]), as an open read it.
+/// What a file of the words holds beside the words' rows, as an open read it.
 #[derive(Default)]
 pub(crate) struct Sides {
     /// By the encoded key of the row a document is of.
@@ -46,7 +45,8 @@ impl Words {
     /// as a row of its own as it came. (A word document that came as a row is among the rows kept.)
     pub fn written(&self) -> Vec<(RowKey, Written)> {
         let known = self.dictionary.read();
-        let mut out = Vec::with_capacity(self.lists);
+        // As many as the documents in memory: `lists` counts those of the file too.
+        let mut out = Vec::with_capacity(self.docs().count());
         for (number, doc) in self.docs() {
             if doc.list.is_some() {
                 out.push((RowKey::new(TABLE_LIST, encoded(&doc.of.0)), Written { number, at: 0 }));
@@ -63,7 +63,7 @@ impl Words {
 
     /// One of the rows [`Words::written`] names, with its commit.
     pub fn row_written(&self, which: Written) -> (Row, u64) {
-        let doc = self.doc(which.number).expect("a document of this moment");
+        let doc = self.here(which.number).expect("a document of this moment");
         (doc.list_row(&self.dictionary).unwrap_or_else(|| doc.posting(which.at)), doc.seq)
     }
 
@@ -96,7 +96,11 @@ impl Words {
         };
         let term = self.dictionary.numbers(&[term])[0];
         let doc = Doc::empty(of, row, seq, length);
-        let found = self.docs_of(&key.key[super::TERM..]).iter().copied().find(|n| self.doc(*n).is_some_and(|old| old.of_one_write(&doc)));
+        let found = self
+            .docs_here(&key.key[super::TERM..])
+            .iter()
+            .copied()
+            .find(|n| self.here(*n).is_some_and(|old| old.of_one_write(&doc)));
         let number = match found {
             Some(number) => number,
             None => {
@@ -111,59 +115,42 @@ impl Words {
     /// The commit of a row of an image: a posting's or a list's document takes it.
     pub fn commit_of(&mut self, key: &RowKey, seq: u64) {
         if key.table == TABLE_LIST {
-            if let Some((number, _)) = self.list_of(&key.key) {
+            if let Some((number, _)) = self.list_here(&key.key) {
                 self.edit(number, |doc| doc.seq = seq);
             }
             return;
         }
         let Some((term, row)) = posting_parts(&key.key) else { return };
-        let Some(term) = self.dictionary.number(&term) else { return };
-        let Some((number, doc, at)) = self.posting_of(row, term) else { return };
+        let Some((number, doc, at)) = self.posting_here(row, &term) else { return };
         if doc.seq == 0 {
             self.edit(number, |doc| doc.seq = seq);
+            // Which document of a row is its first goes by their commits too.
+            self.score_as_one(row);
         } else if doc.seq != seq {
-            // A posting of the same header from another commit is a document of its own.
-            let frequency = doc.frequency_at(at);
-            let mut other = Doc { terms: Vec::new(), frequency: Vec::new(), large: Vec::new(), seq, ..(**doc).clone() };
-            other.push(term, frequency);
+            // A posting of the same header from another commit is of another document: the one of that commit, as a
+            // write takes it in ([`Words::put`]), and a new one for the first of them.
+            let (term, frequency) = (doc.terms[at], doc.frequency_at(at));
+            let mut other = Doc {
+                terms: Vec::new(),
+                frequency: Vec::new(),
+                large: Vec::new(),
+                seq,
+                ..(**doc).clone()
+            };
+            let found = self
+                .docs_here(row)
+                .iter()
+                .copied()
+                .find(|n| self.here(*n).is_some_and(|old| old.of_one_write(&other)));
             self.edit(number, |doc| doc.take(at));
-            self.place(other, None);
-        }
-    }
-
-    /// What the file of the words keeps beside their rows, so that an open counts the words without one row of the
-    /// vault: for each row a document is of, what [`Words::settle`] reads of it and of the rows beside it (its kind,
-    /// who holds it, whether only Memory can judge who reads it), and how many rows of each content table stand at
-    /// each place under each kind. One entry more says that rows of the word tables are kept as rows: only then an
-    /// open reads those. Each as `(part, table, key, bytes)`.
-    pub fn sides(&self) -> Vec<(u8, Name, Vec<u8>, Vec<u8>)> {
-        let mut out = Vec::new();
-        for (row, docs) in self.by_row.iter() {
-            let mut guard: Option<GuardKept> = None;
-            for number in docs {
-                let (Some(doc), Some(facet)) = (self.doc(*number), self.facet_of(*number)) else {
-                    continue;
-                };
-                // A document with readers of its own is individual whatever its row says: the row's word is read
-                // from one that has none.
-                let individual = facet.individual && doc.readers.is_none();
-                match &mut guard {
-                    Some(guard) => guard.2 |= individual,
-                    None => guard = Some((facet.kind, facet.held_by, individual)),
+            match found {
+                Some(number) => self.edit(number, |doc| doc.push(term, frequency)),
+                None => {
+                    other.push(term, frequency);
+                    self.place(other, None);
                 }
             }
-            if let Some(guard) = guard.filter(|guard| *guard != (None, None, false)) {
-                out.push((PART_WORD_GUARD, OWN, row.clone(), super::bytes_of(&guard)));
-            }
         }
-        for ((table, place, kind), count) in self.kinds.iter() {
-            let key = super::bytes_of(&(*place, kind.clone()));
-            out.push((PART_WORD_KINDS, table.clone(), key, count.to_le_bytes().to_vec()));
-        }
-        if self.unusable > 0 || self.docs().any(|(_, doc)| doc.document.is_some()) {
-            out.push((PART_WORD_KINDS, OWN, KEPT_AS_ROWS.to_vec(), Vec::new()));
-        }
-        out
     }
 
     /// Every row of a file of the words is in ([`Words::take_in`], [`Words::commit_of`]): the counts are taken from
@@ -186,17 +173,22 @@ impl Words {
                 let first = RowKey::new(table.clone(), Vec::new());
                 for (key, kept) in kept.from(Some(&first), true).take_while(|(key, _)| key.table == table) {
                     match table == TABLE_DOCUMENT {
-                        true => self.count_document(&key, &kept.row),
+                        true => self.count_document(&key, &kept),
                         false => self.unusable += 1,
                     }
                 }
             }
         }
+        // A guard that is there and does not read is no row without one.
+        let guards = sides
+            .guards
+            .into_iter()
+            .map(|(row, bytes)| Some((row, whole::<GuardKept>(&bytes)?)));
+        let Some(guards) = guards.collect::<Option<BTreeMap<Vec<u8>, GuardKept>>>() else {
+            return false;
+        };
         let guard_of = |doc: &Doc| {
-            let said = sides
-                .guards
-                .get(&encoded(&doc.of.0))
-                .and_then(|bytes| whole::<GuardKept>(bytes));
+            let said = guards.get(&encoded(&doc.of.0)).cloned();
             let (kind, held_by, individual) = said.unwrap_or((None, None, false));
             Guard { kind, held_by, individual }
         };
@@ -207,9 +199,10 @@ impl Words {
     /// Every row of the image is in: each document is counted once, by the rows as they stand, and the inverted index
     /// is made of them all.
     pub fn settle(&mut self, kept: &KeptRows, kinds: Option<&Kinds>) {
-        for (key, row) in kept.here().iter().map(|(key, kept)| (key, &kept.row)) {
+        for (key, kept) in kept.here().iter() {
+            let row = &kept.row;
             if key.table == TABLE_DOCUMENT {
-                self.count_document(key, row);
+                self.count_document(key, kept);
             }
             if super::CONTENT.contains(&key.table) {
                 self.kinds_changed(key, None, Some((row.place, &row.kind)));
@@ -221,11 +214,10 @@ impl Words {
     /// Counts each document once, in the facet `guard_of` its row gives it, and makes the inverted index of them all.
     fn count_all(&mut self, guard_of: impl Fn(&Doc) -> Guard) {
         for number in 0..self.next {
-            let Some(doc) = self.doc(number).cloned() else { continue };
+            let Some(doc) = self.here(number).cloned() else { continue };
             let facet = guard_of(&doc).facet(&doc);
             let facet = self.count(facet, &doc, true);
-            let page = Arc::make_mut(self.pages.make_mut(number as usize / PAGE));
-            page.columns.facet[number as usize % PAGE] = facet;
+            self.columns_mut(number).facet[number as usize % PAGE] = facet;
         }
         let mut stretches = Vec::new();
         while self.next - self.through >= super::RECENT {
@@ -241,7 +233,7 @@ impl Words {
     pub(super) fn segments_of(&self, stretches: &[(u32, u32)]) -> Vec<Arc<Segment>> {
         let known = self.dictionary.len();
         let make = |&(first, end): &(u32, u32)| {
-            let docs = (first..end).filter_map(|n| Some((n, self.doc(n)?.as_ref())));
+            let docs = (first..end).filter_map(|n| Some((n, self.here(n)?.as_ref())));
             Arc::new(Segment::of(first, end, known, docs))
         };
         let makers = if stretches.len() < 2 {
@@ -282,11 +274,11 @@ impl Words {
     }
 
     /// The mark of a word document kept as a row, uncounted; [`Words::settle`] counts it.
-    fn count_document(&mut self, key: &RowKey, row: &Row) {
-        match whole::<(Header, ByChannel)>(&row.body).filter(|_| row.kind == TABLE_DOCUMENT) {
+    fn count_document(&mut self, key: &RowKey, Kept { row, seq }: &Kept) {
+        match document_read(key, row) {
             Some((of, length)) => {
                 let document = Some(Box::new(key.clone()));
-                self.place(Doc { document, ..Doc::empty(of, row, 0, length) }, None);
+                self.place(Doc { document, ..Doc::empty(of, row, *seq, length) }, None);
             }
             None => self.unusable += 1,
         }
@@ -294,13 +286,16 @@ impl Words {
 
     /// A vault of before the lists held the words: each row whose postings, word document and list are what Memory
     /// wrote in one act gets the one list it would be written with today, and those rows go. What does not fit
-    /// together stays as it came and reads as it did. True when a row was packed.
+    /// together stays as it came and reads as it did. True when an image is due: a row was packed, or the file of
+    /// the words was written in the form of before.
     pub fn pack_lists(&mut self, rows: &mut KeptRows, kinds: Option<&Kinds>) -> bool {
-        let alone: Vec<u32> = self.docs().filter(|(_, doc)| doc.list.is_none() && doc.document.is_none()).map(|(n, _)| n).collect();
-        let mut packed = false;
+        let is_alone = |doc: &Doc| doc.list.is_none() && doc.document.is_none();
+        let mut alone = self.alone_below();
+        alone.extend(self.docs().filter(|(_, doc)| is_alone(doc)).map(|(n, _)| n));
+        let mut packed = self.upgrade;
         for number in alone {
             let Some((doc, list, document)) = self.packs(rows, number) else { continue };
-            for number in self.docs_of(&list.key).to_vec() {
+            for number in self.docs_of(&list.key).into_owned() {
                 self.kill(number);
             }
             rows.drop_key(&list);
@@ -315,7 +310,7 @@ impl Words {
     /// them, and the keys of those two. `None` also where the row has a posting or a word document more than these,
     /// written by itself since: no list says it, and packed it would be lost.
     pub(super) fn packs(&self, rows: &KeptRows, number: u32) -> Option<(Doc, RowKey, RowKey)> {
-        let doc = self.doc(number)?;
+        let doc = self.numbered(number)?;
         let key = RowKey::new(TABLE_LIST, encoded(&doc.of.0));
         let list = rows.get(&key).filter(|_| self.docs_of(&key.key).len() == 2)?;
         let same = |kept: &Kept| kept.seq == doc.seq && kept.row.place == doc.of.1 && kept.row.stamp == doc.stamp && kept.row.readers == doc.readers;
@@ -333,7 +328,13 @@ impl Words {
         if word_document.seq != doc.seq || word_document.row != doc.word_document() {
             return None;
         }
-        let mut made = Doc { list: Some(super::Rest { edges, text }), terms: Vec::new(), frequency: Vec::new(), large: Vec::new(), ..(**doc).clone() };
+        let mut made = Doc {
+            list: Some(super::Rest { edges, text }),
+            terms: Vec::new(),
+            frequency: Vec::new(),
+            large: Vec::new(),
+            ..(*doc).clone()
+        };
         for term in &terms {
             let term = self.dictionary.number(term)?;
             made.push(term, doc.frequency_at(doc.position(term)?));

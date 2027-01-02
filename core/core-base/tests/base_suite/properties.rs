@@ -45,7 +45,86 @@ fn maps_reversed(value: &Value) -> Value {
     }
 }
 
+/// The canonical form by its rules alone, written by `rmpv`: each map in the order of its encoded keys, each float 64
+/// bits wide and each NaN the one NaN.
+fn by_the_rules(value: &Value) -> Value {
+    match value {
+        Value::F32(float) => by_the_rules(&Value::F64(f64::from(*float))),
+        Value::F64(float) if float.is_nan() => Value::F64(f64::from_bits(0x7ff8_0000_0000_0000)),
+        Value::Array(items) => Value::Array(items.iter().map(by_the_rules).collect()),
+        Value::Map(entries) => {
+            let mut entries: Vec<_> = entries
+                .iter()
+                .map(|(key, value)| (by_the_rules(key), by_the_rules(value)))
+                .collect();
+            entries.sort_by_key(|(key, _)| written(key));
+            Value::Map(entries)
+        }
+        other => other.clone(),
+    }
+}
+
+fn written(value: &Value) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    rmpv::encode::write_value(&mut bytes, value).unwrap();
+    bytes
+}
+
+/// A value as its serde form, for the writer that takes a record.
+struct Served<'a>(&'a Value);
+
+impl serde::Serialize for Served<'_> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Nil => to.serialize_unit(),
+            Value::Boolean(flag) => to.serialize_bool(*flag),
+            Value::Integer(number) => match number.as_u64() {
+                Some(number) => to.serialize_u64(number),
+                None => to.serialize_i64(number.as_i64().unwrap()),
+            },
+            Value::F32(float) => to.serialize_f32(*float),
+            Value::F64(float) => to.serialize_f64(*float),
+            Value::String(text) => to.serialize_str(text.as_str().unwrap()),
+            Value::Binary(bytes) => to.serialize_bytes(bytes),
+            Value::Array(items) => to.collect_seq(items.iter().map(Served)),
+            Value::Map(entries) => to.collect_map(entries.iter().map(|(key, value)| (Served(key), Served(value)))),
+            Value::Ext(..) => unreachable!("no extension is drawn"),
+        }
+    }
+}
+
 proptest! {
+    #[test]
+    fn both_writers_follow_the_rules(
+        value in any_value(),
+        keys in prop::collection::vec(any_value(), 0..5),
+        long in prop::collection::btree_map("[a-z]{28,40}", any_value(), 0..20),
+    ) {
+        use core_base::fingerprint::canonical_bytes;
+        let keyed = Value::Map(keys.into_iter().map(|key| (key, value.clone())).collect());
+        let long = long.into_iter().map(|(key, value)| (Value::from(key), value));
+        let long = Value::Map(long.collect());
+        for value in [value, long] {
+            let expected = written(&by_the_rules(&value));
+            prop_assert_eq!(canonical_value_bytes(&value).unwrap(), &expected[..]);
+            prop_assert_eq!(canonical_bytes(&Served(&value)).unwrap(), expected);
+        }
+        // Keys of every form, two of which may be one key in two spellings.
+        let ruled = by_the_rules(&keyed);
+        let twice = ruled
+            .as_map()
+            .unwrap()
+            .windows(2)
+            .any(|pair| written(&pair[0].0) == written(&pair[1].0));
+        let expected = if twice {
+            Err(CanonicalBytesError::DuplicateKey)
+        } else {
+            Ok(written(&ruled))
+        };
+        prop_assert_eq!(canonical_value_bytes(&keyed), expected.clone());
+        prop_assert_eq!(canonical_bytes(&Served(&keyed)), expected);
+    }
+
     #[test]
     fn a_value_has_one_canonical_form_that_reads_back(value in any_value()) {
         let bytes = canonical_value_bytes(&value).unwrap();

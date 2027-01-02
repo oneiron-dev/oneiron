@@ -70,7 +70,8 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     };
     seen.sort_by_key(|n| (Reverse(listing.moment(n)), Reverse(n.written), n.note));
     seen.truncate(listing.count);
-    for note in &mut seen {
+    // A note listed by its edit had its head read then ([`Listing::listed`]).
+    for note in seen.iter_mut().filter(|note| note.version.is_none()) {
         act.read_head(note);
     }
     read(&seen)
@@ -160,7 +161,7 @@ impl Listing<'_> {
             return Ok(None);
         };
         if self.by_edit() || self.args.since.is_some() {
-            seen = self.act.with_edited(seen);
+            self.act.read_head(&mut seen);
         }
         Ok(self
             .args

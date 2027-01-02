@@ -13,6 +13,7 @@ use crate::word_rows::is_word_table;
 use core_base::fingerprint::FileHasher;
 use core_base::register::{Name, Refusal};
 use core_rows::readers::Readers;
+use core_rows::words::{TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -187,10 +188,23 @@ impl Snapshot {
         if self.let_go() {
             note(UnreadTables::all(&Unread::LetGo));
         }
-        for (table, made) in self.rows.words.walked() {
-            if made > 0 {
-                walked.entry(table).or_default().rows += made;
+        match self.rows.words.walked_checked(go_on, &|| self.let_go())? {
+            Ok(made) => {
+                for (table, made) in made.into_iter().filter(|(_, made)| *made > 0) {
+                    walked.entry(table).or_default().rows += made;
+                }
             }
+            Err(Unread::LetGo) => note(UnreadTables::all(&Unread::LetGo)),
+            // The rows of all three are made from the documents that did not read.
+            Err(why) => [TABLE_LIST, TABLE_DOCUMENT, TABLE_POSTING]
+                .into_iter()
+                .for_each(|table| {
+                    note(UnreadTables {
+                        from: Some(table.clone()),
+                        to: Some(table),
+                        why: why.to_a_reader(),
+                    });
+                }),
         }
         let counted = walked.into_iter();
         let mut told = counted

@@ -153,6 +153,10 @@ enum Count {
 /// hundred where the view is asked for the row of each.
 const POSTINGS_A_LOOK: usize = 128;
 
+/// No posting of the row scored yet. A document is kept as its number and one, so that none is zero and the
+/// allocator clears the whole at no cost of its own.
+const NONE_SCORED: u32 = 0;
+
 const UNASKED: u8 = 0;
 const GIVEN: u8 = 1;
 const WITHHELD: u8 = 2;
@@ -190,7 +194,8 @@ impl<'a> Search<'a> {
     fn gives(&self, document: u32) -> bool {
         let mut judged = self.judged.borrow_mut();
         if judged.is_empty() {
-            judged.resize(self.pages.len() * PAGE, UNASKED);
+            // Zeroed by the allocator, which for a large vault hands pages nobody has touched yet.
+            *judged = vec![UNASKED; self.pages.len() * PAGE];
         }
         let said = &mut judged[document as usize];
         if *said == UNASKED {
@@ -208,8 +213,7 @@ impl<'a> Search<'a> {
 
     /// The row `document` stands for: the row the view reads whole to say whether it gives the document.
     fn row_of(&self, document: u32) -> Option<RowKey> {
-        let (row, _) = self.index.named(document)?;
-        Some(row.clone())
+        self.index.named(document).map(|(row, _)| row)
     }
 
     /// The page of `document` and its place in the page.
@@ -354,47 +358,86 @@ impl<'a> Search<'a> {
         let (counts, corpus) = self.plan(&query.tables, &query.inside, possible, whole);
         let mean = means(&corpus);
         let any_each = counts.contains(&Count::Each);
+        // By the document a row is scored as: the sum, and the document whose posting was the last to score, which
+        // names the hit and its moment as the scan of the rows does ([`super::words::score`]). The first is a place
+        // to add to and no more: it need not be given to the reader, nor hold a word of the query.
         let mut scores = vec![0f64; self.pages.len() * PAGE];
+        let mut last = vec![NONE_SCORED; self.pages.len() * PAGE];
         let mut found = Vec::new();
+        // The postings of one term that count, read once for its frequency and its scores.
+        let mut counted = Vec::new();
+        // Where each part of the postings ends in `counted`, a part of which none counts too: the scores look at the
+        // clock once a part, as the frequency does.
+        let mut ends = Vec::new();
         for term in terms {
             let lots = self.index.lots(&term);
             // Old segments can still name deleted documents (NO_FACET). Even if all live
             // facets are visible, count only their postings, not the raw length of a lot.
-            let df: usize = self
-                .parts(&lots)
-                .map(|part| self.kept(part, &counts, any_each).count())
-                .sum();
-            let weight = idf(corpus.documents, df as u64);
+            counted.clear();
+            ends.clear();
             for part in self.parts(&lots) {
-                for (document, frequency, page, at) in self.kept(part, &counts, any_each) {
-                    let frequency = match frequency {
-                        LARGE => self.index.frequency_in(document, &term),
-                        packed => unpacked(packed),
-                    };
-                    let score = contribution(Impact { frequency, length: page.length[at] }, weight, &mean);
-                    // Postings of one row in more than one document score as one; each is asked of the view first.
-                    let first = page.scored_as[at];
-                    let into = if first != document && self.gives(first) { first } else { document };
-                    if score <= 0.0 || !score.is_finite() || (into != document && !self.gives(document)) {
+                counted.extend(self.kept(part, &counts, any_each));
+                ends.push(counted.len());
+            }
+            let weight = idf(corpus.documents, counted.len() as u64);
+            let mut from = 0;
+            let in_time = self
+                .parts(&lots)
+                .zip(&ends)
+                .flat_map(|(_, &end)| &counted[std::mem::replace(&mut from, end)..end]);
+            for &(document, frequency, page, at) in in_time {
+                let frequency = match frequency {
+                    LARGE => self.index.frequency_in(document, &term),
+                    packed => unpacked(packed),
+                };
+                let score = contribution(
+                    Impact {
+                        frequency,
+                        length: page.length[at],
+                    },
+                    weight,
+                    &mean,
+                );
+                if score <= 0.0 || !score.is_finite() {
+                    continue;
+                }
+                // Postings of one row in more than one document score as one; each is asked of the view first. A
+                // document alone in its row is asked once, when its hit is given.
+                let first = page.scored_as[at];
+                let (sum, last) = (&mut scores[first as usize], &mut last[first as usize]);
+                if *last == NONE_SCORED {
+                    if first != document && !self.gives(document) {
                         continue;
                     }
-                    let sum = &mut scores[into as usize];
-                    if *sum == 0.0 {
-                        found.push(into);
+                    found.push(first);
+                } else if first != document || *last != document + 1 {
+                    if !self.gives(document) {
+                        continue;
                     }
-                    *sum += score;
+                    // Until now the first scored alone and was not asked.
+                    if *last == first + 1 && !self.gives(first) {
+                        *sum = 0.0;
+                    }
                 }
+                *sum += score;
+                *last = document + 1;
             }
         }
-        self.give(&scores, found, query.limit, each);
+        let found = found
+            .into_iter()
+            .map(|first| (scores[first as usize], last[first as usize] - 1))
+            .collect();
+        self.give(found, query.limit, each);
     }
 
-    /// The hits best first ([`Self::rank`]), each asked of the view before it is handed: the rows of the next hits, which
+    /// The hits best first ([`Self::rank`]), each a score and the document that names it, and each asked of the view before it is handed: the rows of the next hits, which
     /// the view reads whole to say, are asked for ahead together, turn by turn, as many as `limit` expects (0: every
     /// one; [`read_back`]). Past the act's deadline the first of them alone ([`HowFar::WhileTheActHasTime`]).
-    fn give(&self, scores: &[f64], found: Vec<u32>, limit: usize, each: &mut dyn FnMut(Hit) -> bool) {
+    fn give(&self, found: Vec<(f64, u32)>, limit: usize, each: &mut dyn FnMut(Hit) -> bool) {
         // Positive finite scores have the same order as their bits.
-        let ranked = found.into_iter().map(|document| ((scores[document as usize] as f32).to_bits(), document));
+        let ranked = found
+            .into_iter()
+            .map(|(score, document)| ((score as f32).to_bits(), document));
         let ranked: BinaryHeap<(u32, u32)> = ranked.collect();
         let row_of = |(hit, _): &(Hit, u32)| Some(hit.row.clone());
         read_back(self.view, HowFar::WhileTheActHasTime, limit, |take| self.rank(ranked, take), row_of, |(hit, document): (Hit, u32)| {
@@ -408,7 +451,7 @@ impl<'a> Search<'a> {
     /// The hits of `ranked`, each with its document, handed to `take` until it says false: by the score at the answer's
     /// precision, then the newest, then the smallest key.
     fn rank(&self, mut ranked: BinaryHeap<(u32, u32)>, take: &mut dyn FnMut((Hit, u32)) -> bool) {
-        let mut tied: Vec<(Moment, Reverse<&RowKey>, u32)> = Vec::new();
+        let mut tied: Vec<(Moment, Reverse<RowKey>, u32)> = Vec::new();
         while let Some((bits, document)) = ranked.pop() {
             tied.clear();
             let mut next = Some(document);
@@ -419,8 +462,8 @@ impl<'a> Search<'a> {
                 next = ranked.peek().is_some_and(|(more, _)| *more == bits).then(|| ranked.pop()).flatten().map(|(_, document)| document);
             }
             tied.sort_unstable_by(|a, b| b.cmp(a));
-            for (_, Reverse(row), document) in &tied {
-                if !take((Hit { row: (*row).clone(), score: f32::from_bits(bits) }, *document)) {
+            for (_, Reverse(row), document) in tied.drain(..) {
+                if !take((Hit { row, score: f32::from_bits(bits) }, document)) {
                     return;
                 }
             }

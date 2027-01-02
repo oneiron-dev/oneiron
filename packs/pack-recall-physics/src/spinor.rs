@@ -9,7 +9,7 @@ use crate::math::{axpy_f64, ordered_scores};
 use core_pack_api::base::register::Name;
 use encode::{encode_raw_spinor, tokenize_words, top_eigenmodes, whiten};
 use forms_recall_ranking::ArmAsked;
-use lemma::{LemmaSpanIndex, PhysMaxSimIndex, run_phys_prf_round2};
+use lemma::{LemmaSpanIndex, run_phys_prf_round2, search_maxsim};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn idf(n: usize, df: usize) -> f64 {
@@ -98,13 +98,16 @@ pub(crate) fn search(
         let lam = parameter(asked, "pauli_lam", 0.55, 0.0, 2.0);
         return Ok((room.search_phys_embed_slater(q, &idf, k, lam), false));
     }
+    if *name == arms::PHYS_MAXSIM {
+        let lemma_idf = LemmaSpanIndex::build(texts, check)?.lemma_idf;
+        check()?;
+        return Ok((
+            search_maxsim(texts, q, &idf, &lemma_idf, &room, k, check)?,
+            false,
+        ));
+    }
     let lemmas = LemmaSpanIndex::build(texts, check)?;
     check()?;
-    if *name == arms::PHYS_MAXSIM {
-        let windows = PhysMaxSimIndex::build(texts, &idf, &lemmas.lemma_idf, &room, check)?;
-        check()?;
-        return Ok((windows.search(q, &idf, &lemmas.lemma_idf, &room, k), false));
-    }
     let anchors = if seeds.is_empty() {
         room.search_phys_embed(q, &idf, 8).0
     } else {
@@ -187,11 +190,13 @@ impl PhysicsEmbedder {
                 room.bg_modes = top_eigenmodes(cov, dim, effective, check)?;
             }
             check()?;
-            room.whitened_vecs = room
-                .raw_vecs
-                .iter()
-                .map(|v| room.whiten_raw_vector(v))
-                .collect();
+            // Non-ridge scorers need only the whitened rows. Release each raw
+            // buffer as its replacement is produced; retain the outer allocation.
+            let mut vectors = std::mem::take(&mut room.raw_vecs);
+            for v in &mut vectors {
+                *v = room.whiten_raw_vector(v);
+            }
+            room.whitened_vecs = vectors;
         }
         Ok(room)
     }

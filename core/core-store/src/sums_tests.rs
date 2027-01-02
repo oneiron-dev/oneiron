@@ -1,10 +1,10 @@
 //! In-memory word sums must follow the same writes live, from an image and on replay.
-use crate::word_rows::Mark;
+use crate::word_rows::{Mark, encoded};
 use crate::tests::*;
 use crate::{Batch, Draft, RowKey, View};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
-use core_rows::words::{TABLE_DOCUMENT, TABLE_POSTING};
+use core_rows::words::{TABLE_DOCUMENT, TABLE_POSTING, partition_key};
 use proofs_harness::proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -19,16 +19,20 @@ fn update(k: u8, n: u32) -> Batch {
     posting.push(0);
     posting.extend(&row.key);
     let posting = RowKey::new(TABLE_POSTING, posting);
-    let doc = RowKey::new(TABLE_DOCUMENT, row.key.clone());
-    if n == 0 {
-        return Batch::new().delete(doc).delete(posting);
-    }
-    let seen = Mark::Seen {
+    let seen = vec![Mark::Seen {
         place: other_place(),
         written: Moment(k.into()),
         level: 1,
-    };
-    let of = (row, place(), Moment(n.into()), 0u8, vec![seen]);
+    }];
+    // The key Memory gives a word document: what its header says, then the row. Under another it reads as none.
+    let sources = postcard::to_allocvec(&seen).unwrap();
+    let mut doc = partition_key(&row.table, &place(), 0, Some(&sources));
+    doc.extend(encoded(&row));
+    let doc = RowKey::new(TABLE_DOCUMENT, doc);
+    if n == 0 {
+        return Batch::new().delete(doc).delete(posting);
+    }
+    let of = (row, place(), Moment(n.into()), 0u8, seen);
     let length = [n, 0, 1, 0];
     let frequency = [1u32, 0, 0, 0];
     Batch::new()

@@ -468,7 +468,7 @@ fn a_long_file_of_words_opens_as_it_was_written() {
     bench.w.compact().unwrap();
     {
         let now = bench.store.now();
-        let file = &now.stand().unwrap().words.as_ref().unwrap().listed;
+        let file = &now.stand().unwrap().words.as_ref().unwrap().lying.listed;
         assert!(file.bytes > 2 * 1024 * 1024);
         assert!(file.entries >= 3_072);
     }

@@ -142,7 +142,11 @@ fn shown(view: &dyn View, key: &RowKey, row: &Row) -> bool {
 /// One row by its key, as the narrowed view gives it. `None` when it is not there, when the view
 /// withholds it, and when it is not shown: the three are one answer.
 pub fn read_row(view: &dyn View, key: &RowKey) -> Option<Row> {
-    let row = view.get(key)?;
+    row_seen(view, key, view.get(key)?)
+}
+
+/// [`read_row`] of the row `view` already gave at `key`.
+pub fn row_seen(view: &dyn View, key: &RowKey, row: Row) -> Option<Row> {
     shown(view, key, &row).then_some(row)
 }
 
@@ -221,7 +225,14 @@ pub fn read_record(view: &dyn View, id: RecordId) -> Option<(Row, RecordBody)> {
 
 /// An entity.
 pub fn read_entity_seen(view: &dyn View, id: EntityId) -> Option<(Row, EntityBody)> {
-    let row = read_row(view, &RowKey::by_id(TABLE_ENTITY, id.0))?;
+    let key = RowKey::by_id(TABLE_ENTITY, id.0);
+    let row = view.get(&key)?;
+    entity_seen(view, &key, row)
+}
+
+/// [`read_entity_seen`] of the row `view` already gave at the entity's `key`.
+pub fn entity_seen(view: &dyn View, key: &RowKey, row: Row) -> Option<(Row, EntityBody)> {
+    let row = row_seen(view, key, row)?;
     let body = row.body::<EntityBody>()?;
     Some((row, body))
 }

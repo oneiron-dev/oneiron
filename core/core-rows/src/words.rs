@@ -61,7 +61,7 @@ pub type Ground = (Name, Place, u8);
 
 /// Moment-free marks. The last three fields keep changes of rule, holders and
 /// row-specific restrictions from making an open count cover a restricted row.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Facet {
     pub ground: Ground,
     pub sources: BTreeSet<(Place, u8)>,
@@ -114,6 +114,23 @@ pub struct Page {
     /// The document its scores are added to: itself, or the first document of the same row where one row's postings
     /// came apart into several.
     pub scored_as: [u32; PAGE],
+    /// A bit for each: whether it counts as a word document in the corpus of its facet ([`Page::counts_at`]).
+    pub counts: [u32; PAGE / 32],
+}
+
+impl Page {
+    /// Whether the document at `at` counts as a word document in the corpus. Postings that came without one do not.
+    pub fn counts_at(&self, at: usize) -> bool {
+        self.counts[at / 32] >> (at % 32) & 1 == 1
+    }
+
+    pub fn set_counts(&mut self, at: usize, counts: bool) {
+        let bit = 1 << (at % 32);
+        match counts {
+            true => self.counts[at / 32] |= bit,
+            false => self.counts[at / 32] &= !bit,
+        }
+    }
 }
 
 /// The postings of one term in a stretch of documents: their numbers, growing, and how often the term stands in each,
@@ -157,5 +174,5 @@ pub trait WordIndex {
     /// of them; and whether it counts as a word document in the corpus.
     fn witness(&self, document: u32) -> Option<(RowKey, bool)>;
     /// The row a document is of and when that row was written, as its postings say.
-    fn named(&self, document: u32) -> Option<(&RowKey, Moment)>;
+    fn named(&self, document: u32) -> Option<(RowKey, Moment)>;
 }

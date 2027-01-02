@@ -879,6 +879,7 @@ impl State {
     pub fn standing_on(&mut self, stand: Arc<Stand>) {
         self.pending = Arc::new(Vec::new());
         self.unfiled = SharedMap::default();
+        self.rows.words.stand_on(&stand);
         self.set_under(Some(Arc::new(Under {
             written: None,
             stand,

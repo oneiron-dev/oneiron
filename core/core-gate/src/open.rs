@@ -673,6 +673,8 @@ impl Gate {
 
         gate.ports.phase("gate_fold");
         read_back(&mut gate, times)?;
+        // A page that did not read is told as that, never as a vault that holds no root.
+        commit::nothing_unread(&mut gate)?;
         // The existing-only open refuses a vault with no root here, before upkeep or a rooting.
         opening.refuse_unrooted(&gate.folded)?;
 

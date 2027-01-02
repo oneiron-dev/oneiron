@@ -44,13 +44,6 @@ impl LemmaSpanIndex {
     }
 }
 
-/// Embed overlapping windows of long documents with the same whitening transform as the complete
-/// corpus. This keeps a short matching passage from being diluted by the rest of a turn.
-pub struct PhysMaxSimIndex {
-    pub dim: usize,
-    pub doc_windows: Vec<Vec<Vec<f64>>>,
-}
-
 fn split_passage_windows(
     text: &str,
     win_words: usize,
@@ -74,117 +67,112 @@ fn split_passage_windows(
     out
 }
 
-impl PhysMaxSimIndex {
-    pub fn build(
-        texts: &[String],
-        raw_idf: &BTreeMap<String, f64>,
-        lemma_idf: &BTreeMap<String, f64>,
-        embedder: &PhysicsEmbedder,
-        check: Check<'_>,
-    ) -> Work<Self> {
-        let dim = embedder.dim;
-        let mut doc_windows = Vec::with_capacity(texts.len());
-        for (i, t) in texts.iter().enumerate() {
-            if i % 32 == 0 {
-                check()?;
-            }
-            let wins = split_passage_windows(t, 36, 20, 14);
-            if wins.len() == 1 {
-                let raw5 = encode_5band_spinor(t, raw_idf, lemma_idf, dim);
-                let wvec = embedder.whiten_raw_vector(&raw5);
-                let mut v = vec![0.0_f64; dim];
-                for c in 0..dim {
-                    v[c] = 0.55 * wvec[c] + 0.45 * embedder.whitened_vecs[i][c];
-                }
-                normalize(&mut v);
-                doc_windows.push(vec![v]);
-            } else {
-                let mut wvecs = Vec::with_capacity(wins.len());
-                for wtxt in wins {
-                    let raw5 = encode_5band_spinor(&wtxt, raw_idf, lemma_idf, dim);
-                    let wvec = embedder.whiten_raw_vector(&raw5);
-                    wvecs.push(wvec);
-                }
-                doc_windows.push(wvecs);
+/// Keep only one document's windows. Do not reorder the dot products or tie-breaks.
+fn document_windows(
+    t: &str,
+    i: usize,
+    raw_idf: &BTreeMap<String, f64>,
+    lemma_idf: &BTreeMap<String, f64>,
+    embedder: &PhysicsEmbedder,
+) -> Vec<Vec<f64>> {
+    let dim = embedder.dim;
+    let wins = split_passage_windows(t, 36, 20, 14);
+    if wins.len() == 1 {
+        // Short claim: fast path — project 5-band spinor through room's soft_zca_bg!
+        let raw5 = encode_5band_spinor(t, raw_idf, lemma_idf, dim);
+        let wvec = embedder.whiten_raw_vector(&raw5);
+        // Keep blend with exact room whitened vec so short docs stay aligned
+        let mut v = vec![0.0_f64; dim];
+        for c in 0..dim {
+            v[c] = 0.55 * wvec[c] + 0.45 * embedder.whitened_vecs[i][c];
+        }
+        normalize(&mut v);
+        vec![v]
+    } else {
+        let mut wvecs = Vec::with_capacity(wins.len());
+        for wtxt in wins {
+            let raw5 = encode_5band_spinor(&wtxt, raw_idf, lemma_idf, dim);
+            let wvec = embedder.whiten_raw_vector(&raw5);
+            wvecs.push(wvec);
+        }
+        wvecs
+    }
+}
+
+pub(super) fn search_maxsim(
+    texts: &[String],
+    question: &str,
+    raw_idf: &BTreeMap<String, f64>,
+    lemma_idf: &BTreeMap<String, f64>,
+    embedder: &PhysicsEmbedder,
+    rows: usize,
+    check: Check<'_>,
+) -> Work<Vec<(usize, f32)>> {
+    let q_raw5 = encode_5band_spinor(question, raw_idf, lemma_idf, embedder.dim);
+    let q_w = embedder.whiten_raw_vector(&q_raw5);
+
+    // Also build up to 3 salient query sub-clause vectors for multi-part questions
+    let clauses: Vec<String> = question
+        .split(|c: char| matches!(c, ',' | ';' | '?' | '\n'))
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.split_whitespace().count() >= 4)
+        .take(3)
+        .collect();
+    let q_sub: Vec<Vec<f64>> = if clauses.len() >= 2 {
+        clauses
+            .iter()
+            .map(|c| {
+                let r = encode_5band_spinor(c, raw_idf, lemma_idf, embedder.dim);
+                embedder.whiten_raw_vector(&r)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut scores: Vec<(usize, f32)> = Vec::with_capacity(texts.len());
+    for (doc_id, text) in texts.iter().enumerate() {
+        if doc_id % 32 == 0 {
+            check()?;
+        }
+        let wins = document_windows(text, doc_id, raw_idf, lemma_idf, embedder);
+        let mut best1 = f64::NEG_INFINITY;
+        let mut best2 = f64::NEG_INFINITY;
+        for wv in &wins {
+            let s = crate::math::dot_f64(&q_w, wv);
+            if s > best1 {
+                best2 = best1;
+                best1 = s;
+            } else if s > best2 {
+                best2 = s;
             }
         }
-        Ok(Self { dim, doc_windows })
-    }
-
-    /// Combine the two best window similarities, weighting the stronger one four times as much. For
-    /// multi-part questions, include the best match for each part.
-    pub fn search(
-        &self,
-        question: &str,
-        raw_idf: &BTreeMap<String, f64>,
-        lemma_idf: &BTreeMap<String, f64>,
-        embedder: &PhysicsEmbedder,
-        rows: usize,
-    ) -> Vec<(usize, f32)> {
-        let q_raw5 = encode_5band_spinor(question, raw_idf, lemma_idf, self.dim);
-        let q_w = embedder.whiten_raw_vector(&q_raw5);
-
-        let clauses: Vec<String> = question
-            .split(|c: char| matches!(c, ',' | ';' | '?' | '\n'))
-            .map(|s| s.trim().to_string())
-            .filter(|s| s.split_whitespace().count() >= 4)
-            .take(3)
-            .collect();
-        let q_sub: Vec<Vec<f64>> = if clauses.len() >= 2 {
-            clauses
-                .iter()
-                .map(|c| {
-                    let r = encode_5band_spinor(c, raw_idf, lemma_idf, self.dim);
-                    embedder.whiten_raw_vector(&r)
-                })
-                .collect()
+        let mut score = if wins.len() > 1 && best2 > f64::NEG_INFINITY {
+            0.80 * best1 + 0.20 * best2
         } else {
-            Vec::new()
+            best1
         };
-
-        let mut scores: Vec<(usize, f32)> = Vec::with_capacity(self.doc_windows.len());
-        for (doc_id, wins) in self.doc_windows.iter().enumerate() {
-            if wins.is_empty() {
-                continue;
-            }
-            let mut best1 = f64::NEG_INFINITY;
-            let mut best2 = f64::NEG_INFINITY;
-            for wv in wins {
-                let s = crate::math::dot_f64(&q_w, wv);
-                if s > best1 {
-                    best2 = best1;
-                    best1 = s;
-                } else if s > best2 {
-                    best2 = s;
-                }
-            }
-            let mut score = if wins.len() > 1 && best2 > f64::NEG_INFINITY {
-                0.80 * best1 + 0.20 * best2
-            } else {
-                best1
-            };
-            if !q_sub.is_empty() {
-                let mut sub_sum = 0.0;
-                for qv in &q_sub {
-                    let mut ms = f64::NEG_INFINITY;
-                    for wv in wins {
-                        let s = crate::math::dot_f64(qv, wv);
-                        if s > ms {
-                            ms = s;
-                        }
+        if !q_sub.is_empty() {
+            let mut sub_sum = 0.0;
+            for qv in &q_sub {
+                let mut ms = f64::NEG_INFINITY;
+                for wv in &wins {
+                    let s = crate::math::dot_f64(qv, wv);
+                    if s > ms {
+                        ms = s;
                     }
-                    sub_sum += ms.max(0.0);
                 }
-                score = 0.72 * score + 0.28 * (sub_sum / q_sub.len() as f64);
+                sub_sum += ms.max(0.0);
             }
-            if score > 0.0 {
-                scores.push((doc_id, score as f32));
-            }
+            score = 0.72 * score + 0.28 * (sub_sum / q_sub.len() as f64);
         }
-        scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        scores.truncate(rows);
-        scores
+        if score > 0.0 {
+            scores.push((doc_id, score as f32));
+        }
     }
+    check()?;
+    scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    scores.truncate(rows);
+    Ok(scores)
 }
 /// Second-round feedback uses only the visible hits of this caller. Shift the query toward their
 /// whitened centroid and add rare lemmas supported by multiple first-round results.

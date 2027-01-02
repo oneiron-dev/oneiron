@@ -404,7 +404,15 @@ fn an_erase_with_a_reader_holding_an_older_file_leaves_no_file_with_the_erased_t
 
         // Compact once more: replaces the words file (dooming the old one while `reader` holds it).
         let mut r = Random(21);
-        apply(&mut w, vec![put(&NOTE, 2, row(&NOTE, &mut r, 64, 2))]);
+        let (key_2, row_2) = word_list_row(&row_key(&NOTE, 2), id(b"another term"));
+        let words_2 = Op::Put {
+            key: key_2,
+            row: row_2,
+        };
+        apply(
+            &mut w,
+            vec![put(&NOTE, 2, row(&NOTE, &mut r, 64, 2)), words_2],
+        );
         w.compact().unwrap();
 
         let before = unpack(&FolderFiles::new(dir.path()), &key).unwrap();

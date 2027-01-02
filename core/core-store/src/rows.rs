@@ -10,7 +10,7 @@ use crate::kinds::KindDecl;
 use crate::pages::file::{BodyAt, Entry, Held, PageFile, Passed, Slot, Unread};
 use crate::pages::merge::{Merge, Run};
 use crate::pages::stand::{Begin, PASS_BODY_PAGES, PassBodies, Stand};
-use crate::pages::{PART_ROWS, PART_WORD_GUARD, PART_WORD_KINDS};
+use crate::pages::{PART_ROWS, PART_WORD_GUARD, PART_WORD_KINDS, PART_WORD_LOTS, PART_WORD_META};
 use crate::shared::{SharedMap, TableMap};
 use crate::state::over::{Over, Under, row_slot};
 use crate::word_rows::{ListRead, Sides, Taken, Words, is_word_table};
@@ -676,11 +676,14 @@ impl Rows {
 
     /// The layers below the newest rows.
     pub fn stand_under(&mut self, under: Option<Arc<Under>>) {
+        self.words.note_in(under.as_ref().map(|under| under.fault.clone()).unwrap_or_default());
         self.kept.under = under;
     }
 
     /// Takes the newest rows and the marks of those gone, for the file a compaction writes; none is newest after it.
+    /// The words are written by it too: what changes of them from here on is told apart.
     pub fn take_newest(&mut self) -> (TableMap<Kept>, SharedMap<RowKey, u64>) {
+        self.words.freeze();
         (
             std::mem::take(&mut self.kept.now),
             std::mem::take(&mut self.kept.gone),
@@ -735,19 +738,18 @@ impl Rows {
         }
     }
 
-    /// Reads the file of the words the moment stands on, whole: every row the words stand for, then what the file
-    /// keeps beside them to count them ([`Words::sides`]). No row of the vault is read for it, but those of the word
-    /// tables kept as rows where the file says there are some.
+    /// Stands the words on their file: its sums and columns are read, and no list ([`Words::read_paged`]). A file in the
+    /// form of before is read whole: every row the words stand for, then what the file keeps beside them to count
+    /// them. No row of the vault is read for it, but those of the word tables kept as rows where the file says there
+    /// are some.
     pub fn read_words(&mut self) -> Result<(), Unread> {
         let Some(under) = self.kept.under.clone() else {
             return Ok(());
         };
-        let Some(lying) = &under.stand.words else {
-            return Ok(());
-        };
-        let (files, key) = (under.stand.files.as_ref(), &under.stand.key);
-        let file = PageFile::open(files, key, lying.listed.name)?;
-        self.take_words(&file, &under.stand)
+        match &under.stand.words {
+            Some(open) if !self.words.read_paged(&under.stand)? => self.take_words(&open.file, &under.stand),
+            _ => Ok(()),
+        }
     }
 
     fn take_words(&mut self, file: &PageFile, stand: &Stand) -> Result<(), Unread> {
@@ -756,6 +758,8 @@ impl Rows {
             Posting(RowKey, Row, u64),
             Guard(Vec<u8>, Vec<u8>),
             Kinds(Name, Vec<u8>, Vec<u8>),
+            /// What the lists say again in pages: its sums are held against them in the end.
+            Paged,
         }
 
         let unread = |what: &str| Unread::Damaged(format!("the file of the words holds {what}"));
@@ -775,9 +779,10 @@ impl Rows {
             }
             (PART_WORD_GUARD, Held::Bytes(bytes)) => Ok(Said::Guard(slot.key, bytes)),
             (PART_WORD_KINDS, Held::Bytes(bytes)) => Ok(Said::Kinds(slot.table, slot.key, bytes)),
+            (PART_WORD_META..=PART_WORD_LOTS, Held::Bytes(_)) => Ok(Said::Paged),
             _ => Err(unread("an entry that is none of its own")),
         };
-        let (mut commits, mut sides) = (Vec::new(), Sides::default());
+        let (mut commits, mut sides, mut pages) = (Vec::new(), Sides::default(), false);
         file.each_page(
             stand.files.as_ref(),
             &stand.key,
@@ -795,6 +800,7 @@ impl Rows {
                         }
                         Said::Guard(key, bytes) => drop(sides.guards.insert(key, bytes)),
                         Said::Kinds(table, key, bytes) => sides.kinds.push((table, key, bytes)),
+                        Said::Paged => pages = true,
                     }
                 }
                 Ok(())
@@ -804,7 +810,7 @@ impl Rows {
             self.words.commit_of(&key, seq);
         }
         match self.words.settle_from(sides, &self.kept) {
-            true => Ok(()),
+            true => self.words.hold_reread(stand, pages),
             false => Err(unread("a count that cannot be read")),
         }
     }
@@ -815,11 +821,31 @@ impl Rows {
         self.words.settle(&self.kept, kinds);
     }
 
-    /// The image and the journal are in: the words of a vault of before, a row a posting, are packed.
+    /// The image and the journal are in: the words of a vault of before, a row a posting, are packed. True when an
+    /// image is due.
     pub fn pack_lists(&mut self, kinds: Option<&Kinds>) -> bool {
         self.words.pack_lists(&mut self.kept, kinds)
     }
 }
 
-/// The rows of the words as a snapshot lends them: made at the first ask.
-pub(crate) type Made = std::sync::OnceLock<Arc<Vec<(RowKey, Row)>>>;
+/// The rows of the words as a snapshot lends them: made at the first ask. A copy of the snapshot makes them itself:
+/// where a page did not read they are not all there, and the cell that says so may not be the copy's
+/// (`Snapshot::with_isolated_fault`).
+#[derive(Default)]
+pub(crate) struct Made(std::sync::OnceLock<Arc<Vec<(RowKey, Row)>>>);
+
+impl Made {
+    pub fn new() -> Made {
+        Made::default()
+    }
+
+    pub fn get_or_init(&self, make: impl FnOnce() -> Arc<Vec<(RowKey, Row)>>) -> &Arc<Vec<(RowKey, Row)>> {
+        self.0.get_or_init(make)
+    }
+}
+
+impl Clone for Made {
+    fn clone(&self) -> Made {
+        Made::default()
+    }
+}

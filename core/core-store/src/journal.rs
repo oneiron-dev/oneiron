@@ -26,11 +26,11 @@
 
 use crate::engine::{CommitStep, Engine, EngineFacts, LogHead, Opened, Opening, Room, Seam, hold};
 use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, write_whole};
-use crate::pages::cache::{Cache, Counted as PagesCounted, Memory};
+use crate::pages::cache::{Cache, Counted as PagesCounted, DEFAULT_CACHE_BYTES, Memory};
 use crate::pages::carry_over;
 use crate::pages::file::FileName;
 use crate::pages::packing::{LargeKept, LargeListCopy, LargeListEntry, LargeMoved, TextsMoved};
-use crate::pages::stand::{Lying, Open, Stand};
+use crate::pages::stand::{Open, Stand};
 use crate::state::State;
 use crate::{BlobHash, BlobRangeOutcome, ByteRange, words};
 use core_base::register::Refusal;
@@ -227,7 +227,7 @@ impl JournalEngine {
             false,
         )?;
 
-        let cache = Arc::new(Cache::new(Memory::Free));
+        let cache = Arc::new(Cache::new(Memory::Most(DEFAULT_CACHE_BYTES)));
         let read = Reading { files: &files, key: &key, cache: &cache, repair: !reads_only };
         let read = if reads_only { read.beside_the_writer(steps) } else { read.moment(steps) };
         let Moment { head, log_bytes, opened } = read?;
@@ -394,8 +394,8 @@ impl Reading<'_> {
         Ok(Moment { head: journal.head.clone(), log_bytes, opened })
     }
 
-    /// The files the head names, each opened (its head and its first keys read, and no page of rows), and the file
-    /// of the words read whole. Gives the bytes of the file of the words: what every compaction writes again.
+    /// The files the head names, each opened (its head and its first keys read, and no page of rows). Of the file of
+    /// the words the sums and the columns are read. Gives the bytes of the file of the words.
     fn list(&self, head: &paged::ListHead, mut stand: Stand, opening: &mut Opening<'_>) -> Result<u64, Refusal> {
         let open = |listed: &crate::pages::Listed| {
             Open::open(self.files, self.key, self.cache, listed.clone()).map_err(|unread| unread.to_a_writer())
@@ -406,10 +406,7 @@ impl Reading<'_> {
         stand.rows = rows.into_iter().map(open).collect::<Result<_, _>>()?;
         stand.bodies = bodies.into_iter().map(open).collect::<Result<_, _>>()?;
         stand.made = head.made.files().iter().map(open).collect::<Result<_, _>>()?;
-        stand.words = head
-            .words
-            .as_ref()
-            .map(|words| Arc::new(Lying::new(self.files, self.cache, words.clone())));
+        stand.words = head.words.as_ref().map(open).transpose()?;
         opening.list(head, stand)?;
         Ok(head.words.as_ref().map_or(0, |words| words.bytes))
     }

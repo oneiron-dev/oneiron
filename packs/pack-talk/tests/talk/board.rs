@@ -15,8 +15,14 @@ fn the_port_this_pack_fills_and_its_operation_are_the_boards_own_names() {
 }
 
 use crate::laboratory::*;
+use core_gate::folded::Folded;
+use core_gate::types::{ReadState, Times};
+use core_gate::view::{BodyOf, NarrowedView, Reader};
 use core_pack_api::CompiledBody;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::replica::CopyState;
+use core_pack_api::rows::store::Op;
+use core_store::{Change, Store};
 use forms_board::{
     BuildArgs, CellValue, Frame, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter,
 };
@@ -29,6 +35,7 @@ use pack_talk::verbs::{STREAM_CANCEL, STREAM_FINISH, TURN_ASK_AGAIN};
 use pack_talk::words;
 use proofs_host::KEPT_ASIDE;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 // The section is a port entry, not a caller verb. Exercise its typed answer over
 // the real reader's narrowed room view; the frame below also goes through the port.
@@ -164,6 +171,87 @@ fn board_section_lists_addressed_turns_and_redacts_erased_message_excerpts() {
         cell(&redacted.rows[0], "excerpt"),
         &CellValue::Text(String::new())
     );
+}
+
+/// The count is kept until a table it was read from changes, and the messages that confirm a closed ask are one. No
+/// act changes that table alone, so the vault's rows are put in a store of the test's and read there by the Gate's view.
+#[test]
+fn a_warm_board_section_sees_a_change_of_the_messages_alone() {
+    let mut lab = Lab::open();
+    let asker = lab.person("asker");
+    let who = Some(asker.key);
+    let ask = lab.post(who, lab.to(&[lab.owner]), "a question");
+    lab.post(None, lab.answering(&ask, &[asker.person.0]), "an answer");
+    let (owner, turn) = (lab.owner, turn_row_key(lab.room.id, ask.turn));
+    let message = message_row_key(lab.room.id, ask.turn, ask.messages[0]);
+
+    let core = core_gate::tables::core_decl().unwrap();
+    let (store, mut write) = Store::open_in_memory();
+    let talk = [pack_talk::declaration()];
+    let tables = core_gate::tables::build_tables(&core, &talk, &store.snapshot()).unwrap();
+    let tables = Arc::new(tables);
+    write.set_kinds(&tables.kinds).unwrap();
+    let rows = lab.vault.stored_rows().into_iter();
+    let ops = rows.map(|(key, row)| Op::Put { key, row }).collect();
+    write
+        .apply(Change {
+            expects: vec![],
+            ops,
+        })
+        .unwrap();
+    lab.vault.reopen();
+
+    let input = proofs_host::frame(raw(&request()));
+    lab.steps.next(READ_ROOM, move |call| {
+        let section = || -> SectionAnswer {
+            let read = ReadState {
+                snapshot: store.snapshot(),
+                folded: Arc::new(Folded::empty()),
+                tables: tables.clone(),
+                verbs: Arc::default(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("machine"),
+                times: Times {
+                    recording: call.cx.at,
+                    authority: call.cx.at,
+                },
+            };
+            let reader = Reader::Everything {
+                reader: owner,
+                at: call.cx.at,
+            };
+            let view = NarrowedView::new(&read, BodyOf::Pack(pack_talk::PACK), reader, vec![]);
+            let body = pack_talk::body();
+            let answer = body
+                .call(&BOARD_SECTION, call.cx, &view, &input, call.core)
+                .unwrap();
+            decode(&answer.output)
+        };
+        for _ in 0..2 {
+            assert_eq!(section().total, 0);
+        }
+        let ops = vec![Op::Delete { key: message }];
+        write
+            .apply(Change {
+                expects: vec![],
+                ops,
+            })
+            .unwrap();
+        for _ in 0..2 {
+            let now = section();
+            assert_eq!(now.total, 1);
+            assert_eq!(
+                (now.counts[1].label.as_str(), now.counts[1].count),
+                ("addressed", 1)
+            );
+            assert_eq!(now.rows[0].key, turn);
+        }
+        Ok(core_pack_api::Answer::default())
+    });
+    done(lab.call(None, READ_ROOM, &()), &READ_ROOM);
 }
 
 #[test]
