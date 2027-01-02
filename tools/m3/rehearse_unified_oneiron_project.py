@@ -772,16 +772,37 @@ def copy_keys(keys: Path, to: Path) -> int:
     return copied
 
 
-def fires_again(vault: Vault, pre_due: dict, restored_due: dict) -> dict:
+def applied_receipts(vault: Vault, verb: str, since_ms: int) -> set[str]:
+    """The calls of a job's own body from a moment on that say `Applied`, by the vault's own list, page after page. The
+    machine's receipts of the same name are the claim and the end of the try, and are not counted."""
+    found, after = set(), None
+    while True:
+        page = vault.call("vault.receipts", {"from": since_ms, "to": int(time.time() * 1000) + 60_000, "after": after})
+        found |= {row["call"] for row in page["receipts"]
+                  if row["verb"] == verb and row["end"] == "Applied" and row["actor"]["kind"] == "Pack"}
+        after = page.get("next")
+        if not after:
+            return found
+
+
+def machine_of(vault: Vault) -> str:
+    return json.loads(vault.program(["status"]).stdout)["machine"]
+
+
+def fires_again(vault: Vault, home: str, pre_due: dict, restored_due: dict) -> dict:
     """The restored vault joins as the one home, and a job that came with the image runs there.
 
     `import.rescan` is the job that can be waited for: its cadence is a Setting, and a change of it arms the standing
     row again. The other two are days away, so a try that is claimed after the change is the rescan's.
     """
+    need(machine_of(vault) != home, "the restored vault acts as the home before its join")
     vault.call("replica.no_other_machine_left")
     joined = vault.settled()
+    need(machine_of(vault) == home, "the restored vault is not the home machine after its join", machine_of(vault), home)
     need(scheduled(joined) == pre_due, "the join changed what is scheduled", pre_due, scheduled(joined))
     tries = rows_in(joined, "run.try")
+    # The vault of the image ran the rescan too, and its receipts came with it.
+    came = applied_receipts(vault, "import.rescan", 0)
     need(tries == 0, "a job ran before its time came", tries)
     vault.call("setting.set", {"key": RESCAN_EVERY, "place": "Vault", "value": {"Map": {"every_ms": {"Int": RESCAN_FAST_MS}}}})
     began = time.time()
@@ -794,9 +815,14 @@ def fires_again(vault: Vault, pre_due: dict, restored_due: dict) -> dict:
         need(time.time() - began < 60, "no scheduled job ran on the restored home", scheduled(count), fired)
         time.sleep(0.5)
     need(scheduled(count) == pre_due, "a job that ran was not armed again", pre_due, scheduled(count))
+    # A try says that some job began; the receipt says which one, and that its act was applied.
+    while len(applied := applied_receipts(vault, "import.rescan", int(began * 1000)) - came) < 2:
+        need(time.time() - began < 60, "the rescan that fired left no applied receipts", len(applied))
+        time.sleep(0.5)
     return {"jobs": SCHEDULED, "rows_pre_image": pre_due, "rows_restored": restored_due, "rows_after_firing": scheduled(count),
-            "joined_by": "replica.no_other_machine_left", "fired": "import.rescan", "cadence_key": RESCAN_EVERY,
-            "cadence_ms": RESCAN_FAST_MS, "run_try_delta": fired, "seconds_to_two_firings": round(time.time() - began, 1)}
+            "joined_by": "replica.no_other_machine_left", "home_machine_only_after_the_join": True, "fired": "import.rescan", "cadence_key": RESCAN_EVERY,
+            "cadence_ms": RESCAN_FAST_MS, "run_try_delta": fired, "applied_receipts_of_the_fired_job": len(applied),
+            "seconds_to_two_firings": round(time.time() - began, 1)}
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -937,7 +963,7 @@ def rehearse(oneiron: str, work: Path, report: dict) -> None:
             "run_state_tables_that_differ": sorted(rolled),
             "old_projects_back": len(LEGACY), "unified_project_present": False, "corpus_sources_present": 0}
         say(f"  V8_drill_a_true_rollback: {json.dumps(checks['V8_drill_a_true_rollback'])}")
-        checks["V8_schedule_rearmed"] = fires_again(rollback, pre_due, restored_due)
+        checks["V8_schedule_rearmed"] = fires_again(rollback, ids["machine"], pre_due, restored_due)
         say(f"  V8_schedule_rearmed: {json.dumps(checks['V8_schedule_rearmed'])}")
         rollback.stop()
         rollback = None
