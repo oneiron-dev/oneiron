@@ -39,9 +39,13 @@ pub struct DocsPage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocsSegment {
+    /// The number of the section the unit stands in (0 before the first heading).
     pub section: String,
     pub block: String,
     pub text: String,
+    /// The words of the heading that opened that section, as written (without its `#`); empty before the first.
+    #[serde(default)]
+    pub heading: String,
 }
 
 /// The id of what is drawn from one segment of one page: each part with its length, hashed.
@@ -128,19 +132,32 @@ impl IngestSource for DocsExportSource {
 pub fn docs_semantic_segments(text: &str) -> Vec<DocsSegment> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
     let mut section = 0usize;
+    let mut heading = String::new();
     let mut occurrences = std::collections::BTreeMap::new();
     let mut segments = Vec::new();
     for unit in text.split("\n\n").filter(|block| !block.trim().is_empty()) {
         if unit.starts_with('#') {
             section += 1;
+            let line = unit.lines().next().unwrap_or("");
+            heading = line
+                .trim_start_matches('#')
+                .trim()
+                .trim_end_matches('#')
+                .trim_end()
+                .to_owned();
         }
         let digest = super::content_hash_hex(unit.as_bytes());
         let occurrence = occurrences.entry(digest.clone()).or_insert(0usize);
         let block = format!("{digest}:{occurrence}");
         *occurrence += 1;
-        let pieces = bounded_pieces(unit);
+        let pieces = bounded_pieces(unit, DOCS_SEGMENT_MAX_BYTES);
         if pieces.len() == 1 {
-            segments.push(DocsSegment { section: section.to_string(), block, text: unit.to_owned() });
+            segments.push(DocsSegment {
+                section: section.to_string(),
+                block,
+                text: unit.to_owned(),
+                heading: heading.clone(),
+            });
             continue;
         }
         for (index, piece) in pieces.into_iter().enumerate() {
@@ -148,19 +165,21 @@ pub fn docs_semantic_segments(text: &str) -> Vec<DocsSegment> {
                 section: section.to_string(),
                 block: format!("{block}:{index}"),
                 text: piece.to_owned(),
+                heading: heading.clone(),
             });
         }
     }
     segments
 }
 
-/// `unit` in pieces of at most [`DOCS_SEGMENT_MAX_BYTES`], each ending after the last line break in its second
-/// half, else the last space there, else at the last character boundary that fits.
-fn bounded_pieces(unit: &str) -> Vec<&str> {
+/// `unit` in pieces of at most `max` bytes (a segment's [`DOCS_SEGMENT_MAX_BYTES`], a chunk's own bound), each
+/// ending after the last line break in its second half, else the last space there, else at the last character
+/// boundary that fits.
+pub(crate) fn bounded_pieces(unit: &str, max: usize) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut rest = unit;
-    while rest.len() > DOCS_SEGMENT_MAX_BYTES {
-        let mut limit = DOCS_SEGMENT_MAX_BYTES;
+    while rest.len() > max {
+        let mut limit = max;
         while !rest.is_char_boundary(limit) {
             limit -= 1;
         }

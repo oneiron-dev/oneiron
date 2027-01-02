@@ -20,7 +20,7 @@ use core_pack_api::{
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 9, 0);
+pub const VERSION: Version = Version::new(0, 10, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -126,9 +126,26 @@ fn declared_kinds() -> Vec<KindDecl> {
     document.erased_with = vec![
         kinds::LANDED,
         kinds::FOUND_CALL,
+        kinds::CHUNK,
         KIND_LINEAGE,
         KIND_ARCHIVE_MARK,
     ];
+    // One chunk of a document's text: an Entity with a text document too, but found by its words AND by its
+    // vector (the document itself stays words alone: its chunks are the vector's unit). It is written from its
+    // document and from its source, so the erase of either takes it, with its lineage and archive mark.
+    let mut chunk = KindDecl::new(
+        kinds::CHUNK,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    chunk.indexed = Indexed {
+        words: true,
+        vector: true,
+        graph: false,
+    };
+    chunk.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // Tables of the pack's own: ids, counts, states and moments; no word of the material, and no hash of it
     // outside the row that goes with its document.
     let plain = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
@@ -141,9 +158,12 @@ fn declared_kinds() -> Vec<KindDecl> {
     // The erase of a source takes what it brought: its items (keyed under it), and the documents and kept files
     // written from it, each with what goes with it (a document's landed hash and found calls).
     let mut source = plain(kinds::SOURCE);
-    source.erased_with = vec![kinds::ITEM, kinds::DOCUMENT, kinds::UPLOAD];
+    source.erased_with = vec![kinds::ITEM, kinds::DOCUMENT, kinds::CHUNK, kinds::UPLOAD];
     vec![
         document.both_stand(),
+        chunk.both_stand(),
+        // A project's repository by name: a name the Owner chose, an id and a flag.
+        plain(kinds::REPO_BINDING),
         plain(kinds::LANDED),
         plain(kinds::FOUND_CALL),
         upload,
@@ -243,6 +263,24 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::SESSION_IMPORTED,
             Undo::Unstated,
         ),
+        // One delta of a watched folder is one batch, as a run's: its way back is the undo of that batch.
+        write(
+            verbs::FOLDER_DELTA,
+            form::FOLDER_DELTA,
+            form::RAN,
+            Undo::ByVerb {
+                verb: verbs::BATCH_UNDO,
+            },
+        ),
+        VerbDecl::read(verbs::SEARCH, form::SEARCH_ASKED, form::SEARCH_HITS),
+        // A binding is put again to change it: the same verb is its way back.
+        write(
+            verbs::REPO_BIND,
+            form::REPO_BIND,
+            form::REPO_BIND,
+            Undo::Unstated,
+        ),
+        VerbDecl::read(verbs::REPO_LIST, form::REPO_LIST_ASKED, form::REPO_LISTED),
     ]
 }
 
@@ -290,10 +328,18 @@ fn declared_keys() -> Vec<KeyDecl> {
             CompareRule::NotComparable,
         ),
         source_level::decl(),
+        // The vault's own routing rules: none by default, and no order between two lists of them.
+        KeyDecl::new(
+            keys::ROUTE_RULES,
+            Value::List(Vec::new()),
+            Value::List(Vec::new()),
+            CompareRule::NotComparable,
+        ),
     ]
 }
 
-/// The brief's presets: a Member holds the run and the read, into a place they reach; every other verb is an
+/// The brief's presets: a Member holds the run and the reads (the read, the search, the list of repositories), into
+/// a place they reach; every other verb is an
 /// Owner's, or a holder's under a Grant that names it.
 fn role_presets() -> Vec<RolePreset> {
     vec![
@@ -321,6 +367,9 @@ fn role_presets() -> Vec<RolePreset> {
                 act_power_name(verbs::RUN.as_str()).expect("import.power.run"),
                 verbs::READ,
                 verbs::SESSION,
+                // The two reads of a corpus collection, as the read is theirs.
+                verbs::SEARCH,
+                verbs::REPO_LIST,
             ],
         },
         RolePreset {

@@ -28,6 +28,8 @@ pub mod child;
 pub mod clock;
 pub mod code_mode_guide;
 pub mod code_mode_help;
+pub mod code_weave;
+pub mod corpus_watch;
 pub mod detached;
 pub mod door;
 pub mod fenced_code;

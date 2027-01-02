@@ -2,6 +2,7 @@
 pub mod conversation;
 
 mod called_by_a_body;
+mod corpus;
 mod fixtures;
 mod formats;
 mod gate;

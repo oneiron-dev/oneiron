@@ -24,9 +24,51 @@ pub struct Front {
     pub title: Option<String>,
     /// `type`, else `metadata.type`.
     pub label: Option<String>,
+    /// `tags`, else `tag`, else `keywords`: a list, or one line with commas between them. Each without a leading
+    /// `#`, once, at most [`FRONT_TAGS_CEILING`] of at most [`FRONT_TAG_BYTES`] bytes.
+    pub tags: Vec<String>,
+    /// `project`, else `collection`, else `category`.
+    pub project: Option<String>,
     /// Every key and value as it decodes, each as it is, one `key: value`
     /// a line: an escape in the file can spell what its text does not show.
     pub decoded: String,
+}
+
+/// The most tags read from one note's front matter, and the most bytes of one.
+pub const FRONT_TAGS_CEILING: usize = 256;
+pub const FRONT_TAG_BYTES: usize = 64;
+
+/// The tags a front matter value names: the items of a list, or the parts of one line between commas.
+fn front_tags(value: Option<&serde_yaml_ng::Value>) -> Vec<String> {
+    use serde_yaml_ng::Value;
+    let scalar = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    };
+    let stated: Vec<String> = match value {
+        Some(Value::Sequence(items)) => items.iter().filter_map(scalar).collect(),
+        Some(Value::String(line)) => line.split(',').map(str::to_owned).collect(),
+        Some(other) => scalar(other).into_iter().collect(),
+        None => Vec::new(),
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for tag in stated {
+        let tag = tag.trim().trim_start_matches('#').trim();
+        let mut end = tag.len().min(FRONT_TAG_BYTES);
+        while !tag.is_char_boundary(end) {
+            end -= 1;
+        }
+        let tag = tag[..end].trim_end();
+        if !tag.is_empty()
+            && !tags.iter().any(|kept| kept == tag)
+            && tags.len() < FRONT_TAGS_CEILING
+        {
+            tags.push(tag.to_owned());
+        }
+    }
+    tags
 }
 
 /// The YAML a note opens with, between a first line `---` and the next line
@@ -72,6 +114,14 @@ pub fn frontmatter(yaml: &str) -> Option<Front> {
                     .and_then(|metadata| metadata.get("type")),
             )
         }),
+        tags: front_tags(
+            ["tags", "tag", "keywords"]
+                .into_iter()
+                .find_map(|key| value.get(key).filter(|value| !value.is_null())),
+        ),
+        project: ["project", "collection", "category"]
+            .into_iter()
+            .find_map(|key| text(value.get(key))),
         decoded,
     })
 }
@@ -571,5 +621,45 @@ mod tests {
             );
             assert!(links.iter().all(|link| link.target.is_empty()));
         }
+    }
+
+    #[test]
+    fn front_matter_names_tags_and_a_project() {
+        let front = |yaml: &str| frontmatter(yaml).expect("yaml");
+        let listed = front(
+            "title: Tides\ntype: hub\ntags: [harbour, '#tides', harbour, 7]\nproject: Harbour log\n",
+        );
+        assert_eq!(listed.tags, ["harbour", "tides", "7"]);
+        assert_eq!(listed.project.as_deref(), Some("Harbour log"));
+        assert_eq!(
+            front("tags: harbour, tides ,, boats\n").tags,
+            ["harbour", "tides", "boats"]
+        );
+        assert_eq!(front("tag: harbour\ncollection: Logs\n").tags, ["harbour"]);
+        assert_eq!(
+            front("tag: harbour\ncollection: Logs\n").project.as_deref(),
+            Some("Logs")
+        );
+        assert_eq!(
+            front("keywords:\n  - a\n  - b\ncategory: Notes\n").tags,
+            ["a", "b"]
+        );
+        assert_eq!(
+            front("keywords:\n  - a\ncategory: Notes\n")
+                .project
+                .as_deref(),
+            Some("Notes")
+        );
+        let none = front("title: Tides\n");
+        assert!(none.tags.is_empty() && none.project.is_none());
+        let many: Vec<String> = (0..FRONT_TAGS_CEILING + 9)
+            .map(|n| format!("t{n}"))
+            .collect();
+        assert_eq!(
+            front(&format!("tags: [{}]\n", many.join(", "))).tags.len(),
+            FRONT_TAGS_CEILING
+        );
+        let long = front(&format!("tags: [{}]\n", "é".repeat(FRONT_TAG_BYTES)));
+        assert!(long.tags[0].len() <= FRONT_TAG_BYTES && long.tags[0].chars().all(|c| c == 'é'));
     }
 }

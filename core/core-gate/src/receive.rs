@@ -268,10 +268,8 @@ impl Gate {
         if empty {
             return Ok(false);
         }
-        let view = self.store.snapshot();
-        let Some(row) = view.get(&progress_key()) else {
-            let receipts = view.scan(&crate::kinds::TABLE_LOCAL, EXCHANGE_PREFIX);
-            return Ok(!receipts.is_empty());
+        let Some(row) = self.store.snapshot().get(&progress_key()) else {
+            return Ok(self.has_saved_reconnect());
         };
         let mut progress: Progress = row.read().ok_or_else(unreadable_progress)?;
         progress.state.reclaimed_after_restart = false;
@@ -282,6 +280,13 @@ impl Gate {
             .unwrap_or(ReconnectBlockReason::RestartFenced);
         self.rewind(why)?;
         Ok(true)
+    }
+
+    /// True where this copy saved a fence or an exchange of its own, in this boot or before it.
+    pub(crate) fn has_saved_reconnect(&self) -> bool {
+        let view = self.store.snapshot();
+        view.get(&progress_key()).is_some()
+            || !view.scan(&crate::kinds::TABLE_LOCAL, EXCHANGE_PREFIX).is_empty()
     }
 
     /// Local readiness is for this boot only. It is not evidence of peer contact.

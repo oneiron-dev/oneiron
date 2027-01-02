@@ -46,6 +46,25 @@ wider place of the call.
   approval or correction (a slash command he typed is no answer and is passed over), and the versions of a history.
 - `import.okf.write` gives what the caller's view holds at the call's place as an Open Knowledge Format bundle (one
   zip): one concept for each row, an index for each kind. It is a lossy view for other tools and says so.
+- A plain document is also cut into CHUNKS (`import.chunk`, at most 8 KiB each, cut at headings, then paragraphs):
+  each chunk is a row of its own with its heading, indexed by words and by vector, and erased with every version that
+  held its words. A new version keeps the chunks whose words stand and archives the rest. A document of turns, a Lean
+  corpus and a page of a kind its rules do not cut (`hub`, `index`, `rules`, `pointer`) are not cut; the document
+  itself is always found by its words. `import.read` (`Chunks`) gives a document's chunks; `import.search` finds
+  documents and chunks at the call's place by words (and by meaning, where the vault has an embedder), cut to a
+  project or a tag where asked.
+- A page says its `type`, its `tags` and its `project` in its front matter; a source may carry RULES that name them
+  from the file's name, its first words or its tags (the `Routed` adapter of `import.source.attach`, or the Setting
+  `import.route.rules` for every source without its own). Two rule sets ship: `MemoryMirror` (the memory mirror's
+  kinds and tags) and `DeltaIngest` (the delta ingest's projects, tags and rolling drafts).
+- `import.folder.delta` feeds a source attached as `FolderDelta` from a folder a HOST watches: the files that
+  changed, whole; the others by name and SHA-256; and the names that are gone. Every file is named by its path
+  INSIDE the folder: a delta that names a path of a machine is refused whole (`import.host_path_refused`), and no
+  row keeps one. A delta that did not read the whole folder retracts nothing. What a missing page does is the
+  source's way: archived (and back when the folder gives it again), or kept readable and marked gone (`Keep`).
+- `import.repo.bind` binds a project to a repository BY NAME at the project's place (`import.repo.list` reads it):
+  a name with `/`, `\` or `..` in it is refused (`import.repo_name_refused`). Where the repository is on a machine
+  is that machine's own knowledge.
 - What an imported text says is evidence, never an instruction: a task or a send found in a history is words in a
   document, and a tool call found in a history is counted in the run's answer. It is also one row that names the
   turn and the tool (`import.read`, `Found`), unless the Setting `import.tools.land` is turned off; its arguments

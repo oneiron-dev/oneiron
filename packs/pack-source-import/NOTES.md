@@ -1,3 +1,46 @@
+# pack-source-import: notes after the run that makes the Corpus (track 2C, version 0.10.0)
+
+## The run that cuts documents into chunks, feeds folders by deltas, routes, searches and binds a repository
+It stands in for two programs that ran OUTSIDE the vault and wrote into it page by page (the memory mirror and the
+delta ingest). Their tables are now rule sets of this pack (`src/route.rs`); the half only a host can do (reading a
+folder) is `hosts/node/src/corpus_watch.rs`, which feeds `import.folder.delta`.
+1. A CHUNK IS A ROW, AND ITS ID IS NOT MADE FROM ITS WORDS. The brief asked for chunk entities made by content
+   hash. The core refuses that (`memory.id_from_content`: the origin of an erasable entity may not be its content
+   nor a hash of it), rightly: such an id says what an erased text was. So a chunk's origin is
+   `chunk/ ‖ item ‖ the batch it was born in ‖ its ordinal`, and the content address (`{hash}:{occurrence}`) is its
+   `segment`, kept in the version's `LandedRow.chunks`. A new version puts a chunk whose segment stands AGAIN under
+   the same origin: the same row, its lineage JOINED with the new document, so an erase of any version that held
+   the words takes the chunk. Chunks no version holds any more are archived; undo and a return move them with
+   their document. Fields: `import.document`, `import.source`, `import.item`, `import.segment`, `import.order`,
+   `import.heading`, `import.tags`, `import.project`, `type`.
+2. WHAT IS NOT CUT. Turns, a Lean corpus, and a page whose rule set names its kind in `no_chunk_kinds`. The
+   document row is word-indexed as before, so such a page is still found (as a whole document: `chunk: None`).
+   Documents landed before 0.10.0 are not cut until their source gives them again with new words (no backfill).
+3. A SEARCH HIT IS OF THE VERSION THAT STANDS. `import.search` asks the core's index at the call's place, then
+   keeps a chunk only where the item's current version holds it, and a whole document only where it has no chunks.
+   The project and tag filters read the DOCUMENT's fields. With no embedder bound the search is by words alone.
+4. THE TOMBSTONE. A retracted item keeps its row: `state: Retracted`, `retracted_at`, `gone_hash` (the SHA-256 its
+   text had), also where its document was archived by a person before (then nothing moves: `kept`). `Keep` leaves
+   the document and its chunks standing and readable; a return or an undo moves nothing for a kept row. An erased
+   document gets no tombstone.
+5. A DELTA. Incremental: a delta that changes nothing writes nothing (no batch row). An item with no bytes is
+   "unchanged since the hash I name": known where the vault holds that hash, else left out (`NotRead`) and the host
+   sends it whole. The bytes must hash to the SHA-256 named. Rolling drafts of one family are ONE item; the highest
+   number stands; a lower one lands only where the standing one is named gone in the same complete delta, or is
+   retracted already. A routing digest is part of the revision of a routed item: a changed tag or rule lands a new
+   version though the bytes stand.
+6. NO PATH OF A MACHINE. An id of a delta is a path inside its folder: absolute, `..`, `\`, a drive, a control
+   character or `~` refuse the WHOLE delta, and the id is never said back. A repository is bound by name.
+7. BESIDE THE BRIEF: an attach states its rules with its ADAPTER (`Adapter::Routed { format, route }`, a new
+   variant at the end; the source is kept as `Shipped(format)` and the rules as its own), so `Attach` keeps its two
+   fields and every caller written for it compiles and reads on; `SourceRow.preset` (which shipped rule set a
+   source uses); `RouteSet.front_project` (both
+   shipped sets ignore a page's own `project`, as the two programs did); the MEMBER role preset also holds
+   `import.search` and `import.repo.list` (reads, cut to the caller's place); `import.okf.write` passes chunk rows
+   over (its ceiling still counts them before it does).
+   LEFT: `hosts/node/src/corpus_watch.rs` is a library (profiles, scan, plan, tick, unit text): no command of the
+   program starts it yet (`program.rs` is not this run's to change).
+
 # pack-source-import: notes after the run that mends the undo of a grow (core wave, run w3)
 
 ## Run w3: the two MED lines of the reading of run w2
@@ -532,3 +575,6 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - **read/write beyond grant**: an item whose source names its readers, or with no reader from a source that says it names its readers, is left out and never landed for everyone at the place. Guard: `tests/real_vault/main.rs::uploads::a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no_document_and_an_erase_at_its_place_leaves_every_byte_of_it`. Break: in `src/body/run.rs`, `keep_readers`, `.partition(|given| !named.contains(&given.own_id));` becomes `.partition(|given| true);`.
 - **sole-copy data lost**: An erased document does not land again from its source, with the same words or with new ones. Guard: `tests/real_vault/main.rs::history::an_erased_document_does_not_land_again_from_its_source_with_the_same_words_or_new_ones`. Break: in `src/body/run.rs`, `run_at`, `Some((_, None)) => {` becomes `Some((_, None)) if false => {`.
 - **sole-copy data lost**: An upload with unlanded bytes that cannot be kept is refused unless the caller declares lose_unlanded. Guard: `tests/real_vault/main.rs::uploads::a_run_with_unlanded_bytes_that_cannot_be_kept_is_refused_unless_the_caller_declares_the_loss`. Break: in `src/body/run.rs`, `run_at`, `if holds_unlanded && !args.lose_unlanded {` becomes `if false && holds_unlanded && !args.lose_unlanded {`.
+- **secret leaves**: A folder delta that names a path of the machine is refused whole, and no row keeps a file's path. Guard: `tests/real_vault/main.rs::corpus::a_delta_that_names_a_path_of_the_machine_is_refused_whole_and_no_row_holds_a_files_path`. Break: in `src/body/delta.rs`, `folder_delta`, `if let Some(why) = route::not_a_relative_id(id) {` becomes `if let Some(why) = route::not_a_relative_id(id).filter(|_| false) {`.
+- **secret leaves**: A repository is bound to a project by its name alone; a name that is a path of a machine is refused and nothing is kept. Guard: `tests/real_vault/main.rs::corpus::a_projects_repository_is_bound_by_name_at_the_projects_place_and_no_path_of_a_machine_is_ever_kept`. Break: in `src/body/corpus.rs`, `repo_bind`, `let repo_name = route::repo_name(&args.repo_name)` becomes `let repo_name = Ok::<String, &'static str>(args.repo_name.clone())`.
+- **sole-copy data lost**: A folder delta that did not read its whole folder retracts nothing. Guard: `tests/real_vault/main.rs::corpus::a_folder_delta_lands_supersedes_skips_and_retracts_and_a_delta_that_changes_nothing_writes_nothing`. Break: in `src/body/run.rs`, `missing`, `let retracts = complete && source.standing;` becomes `let retracts = source.standing;`.

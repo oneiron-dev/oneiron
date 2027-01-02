@@ -119,7 +119,7 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     let view = gate.store.snapshot();
-    let had_joined = gate.copy.joined;
+    let before = gate.copy;
     if let Some((_, row)) = core_replica::copies::copy_state_row(&view) {
         gate.copy = core_rows::replica::CopyState {
             storage: row.storage,
@@ -128,10 +128,15 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
     // A copy that has just joined may seal to a public key again: the acts parked for the encryption policy are
     // owed their next run at the next tick (`Gate::parked_seals_owed`), whichever way the join landed.
-    gate.parked_seals_owed |= gate.copy.joined && !had_joined;
+    gate.parked_seals_owed |= gate.copy.joined && !before.joined;
     gate.refresh_read_handle();
     let n = markers.len();
-    let mut c = CoreCommit::new(gate, core_replica::copies::WORK_MADE_CURRENT, b"");
+    // A copy of the home's image becomes the home again here, in the commit that clears the marker: a process that
+    // ends before it finds the marker still there, and takes the join in then.
+    let home = crate::open::home_taken_up(gate, &view);
+    let taken_up = home.is_some();
+    let mut c = CoreCommit::new(gate, core_replica::copies::WORK_MADE_CURRENT, b"")
+        .batch(home.unwrap_or_default());
     for m in markers {
         c = c.clear(m);
     }
@@ -140,7 +145,18 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.landed(done);
             pass.drained(n);
         }
-        Err(r) => pass.refuse(r),
+        Err(r) => {
+            // Nothing of the join was taken in: the next tick takes it in whole.
+            gate.copy = before;
+            gate.refresh_read_handle();
+            return pass.refuse(r);
+        }
+    }
+    if gate.copy.joined && (taken_up || !before.joined) {
+        match crate::open::after_join(gate, taken_up, pass.times) {
+            Ok(armed) => armed.into_iter().for_each(|receipt| pass.receipt(receipt)),
+            Err(r) => pass.refuse(r),
+        }
     }
 }
 

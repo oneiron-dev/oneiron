@@ -1447,6 +1447,7 @@ pub static UNITS: &[FormUnits] = &[
             ("openings.since", UNIX_MS),
         ],
     ),
+    ("import.form.folder_delta", &[("items.mtime_ms", UNIX_MS)]),
     (
         "import.form.item_read",
         &[

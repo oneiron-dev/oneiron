@@ -50,7 +50,7 @@ fn declared_forms_powers_and_limits() {
 
     let act = |v: Name| act_power_name(v.as_str()).unwrap();
     let admin = vec![SESSION, act(SOURCE_DETACH), act(BATCH_UNDO), act(PLAN)];
-    let member = vec![RUN, act(RUN), READ, SESSION];
+    let member = vec![RUN, act(RUN), READ, SESSION, SEARCH, REPO_LIST];
     let presets = d
         .words
         .role_presets
@@ -605,7 +605,7 @@ fn codex_metadata_only_fork_keeps_first_own_session_id() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.9.0 63f7d386fd79accabdfd29e0a7d30a94f294c0a3717c425309c83c76098a8123",
+        "0.10.0 69beb32b6ea62c7c9f42562a9275b120f3c62e2b7fa443cff4a0db9029a8ddb5",
     );
 }
 

@@ -113,7 +113,8 @@ fn document_segment_ids_stay_stable_when_earlier_heading_is_inserted() {
     let old = before.last().unwrap();
     let new = after.last().unwrap();
     assert_eq!(old.text, new.text);
-    assert_eq!((old.heading.as_str(), new.heading.as_str()), ("2", "3"));
+    // The heading is the section's own words, in both versions: the page's place in the order is no part of it.
+    assert_eq!((old.heading.as_str(), new.heading.as_str()), ("Boats", "Boats"));
     assert_eq!(old.id, new.id);
 }
 

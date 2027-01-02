@@ -60,6 +60,21 @@ pub(crate) struct Given {
     pub models: Vec<(u32, String)>,
     pub note_type: Option<String>,
     pub wikilinks: Vec<Link>,
+    /// Its tags: its front matter's, its host's, and its source's rules' once the run has routed it.
+    pub tags: Vec<String>,
+    /// The project it is routed to, by name.
+    pub project: Option<String>,
+    /// The SHA-256 of the file it was read from, where a host's folder delta gave one.
+    pub sha256: Option<[u8; 32]>,
+    /// The number of a rolling draft: the item is its family, and the highest number stands.
+    pub draft: Option<u32>,
+    /// The draft that stood is gone from the folder: this lower one takes its place.
+    pub draft_falls: bool,
+    /// Its kind is one whose pages are not cut into chunks: it stays one document, found by its words.
+    pub no_chunks: bool,
+    /// A rule set named its kind, tags and project: they are part of what the source gave for it, so a change of
+    /// the rules lands it again.
+    pub routed: bool,
 }
 
 impl Given {
@@ -82,7 +97,20 @@ impl Given {
             models: Vec::new(),
             note_type: None,
             wikilinks: Vec::new(),
+            tags: Vec::new(),
+            project: None,
+            sha256: None,
+            draft: None,
+            draft_falls: false,
+            no_chunks: false,
+            routed: false,
         }
+    }
+
+    /// True for a page that is cut into chunks: a plain document (turns are found by their turns, a Lean module
+    /// by its declarations) of a kind that is.
+    pub(super) fn chunked(&self) -> bool {
+        !self.of_turns && !self.lean_module && !self.no_chunks
     }
 
     fn plain_text(own_id: String, ordinal: u32, title: String, text: String) -> Self {
@@ -177,18 +205,11 @@ pub(crate) fn given_turns(own_id: String, ordinal: u32, title: String, turns: &[
         .enumerate()
         .filter_map(|(n, turn)| Some((n as u32, turn.model.clone()?)))
         .collect();
+    let original = postcard::to_allocvec(&stored).expect("turns encode: plain data");
     Given {
-        own_id,
-        ordinal,
-        title,
-        text: turns_text(turns),
-        original: postcard::to_allocvec(&stored).expect("turns encode: plain data"),
         of_turns: true,
-        lean_module: false,
-        listed: None,
         models,
-        note_type: None,
-        wikilinks: Vec::new(),
+        ..Given::document(own_id, ordinal, title, turns_text(turns), original)
     }
 }
 
@@ -257,6 +278,12 @@ pub(crate) fn gather(
 ) -> Result<Gathered, Refusal> {
     let gathered = match format {
         Format::TextFolder => text_folder(bytes, bounds)?,
+        Format::FolderDelta => {
+            return refuse(
+                words::NOT_A_FOLDER_SOURCE,
+                "a folder a host watches hands no upload: its files come by `import.folder.delta`",
+            );
+        }
         Format::LeanCorpusArchive => lean_corpus_archive(bytes, bounds)?,
         Format::Pdf => {
             let text = pdf::extract(bytes, bounds.note_bytes).map_err(|error| match error {
@@ -557,9 +584,10 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                     title.filter(|s| !s.is_empty()).unwrap_or(stem),
                     bounds.title_bytes,
                 );
-                let note_type = front
-                    .and_then(|f| f.label)
-                    .filter(|s| s.len() <= PATH_BYTES_CEILING);
+                let short = |s: &String| s.len() <= PATH_BYTES_CEILING;
+                let (note_type, tags, project) = front.map_or_else(Default::default, |f| {
+                    (f.label.filter(short), f.tags, f.project.filter(short))
+                });
                 let wikilinks = if extension == "txt" {
                     Vec::new()
                 } else {
@@ -568,6 +596,8 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                 gathered.items.push(Given {
                     note_type,
                     wikilinks,
+                    tags,
+                    project,
                     ..Given::plain_text(own_id, this, title, text)
                 });
             }
@@ -648,7 +678,7 @@ pub(crate) fn left_out_archive(bytes: &[u8], given: &BTreeSet<&str>) -> Result<V
 }
 
 /// Keep only local note names. These are the source's words, not paths to open or row ids to follow.
-fn note_links(body: &str) -> Vec<Link> {
+pub(super) fn note_links(body: &str) -> Vec<Link> {
     const LINKS_PER_NOTE: usize = 64;
     let (mut links, _) = wikilinks_bounded(body, LINKS_PER_NOTE);
     links.retain(|link| {

@@ -12,15 +12,16 @@ use core_replica::copies::{self, ImageForm, KeyCustody, RestoreFacts, Restored, 
 use core_secret::custody::{TABLE_CUSTODY, ValueState, read_custody_record};
 use core_secret::{FILE_KEY_NAME_FILE, FileKey, FileKeyName, Keystore};
 use core_store::{
-    Batch, BlobHash, Change, Committed, FolderFiles, KindDecl, OpenedAs, OverLive, Relaxed, RowKey,
-    Snapshot, Stamp, Store, View, WriteHandle, read_storage_id, storage_id_draft,
+    Batch, BlobHash, Change, Committed, FolderFiles, KindDecl, LockTaken, OpenedAs, OverLive,
+    Relaxed, RowKey, Snapshot, Stamp, Store, StoreFiles, View, WriteHandle, read_storage_id,
+    storage_id_draft, words,
 };
 use core_vault::log;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -159,11 +160,98 @@ fn probe_writer(path: &Path) -> Result<Option<File>> {
     }
 }
 
-// second_reader alone still takes the writer lock and rewrites its PID when idle.
-// Pass Some(lock) when holding the lock on a stopped vault, or None when a live
-// host already holds it, so Store::open_on_as opens cleanly as OpenedAs::Reader.
-fn reader(data: &Path, key: Arc<FileKey>, _lock: Option<&File>) -> Result<Store> {
-    let files = Arc::new(FolderFiles::new(data));
+/// The files of a store that is read and never written. `second_reader` alone takes the writer's lock where it is free,
+/// and with it writes the lock file, repairs and sweeps; these files never ask for the lock, so the store opens as the
+/// reader beside a writer whoever holds the lock, whoever lets it go meanwhile, and refuse every call that writes.
+struct ReadOnlyStoreFiles(FolderFiles);
+
+fn read_only<T>() -> io::Result<T> {
+    Err(io::Error::new(
+        ErrorKind::PermissionDenied,
+        "these files are opened for reading alone",
+    ))
+}
+
+impl StoreFiles for ReadOnlyStoreFiles {
+    fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.0.read(name)
+    }
+    fn read_in_blocks(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        self.0.read_in_blocks(name)
+    }
+    fn read_at(&self, name: &str, from: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        self.0.read_at(name, from, len)
+    }
+    fn read_each_at(
+        &self,
+        name: &str,
+        stretches: &[(u64, usize)],
+    ) -> io::Result<Option<Vec<Vec<u8>>>> {
+        self.0.read_each_at(name, stretches)
+    }
+    fn len_of(&self, name: &str) -> io::Result<Option<u64>> {
+        self.0.len_of(name)
+    }
+    fn exists(&self, name: &str) -> io::Result<bool> {
+        self.0.exists(name)
+    }
+    fn list(&self, under: &str) -> io::Result<Vec<String>> {
+        self.0.list(under)
+    }
+    fn list_folders(&self, under: &str) -> io::Result<Vec<String>> {
+        self.0.list_folders(under)
+    }
+    fn follow(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        self.0.follow(name)
+    }
+    fn folder(&self) -> Option<&Path> {
+        self.0.folder()
+    }
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
+        Err(Refusal::new(
+            words::WRITER_LOCKED,
+            "these files are opened for reading alone: the writer's lock is never taken",
+        ))
+    }
+    fn lock_writer_beside_another(&self) -> Result<LockTaken, Refusal> {
+        Ok(LockTaken::ReaderBesideTheWriter(Box::new(())))
+    }
+    /// A store's folder is asked for at every open; one that stands is nothing to make.
+    fn make_folder(&self, under: &str) -> io::Result<()> {
+        let stands = self
+            .0
+            .folder()
+            .is_some_and(|folder| folder.join(under).is_dir());
+        if stands { Ok(()) } else { read_only() }
+    }
+    fn write_new(&self, _: &str, _: &[u8]) -> io::Result<()> {
+        read_only()
+    }
+    fn append(&self, _: &str, _: &[u8]) -> io::Result<()> {
+        read_only()
+    }
+    fn flush(&self, _: &str) -> io::Result<()> {
+        read_only()
+    }
+    fn cut(&self, _: &str, _: u64) -> io::Result<()> {
+        read_only()
+    }
+    fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+        read_only()
+    }
+    fn remove(&self, _: &str) -> io::Result<()> {
+        read_only()
+    }
+    fn remove_tree(&self, _: &str) -> io::Result<()> {
+        read_only()
+    }
+    fn flush_folder(&self, _: &str) -> io::Result<()> {
+        read_only()
+    }
+}
+
+fn reader(data: &Path, key: Arc<FileKey>) -> Result<Store> {
+    let files = Arc::new(ReadOnlyStoreFiles(FolderFiles::new(data)));
     let relaxed = Relaxed {
         second_reader: true,
         ..Relaxed::default()
@@ -173,6 +261,35 @@ fn reader(data: &Path, key: Arc<FileKey>, _lock: Option<&File>) -> Result<Store>
     };
     ensure!(store.snapshot().seq() != 0, "the store has no commit");
     Ok(store)
+}
+
+/// The store of a vault, to read: with no handle that writes. `beside`: the moment on disk, whether a host writes it or
+/// not, and the writer's lock is not touched. Else the lock is held, and refused while a host holds it: it comes back,
+/// and while the caller keeps it no host opens the store it reads.
+pub(crate) fn open_reader(data: &Path, keys: &Path, beside: bool) -> Result<(Store, Option<File>)> {
+    check_paths(data, keys, data)?;
+    let key =
+        Arc::new(Keystore::read(keys)?.file_key_named(&key_name(&data.join(FILE_KEY_NAME_FILE))?)?);
+    let lock = if beside {
+        None
+    } else {
+        probe_writer(&data.join(WRITER))?
+    };
+    ensure!(
+        beside || lock.is_some(),
+        "store.writer_locked: a host serves this vault; --read-only reads beside it"
+    );
+    Ok((reader(data, key)?, lock))
+}
+
+/// The store of a closed vault, as its one writer. It never makes one.
+pub(crate) fn open_writer(data: &Path, keys: &Path) -> Result<(Store, WriteHandle)> {
+    check_paths(data, keys, data)?;
+    let key =
+        Arc::new(Keystore::read(keys)?.file_key_named(&key_name(&data.join(FILE_KEY_NAME_FILE))?)?);
+    let (store, write) = Store::open(data, key, FORMAT_STAMP)?;
+    ensure!(store.snapshot().seq() != 0, "the store has no commit");
+    Ok((store, write))
 }
 
 fn kinds(view: &Snapshot, compiled: &[Declaration]) -> Result<Vec<KindDecl>> {
@@ -251,8 +368,9 @@ fn write_backup(
     );
     let name = key_name(&data.join(FILE_KEY_NAME_FILE))?;
     let key = Arc::new(Keystore::read(keys)?.file_key_named(&name)?);
-    let writer = probe_writer(&data.join(WRITER))?;
-    let store = reader(data, key.clone(), writer.as_ref())?;
+    // Held, never read: a stopped vault stays stopped while it is read.
+    let _stopped = probe_writer(&data.join(WRITER))?;
+    let store = reader(data, key.clone())?;
     let view = store.snapshot();
     let kinds = kinds(&view, compiled)?;
     let (required, imaged_attached_to) = image_bindings(&view, &kinds);
@@ -509,8 +627,8 @@ fn restore_backup(
         stamp.who = first.body.signer.id();
     }
     let mut custody = KeyCustody::default();
-    let target = if let Some(lock) = &guard {
-        let view = reader(data, store_key.clone(), Some(lock))?.snapshot();
+    let target = if guard.is_some() {
+        let view = reader(data, store_key.clone())?.snapshot();
         stamp.machine = read_storage_id(&view).context("missing live storage id")?;
         add_custody(&mut custody, &view, &keystore)?;
         Some(view)
@@ -579,6 +697,55 @@ mod tests {
                 ops,
             })
             .unwrap();
+    }
+
+    /// The moment between the look at the lock and the open of the store: the host is gone and the lock is free.
+    #[test]
+    fn a_reader_never_becomes_the_writer_of_a_store_whose_host_has_gone() {
+        let mut vault = Vault::open(proofs_host::Build::default());
+        vault.close();
+        let machine = &vault.machine;
+        let data = machine.data();
+        let lock = data.join(WRITER);
+        fs::write(&lock, "4194305\n").unwrap();
+        let (store, held) = open_reader(&data, &machine.keys(), true).unwrap();
+        assert!(held.is_none());
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "4194305\n");
+        // The reader stands, and the lock is free for the next host.
+        assert!(probe_writer(&lock).unwrap().is_some());
+        assert!(store.snapshot().seq() != 0);
+
+        let files = ReadOnlyStoreFiles(FolderFiles::new(&data));
+        assert_eq!(
+            files.lock_writer().err().map(|refusal| refusal.word),
+            Some(words::WRITER_LOCKED)
+        );
+        assert!(matches!(
+            files.lock_writer_beside_another(),
+            Ok(LockTaken::ReaderBesideTheWriter(_))
+        ));
+        let name = "a-file";
+        for wrote in [
+            files.write_new(name, b"x"),
+            files.write_new_beside(name, b"x"),
+            files.append(WRITER, b"x"),
+            files.flush(WRITER),
+            files.cut(WRITER, 0),
+            files.stream_new_beside(name, &mut [], &mut |_, _| Ok(())),
+            files.rename(WRITER, name),
+            files.remove(WRITER),
+            files.remove_tree("blobs"),
+            files.flush_folder(""),
+            files.make_folder("a-folder"),
+        ] {
+            assert_eq!(wrote.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        }
+        assert!(
+            files.make_folder("").is_ok()
+                && !data.join(name).exists()
+                && !data.join("a-folder").exists()
+        );
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "4194305\n");
     }
 
     #[test]

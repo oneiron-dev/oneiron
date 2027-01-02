@@ -4,15 +4,20 @@
 //! the words are in the document (an Entity of Memory's, which an erase reaches) and in its large bytes.
 
 pub(crate) mod adapters;
+pub(crate) mod chunk;
+mod corpus;
+mod delta;
 mod read;
 mod run;
 pub(crate) mod session;
 
 use crate::declaration::declaration;
 use crate::forms::{
-    Adapter, Attach, BatchState, Counts, DescribeAsked, Described, ItemState, SourceNamed,
-    SourceState, SourceStated, UploadNamed, UploadPut, Uploaded,
+    Adapter, Attach, BatchState, Counts, DescribeAsked, Described, Format, ItemState, RetractMode,
+    RouteField, RouteMatch, RoutePreset, RouteRule, RouteTest, SourceNamed, SourceState,
+    SourceStated, UploadNamed, UploadPut, Uploaded,
 };
+use crate::route::{self, RouteSet};
 use crate::{keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -53,7 +58,29 @@ pub(crate) struct SourceRow {
     /// that comes with no reader is left out: it is never landed for the whole place on the filler's silence.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub names_its_readers: bool,
+    /// The shipped rule set the source was attached with: its kinds, tags and projects ([`crate::route`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<RoutePreset>,
+    /// The source's own routing rules, read before its preset's. Rules an Owner said at the attach: no word of
+    /// the material.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_rules: Vec<RouteRule>,
+    /// The project (by name) of an item no rule routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_project: Option<String>,
+    /// What a missing item does to its document: archived, or kept readable with the ledger alone saying it is gone.
+    #[serde(default, skip_serializing_if = "archives")]
+    pub retract_mode: RetractMode,
 }
+
+fn archives(mode: &RetractMode) -> bool {
+    *mode == RetractMode::Archive
+}
+
+/// A ceiling in code on the rules one source or the Setting carries, and on the values of one test.
+pub const ROUTE_RULES_CEILING: usize = 256;
+/// A ceiling in code on the bytes of one word of a rule (a value, a tag, a project's name).
+pub const ROUTE_WORD_BYTES: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BatchRow {
@@ -99,6 +126,19 @@ pub(crate) struct ItemRow {
     /// before. A fact kept when the batch writes the row, never read from the row's shape.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grew: bool,
+    /// The tombstone of an item its source no longer gives: when the retraction found it gone, and the hash its
+    /// text had then. Both go when the item lands again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retracted_at: Option<Moment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone_hash: Option<ContentHash>,
+    /// The retraction archived nothing: the source keeps the documents of its missing items
+    /// ([`RetractMode::Keep`]), or the document was put away before. Its return and its undo restore nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+    /// The number of the rolling draft that stands as this item (`...-DRAFT-<n>`): a lower one does not land.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<u32>,
 }
 
 impl ItemRow {
@@ -153,6 +193,39 @@ pub(crate) struct LandedRow {
     /// A run whose turns only grew adds one (`Ran::grown`); empty for a document landed before they were kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<VersionRow>,
+    /// The chunks this version's text is cut into, in order: which rows of `import.chunk` are its own. A chunk
+    /// whose words the next version keeps is the same row there. Hashes and ids alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<ChunkRow>,
+    /// The SHA-256 of the file the version landed from, where a host's folder delta gave one: what the host's
+    /// manifest names the file by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<[u8; 32]>,
+}
+
+/// One chunk of a landed version: its name (`{hash of its text}:{occurrence}`), that hash, and its Entity, with
+/// what the Entity's id is made from beside its item: the batch that first landed it and its place in that version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ChunkRow {
+    pub segment: String,
+    pub hash: ContentHash,
+    pub chunk: Id,
+    pub born: Id,
+    pub ordinal: u32,
+}
+
+/// A project's repository, by the name the Git organ serves it under. Keyed by the project, at the project's own
+/// place. A name, an id, a flag and who bound it: where the repository's files are is no word of the vault.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RepoBindingRow {
+    pub project: Id,
+    pub repo_name: String,
+    pub read_only: bool,
+    pub by: Id,
+}
+
+pub(crate) fn repo_binding_key(project: Id) -> RowKey {
+    RowKey::by_id(kinds::REPO_BINDING, project)
 }
 
 /// One version of a document of turns: version N holds the first `turns` turns of every later one.
@@ -519,8 +592,14 @@ impl Act<'_> {
     fn source_attach(&self, args: Attach) -> Result<Answer, Refusal> {
         let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
         let mut names_its_readers = false;
-        match &args.adapter {
-            Adapter::Shipped(_) => {}
+        // An attach that states rules names them with its adapter; the source is kept as the format's, and the
+        // rules as its own.
+        let (adapter, asked) = match args.adapter {
+            Adapter::Routed { format, route } => (Adapter::Shipped(format), route),
+            plain => (plain, crate::forms::SourceRoute::default()),
+        };
+        match &adapter {
+            Adapter::Shipped(_) | Adapter::Routed { .. } => {}
             Adapter::Filler(pack) => match run::ask::<Described>(
                 self,
                 pack,
@@ -539,12 +618,35 @@ impl Act<'_> {
                 Ok(described) => names_its_readers = described.names_its_readers,
             },
         }
+        check_rules(&asked.rules)?;
+        if asked
+            .default_project
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty() || name.len() > ROUTE_WORD_BYTES)
+        {
+            return refuse(
+                words::OVER_CEILING,
+                format!("a project's name has 1 to {ROUTE_WORD_BYTES} bytes"),
+            );
+        }
         let row = SourceRow {
-            adapter: args.adapter,
+            adapter,
             standing: args.standing,
             state: SourceState::Attached,
             by: self.cx.actor.id,
             names_its_readers,
+            preset: asked.preset,
+            route_rules: asked.rules,
+            default_project: asked.default_project,
+            // Said at the attach, else the preset's own, else a missing item's document is archived.
+            retract_mode: asked
+                .retract_mode
+                .or_else(|| {
+                    asked
+                        .preset
+                        .map(|preset| route::preset(preset).retract_mode)
+                })
+                .unwrap_or_default(),
         };
         done(
             &SourceStated {
@@ -553,6 +655,90 @@ impl Act<'_> {
             },
             Batch::new().put(self.row(source_key(source), kinds::SOURCE, &row)?),
         )
+    }
+
+    /// The rules in force for one source: its own first, then its preset's, then the vault's (`import.route.rules`).
+    /// `None` where nobody said any: what the source gives lands as it states it.
+    pub fn route_of(&self, source: &SourceRow) -> Option<RouteSet> {
+        let vault = self.vault_rules();
+        if source.preset.is_none()
+            && source.route_rules.is_empty()
+            && source.default_project.is_none()
+            && vault.is_empty()
+        {
+            return None;
+        }
+        let mut set = source.preset.map(route::preset).unwrap_or_default();
+        let preset = std::mem::take(&mut set.rules);
+        set.rules = source
+            .route_rules
+            .iter()
+            .cloned()
+            .chain(preset)
+            .chain(vault)
+            .collect();
+        if source.default_project.is_some() {
+            set.default_project = source.default_project.clone();
+        }
+        set.retract_mode = source.retract_mode;
+        Some(set)
+    }
+
+    /// `import.route.rules` as rules: a list of maps, each `{field, contains | starts_with | equals | shape, project,
+    /// tag}` (`field` is `name`, `text`, `type` or `tag`; `name` where it is not said). An entry that does not read
+    /// as one routes nothing: a rule is never guessed.
+    fn vault_rules(&self) -> Vec<RouteRule> {
+        let Some(Value::List(entries)) = self.cx.settings.get(&keys::ROUTE_RULES) else {
+            return Vec::new();
+        };
+        let word = |value: &Value| {
+            value
+                .as_text()
+                .map(str::to_owned)
+                .or_else(|| value.as_name().map(|name| name.as_str().to_owned()))
+                .filter(|text| !text.trim().is_empty() && text.len() <= ROUTE_WORD_BYTES)
+        };
+        let words = |value: &Value| match value {
+            Value::List(values) => values.iter().filter_map(word).collect::<Vec<_>>(),
+            one => word(one).into_iter().collect(),
+        };
+        entries
+            .iter()
+            .take(ROUTE_RULES_CEILING)
+            .filter_map(|entry| {
+                let entry = entry.as_map()?;
+                let field = match entry.get("field").and_then(word).as_deref() {
+                    None | Some("name") => RouteField::Name,
+                    Some("text") | Some("sniff") => RouteField::Sniff,
+                    Some("type") => RouteField::Type,
+                    Some("tag") => RouteField::Tag,
+                    Some(_) => return None,
+                };
+                let (is, values) = [
+                    ("contains", RouteMatch::Contains),
+                    ("starts_with", RouteMatch::StartsWith),
+                    ("equals", RouteMatch::Equals),
+                    ("shape", RouteMatch::Shape),
+                ]
+                .into_iter()
+                .find_map(|(key, is)| Some((is, words(entry.get(key)?))))?;
+                let project = entry.get("project").and_then(word);
+                let tags = entry.get("tag").map(words).unwrap_or_default();
+                if values.is_empty() || (project.is_none() && tags.is_empty()) {
+                    return None;
+                }
+                Some(RouteRule {
+                    when: vec![RouteTest {
+                        field,
+                        is,
+                        values: values.into_iter().take(ROUTE_RULES_CEILING).collect(),
+                        not: false,
+                    }],
+                    project,
+                    tags,
+                })
+            })
+            .collect()
     }
 
     /// A detach keeps every row the source brought; a run of a detached source is refused.
@@ -574,6 +760,37 @@ impl Act<'_> {
             Batch::new().put(self.at(place).row(key, kinds::SOURCE, &row)?),
         )
     }
+}
+
+/// The rules a source is attached with are bounded: their count, and the bytes of each word in them.
+fn check_rules(rules: &[RouteRule]) -> Result<(), Refusal> {
+    let short = |text: &String| !text.is_empty() && text.len() <= ROUTE_WORD_BYTES;
+    let fits = rules.len() <= ROUTE_RULES_CEILING
+        && rules.iter().all(|rule| {
+            rule.when.len() <= ROUTE_RULES_CEILING
+                && rule.tags.len() <= route::TAGS_CEILING
+                && rule.tags.iter().all(short)
+                && rule.project.as_ref().is_none_or(short)
+                && rule.when.iter().all(|test| {
+                    !test.values.is_empty()
+                        && test.values.len() <= ROUTE_RULES_CEILING
+                        && test.values.iter().all(short)
+                })
+        });
+    if fits {
+        return Ok(());
+    }
+    refuse(
+        words::OVER_CEILING,
+        format!(
+            "a source carries at most {ROUTE_RULES_CEILING} routing rules, each of at most {ROUTE_RULES_CEILING} tests and values, and every word of one has 1 to {ROUTE_WORD_BYTES} bytes"
+        ),
+    )
+}
+
+/// True for the adapter a host's folder deltas feed: its material comes by `import.folder.delta`, never by a run.
+pub(crate) fn takes_deltas(adapter: &Adapter) -> bool {
+    matches!(adapter, Adapter::Shipped(Format::FolderDelta))
 }
 
 /// The compiled body. It holds its own declaration: its kinds and the defaults of its keys are read from there.
@@ -727,6 +944,9 @@ impl CompiledBody for ImportBody {
                 return Ok(PowerRequirement::ordinary());
             };
             batch.by != actor
+        } else if name == &verbs::FOLDER_DELTA {
+            let args: crate::forms::FolderDelta = self.args_of(name, cx, input)?;
+            rows.source(args.source)?.by != actor
         } else if name == &verbs::PLAN || name == &verbs::RUN {
             let args: crate::forms::Run = self.args_of(name, cx, input)?;
             let source = rows.source(args.source)?;
@@ -798,6 +1018,15 @@ impl CompiledBody for ImportBody {
             read::archive_check(&act, self.args_of(name, cx, input)?)
         } else if name == &verbs::SESSION {
             session::import_session(&act, input)
+        } else if name == &verbs::FOLDER_DELTA {
+            delta::folder_delta(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::SEARCH {
+            corpus::search(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::REPO_BIND {
+            corpus::repo_bind(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::REPO_LIST {
+            let _: crate::forms::RepoListAsked = self.args_of(name, cx, input)?;
+            corpus::repo_list(&act)
         } else {
             Err(no_such_entry(name))
         }

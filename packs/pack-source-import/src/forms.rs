@@ -35,6 +35,12 @@ pub mod names {
     pub const ITEM_READ: Name = Name::new("import.form.item_read");
     pub const SESSION_ASKED: Name = Name::new("import.form.session_asked");
     pub const SESSION_IMPORTED: Name = Name::new("import.form.session_imported");
+    pub const FOLDER_DELTA: Name = Name::new("import.form.folder_delta");
+    pub const SEARCH_ASKED: Name = Name::new("import.form.search_asked");
+    pub const SEARCH_HITS: Name = Name::new("import.form.search_hits");
+    pub const REPO_BIND: Name = Name::new("import.form.repo_bind");
+    pub const REPO_LIST_ASKED: Name = Name::new("import.form.repo_list_asked");
+    pub const REPO_LISTED: Name = Name::new("import.form.repo_listed");
 }
 
 /// The kind of export a shipped adapter reads. A new one is added at the end.
@@ -78,6 +84,9 @@ pub enum Format {
     Export(crate::normalized::ExportLayout),
     /// A Git tree as a zip archive: one document per Lean module, keyed by its path.
     LeanCorpusArchive,
+    /// A folder a host watches: nothing is handed in as one upload. The host sends what changed with
+    /// `import.folder.delta` ([`FolderDelta`]): one document for each file, keyed by its path inside the folder.
+    FolderDelta,
 }
 
 /// Which adapter reads a source.
@@ -87,6 +96,11 @@ pub enum Adapter {
     Shipped(Format),
     /// Another pack that fills the port `import.source`, by its name.
     Filler(Name),
+    /// An adapter of this body, with the rules that route what the source brings: its kinds, its tags, its
+    /// project, and what a missing item does. It is how an attach states them: the source then reads as
+    /// `Shipped` of the format, and its rules are its own. (A new way to attach is a new variant, at the end:
+    /// `Attach` keeps its two fields, and what was written for it reads on.)
+    Routed { format: Format, route: SourceRoute },
 }
 
 /// `import.upload.put`: a file's bytes.
@@ -113,6 +127,118 @@ pub struct UploadNamed {
 pub struct Attach {
     pub adapter: Adapter,
     pub standing: bool,
+}
+
+/// What happens to the document of an item a complete read of its standing source no longer gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetractMode {
+    /// It is archived (never erased) and comes back when the source gives the item again.
+    #[default]
+    Archive,
+    /// It stays readable as it is: the item's row alone says it is gone, when, and with which words.
+    Keep,
+}
+
+/// A shipped rule set, each the table of a folder mirror that ran outside the vault ([`crate::route`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoutePreset {
+    /// A folder of memory pages: kinds by the front matter's `type`, tags `memory-mirror`, `type:`, `file:`; a
+    /// page that leaves the folder is kept.
+    MemoryMirror,
+    /// A folder of studies and records: each routed to a project by its name and its first words, tagged
+    /// `source:delta-ingest`, `study:`, `kind:`; the rolling drafts of one family are one item.
+    DeltaIngest,
+}
+
+/// What a test of a rule reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RouteField {
+    /// The file's name (the last part of the item's id), as written.
+    Name,
+    /// The file's name and the first characters of its text, in lower case.
+    Sniff,
+    /// The `type` the item states, or the one its name gives it.
+    Type,
+    /// Each tag the item has so far.
+    Tag,
+}
+
+/// How a test compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RouteMatch {
+    Contains,
+    StartsWith,
+    Equals,
+    /// A shape of the whole text: `#` a digit, `#+` digits, `?` one character, `*` any run.
+    Shape,
+}
+
+/// One test: it holds when one of `values` is found in the field (and, with `not`, when none is).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteTest {
+    pub field: RouteField,
+    pub is: RouteMatch,
+    pub values: Vec<String>,
+    #[serde(default)]
+    pub not: bool,
+}
+
+/// One rule: when every test holds, the item gets `tags`, and is of `project` unless an earlier rule said one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteRule {
+    pub when: Vec<RouteTest>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// The routing of one source, said at its attach.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRoute {
+    /// A shipped rule set; the source's own `rules` are read before its rules.
+    #[serde(default)]
+    pub preset: Option<RoutePreset>,
+    #[serde(default)]
+    pub rules: Vec<RouteRule>,
+    /// The project of an item no rule routes. `None`: the preset's.
+    #[serde(default)]
+    pub default_project: Option<String>,
+    /// `None`: the preset's, and [`RetractMode::Archive`] without one.
+    #[serde(default)]
+    pub retract_mode: Option<RetractMode>,
+}
+
+/// One file of a folder delta. `id` is its path INSIDE the folder the host watches (`notes/a.md`), never a path of
+/// the machine: a delta that holds one is refused whole. Only the id's fingerprint is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderItem {
+    pub id: String,
+    /// The SHA-256 of the file's bytes, as the host's scan computed it.
+    pub sha256: [u8; 32],
+    /// The file's bytes. Empty: the file stands unchanged since the delta that landed this `sha256`, and is named
+    /// only so that the vault can say it does not hold it (then it is left out, and the host sends it whole).
+    pub bytes: Vec<u8>,
+    /// When the file was last written, by the machine's clock, in UNIX milliseconds. Never kept.
+    pub mtime_ms: i64,
+    /// Tags the host made from what it alone sees whole (a hub page's links to this one: `hub:<parent>`).
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// `import.folder.delta`: what a host's scan of a watched folder found changed since its last delta, for a source
+/// attached with [`Format::FolderDelta`]. New files land, changed ones supersede, and the ids in `deleted` are
+/// retracted as the source's [`RetractMode`] says; a file the delta does not name is left as it is. It answers
+/// [`Ran`], and its batch is undone as a run's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderDelta {
+    pub source: Id,
+    pub items: Vec<FolderItem>,
+    /// The ids of the files the scan no longer found.
+    pub deleted: Vec<String>,
+    /// True when the scan read the folder to its end. A delta of a scan that did not retracts NOTHING: a file it
+    /// could not see is not a file that is gone.
+    pub complete: bool,
 }
 
 /// `import.source.detach`, and what attach and detach answer with [`SourceStated`].
@@ -306,6 +432,10 @@ pub enum Read {
     Versions {
         document: Id,
     },
+    /// The chunks of one document, in its order: each a row found by its words and its vector.
+    Chunks {
+        document: Id,
+    },
 }
 
 /// One tool call found in an imported history: the turn that made it (its place among the document's turns) and
@@ -358,6 +488,15 @@ pub struct ItemSeen {
     /// The row it became; `None` once that row is not given to the reader (erased, or out of reach).
     pub document: Option<Id>,
     pub state: ItemState,
+    /// The tombstone of an item its source no longer gives: when that was found.
+    #[serde(default)]
+    pub retracted_at: Option<Moment>,
+    /// The hash of the text the item had when it went (BLAKE3, as every content hash of the vault).
+    #[serde(default)]
+    pub gone_hash: Option<[u8; 32]>,
+    /// The SHA-256 of the file the item's newest version landed from, where a host's folder delta gave one.
+    #[serde(default)]
+    pub sha256: Option<[u8; 32]>,
 }
 
 /// One segment of a document's text, with its stable id.
@@ -379,6 +518,87 @@ pub struct DocumentSeen {
     /// Who imported it and when, by the stamp.
     pub imported_by: Id,
     pub imported_at: Moment,
+    /// Its tags: its front matter's, its host's and its source's rules'.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The project it is routed to, by name.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Its kind: the `type` its front matter states, as its source's rules map it.
+    #[serde(default)]
+    pub note_type: Option<String>,
+}
+
+/// One chunk of a document: a row of its own (`import.chunk`), found by its words and by its vector. `segment` is
+/// `{hash of its text}:{occurrence}`: a chunk whose words did not change is the same row in the next version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkSeen {
+    pub chunk: Id,
+    pub document: Id,
+    pub segment: String,
+    /// The heading the chunk stands under, as written; empty before the first heading.
+    pub heading: String,
+    pub text: String,
+    /// Its place among the document's chunks.
+    pub order: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunksSeen {
+    pub document: Id,
+    pub chunks: Vec<ChunkSeen>,
+}
+
+/// `import.search`: the words to find among the chunks and documents at the call's place, by the core's own index
+/// (its words, and its vectors where an embedder is bound).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchAsked {
+    pub query: String,
+    /// Only what is routed to this project (by name, as `import.project` holds it).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Only what carries this tag.
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// The most hits answered; 0 is 10.
+    #[serde(default)]
+    pub limit: u32,
+}
+
+/// One hit: a chunk of a document, or (`chunk: None`) a document found by its whole text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub document: Id,
+    pub chunk: Option<Id>,
+    pub title: String,
+    pub heading: String,
+    pub project: Option<String>,
+    pub score: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchHits {
+    pub hits: Vec<SearchHit>,
+}
+
+/// `import.repo.bind`: a project's repository, by NAME alone. The call's place is the project's own. The name is
+/// the one the Git organ serves the repository under; where its files are on a machine is that machine's to know
+/// and is never a word of the vault: a name with `/`, `\` or `..` in it is refused. It answers the binding as it
+/// stands (the name without a trailing `.git`), and `import.repo.list` lists the same form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBind {
+    pub project: Id,
+    pub repo_name: String,
+    pub read_only: bool,
+}
+
+/// `import.repo.list`: no argument; the bindings inside the call's place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoListAsked {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoListed {
+    pub bindings: Vec<RepoBind>,
 }
 
 /// One turn as the source stated it: who spoke and when are the SOURCE's words, not the stamp's.
@@ -433,6 +653,7 @@ pub enum ReadAnswer {
     Found(Vec<FoundCall>),
     Pairs(PairsSeen),
     Versions(VersionsSeen),
+    Chunks(ChunksSeen),
 }
 
 /// One version of a document landed from turns: its number (1 for the first), the batch that landed it (`None` for a
@@ -697,4 +918,10 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ItemRead>(names::ITEM_READ);
     w.form::<SessionAsked>(names::SESSION_ASKED);
     w.form::<SessionImported>(names::SESSION_IMPORTED);
+    w.form::<FolderDelta>(names::FOLDER_DELTA);
+    w.form::<SearchAsked>(names::SEARCH_ASKED);
+    w.form::<SearchHits>(names::SEARCH_HITS);
+    w.form::<RepoBind>(names::REPO_BIND);
+    w.form::<RepoListAsked>(names::REPO_LIST_ASKED);
+    w.form::<RepoListed>(names::REPO_LISTED);
 }

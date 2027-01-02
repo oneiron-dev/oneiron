@@ -1,14 +1,15 @@
 //! The reads: sources, batches, items, a document with the stable ids of its segments, the turns of a history, and
 //! the check of an archive. Every read is cut to the call's place; the view decides what the reader is given.
 
+use super::chunk::{self, FIELD_HEADING, FIELD_PROJECT, FIELD_TAGS, FIELD_TYPE};
 use super::run::{
     FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_LEAN_MODULE, FORM_TURNS,
 };
 use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse};
 use crate::forms::{
-    ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Pair,
-    PairsSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed,
-    VersionSeen, VersionsSeen,
+    ArchiveChecked, BatchSeen, ChunkSeen, ChunksSeen, DocumentSeen, FoundCall, ItemSeen, ItemState,
+    OkfWritten, Pair, PairsSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen,
+    UploadNamed, VersionSeen, VersionsSeen,
 };
 use crate::normalized::{cut_lean_module, docs_extraction_id, docs_semantic_segments};
 use crate::okf_form::{OkfRow, bundle_zip};
@@ -40,6 +41,13 @@ fn document(act: &Act, id: Id) -> Result<(Row, EntityBody), Refusal> {
             "no document with that id at this place",
         ),
     }
+}
+
+/// The tags an Entity of the pack's carries (`import.tags`: a JSON list).
+pub(super) fn tags_of(body: &EntityBody) -> Vec<String> {
+    let tags = body.fields.get(FIELD_TAGS);
+    tags.and_then(|tags| serde_json::from_str(tags).ok())
+        .unwrap_or_default()
 }
 
 /// A document landed from turns, with the stored form of its newest version's turns (its original's bytes).
@@ -181,6 +189,9 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
                         item,
                         document: given(row.document),
                         state: row.state,
+                        retracted_at: row.retracted_at,
+                        gone_hash: row.gone_hash.map(|hash| hash.0),
+                        sha256: act.landed(row.document).and_then(|landed| landed.sha256),
                     });
                 } else if let Some(earlier) = row
                     .chain()
@@ -200,6 +211,11 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
                         } else {
                             ItemState::Superseded
                         },
+                        retracted_at: row.retracted_at.filter(|_| retracted),
+                        gone_hash: row.gone_hash.filter(|_| retracted).map(|hash| hash.0),
+                        sha256: act
+                            .landed(earlier.document)
+                            .and_then(|landed| landed.sha256),
                     });
                 }
             }
@@ -235,19 +251,46 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
                     .into_iter()
                     .map(|segment| SegmentSeen {
                         id: docs_extraction_id("import", &page, &segment.block),
-                        heading: segment.section,
+                        heading: segment.heading,
                         text: segment.text,
                     })
                     .collect()
             };
             ReadAnswer::Document(DocumentSeen {
                 document: id,
+                of_turns: form == Some(FORM_TURNS),
+                tags: tags_of(&body),
+                project: body.fields.get(FIELD_PROJECT).cloned(),
+                note_type: body.fields.get(FIELD_TYPE).cloned(),
                 title: body.label,
                 text,
                 segments,
-                of_turns: form == Some(FORM_TURNS),
                 imported_by: row.stamp.who,
                 imported_at: row.stamp.when,
+            })
+        }
+        // The chunks of the version that stands, in its order: the list is the landed row's, each chunk its own row.
+        Read::Chunks { document: id } => {
+            document(act, id)?;
+            let listed = act.landed(id).map_or_else(Vec::new, |landed| landed.chunks);
+            let chunks = listed.into_iter().zip(0u32..).filter_map(|(row, order)| {
+                let body = chunk::chunk_body(act, row.chunk)?;
+                let text = act
+                    .core
+                    .memory()
+                    .read_document(act.view, EntityId(row.chunk))?;
+                Some(ChunkSeen {
+                    chunk: row.chunk,
+                    document: id,
+                    segment: row.segment,
+                    heading: body.fields.get(FIELD_HEADING).cloned().unwrap_or_default(),
+                    text,
+                    order,
+                })
+            });
+            ReadAnswer::Chunks(ChunksSeen {
+                document: id,
+                chunks: chunks.collect(),
             })
         }
         Read::Found { document: id } => {
@@ -369,6 +412,10 @@ pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
     }
     let mut rows = Vec::new();
     for seen in rows_of(&TABLE_ENTITY)? {
+        // A page is in the bundle once, as its document: its chunks are the same words again.
+        if seen.row.kind == kinds::CHUNK {
+            continue;
+        }
         let (Some(id), Some(body)) = (
             Id::from_stored(&seen.key.key),
             seen.row.read::<EntityBody>(),

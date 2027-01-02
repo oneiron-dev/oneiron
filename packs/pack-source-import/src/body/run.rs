@@ -7,14 +7,15 @@
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
 use super::adapters::{self, Bounds, Gathered, Given, stored_turns};
+use super::chunk::{self, FIELD_PROJECT, FIELD_TAGS, FIELD_TYPE};
 use super::{
-    Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadAccess, UploadRow,
-    VersionRow, document_key, encode, item_id, landed_key, refuse, source_key,
+    Act, BatchRow, ChunkRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadAccess, UploadRow,
+    VersionRow, document_key, encode, item_id, landed_key, refuse, source_key, takes_deltas,
 };
 use crate::forms::{
     Adapter, BatchNamed, BatchState, Counts, Format, ItemContent, ItemRead, ItemState, LeftOut,
-    LeftOutWhy, ListAsked, Listed, Planned, Ran, ReadAsked, Rescanned, Run, SourceState,
-    SourceTurn, Turn, Undone,
+    LeftOutWhy, ListAsked, Listed, Planned, Ran, ReadAsked, Rescanned, RetractMode, Run,
+    SourceState, SourceTurn, Turn, Undone,
 };
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
@@ -52,12 +53,27 @@ impl<'a> Revision<'a> {
     fn new(given: &'a Given) -> Self {
         let text = given.text.as_bytes();
         let title = given.title.as_bytes();
+        // What a rule set named for the item (its kind, tags, project) is part of what the source gave: a change
+        // of the rules lands it again. An item no rule set routed hashes as it always did.
+        let routed = given.routed.then(|| {
+            let named = (
+                &given.note_type,
+                &given.tags,
+                &given.project,
+                given.no_chunks,
+            );
+            let mut bytes = serde_json::to_vec(&named).expect("a routing encodes: plain data");
+            bytes.extend((bytes.len() as u64).to_be_bytes());
+            bytes.extend(b"import/routed");
+            bytes
+        });
         let bytes = [
             (title.len() as u64).to_be_bytes().as_slice(),
             title,
             &(text.len() as u64).to_be_bytes(),
             text,
             &given.original,
+            routed.as_deref().unwrap_or(&[]),
         ]
         .concat();
         Self {
@@ -79,7 +95,7 @@ impl<'a> Revision<'a> {
 pub const LIST_PAGES_CEILING: usize = 4096;
 
 /// Memory's words for a key an erase or a delete closed and for a row the act is not shown: the item is passed over.
-const PASSED_OVER: [&str; 3] = [
+pub(super) const PASSED_OVER: [&str; 3] = [
     "memory.row_erased",
     "memory.row_deleted",
     "memory.not_shown",
@@ -299,6 +315,9 @@ fn from_filler(
 /// takes it, with what goes with it.
 /// `origin` is the batch that first landed the document (the batch that lands it, for a new one); `versions` are the
 /// document's versions with the one this put makes last.
+/// A plain document is cut into chunks ([`chunk`]), each a row of its own written from the document: `replaced` are
+/// the chunks of the version this one takes the place of. The ones whose words stand unchanged are the same rows
+/// and are not written again; the ones the text no longer holds are archived.
 #[allow(clippy::too_many_arguments)]
 fn put_document(
     act: &Act,
@@ -308,6 +327,7 @@ fn put_document(
     revision: Revision<'_>,
     found: &[(u32, String)],
     versions: Vec<VersionRow>,
+    replaced: &[ChunkRow],
 ) -> Result<(Id, Batch), Refusal> {
     let given = revision.given;
     let original = act.core.stage_blob(&given.original)?;
@@ -340,7 +360,14 @@ fn put_document(
         written_from: vec![source_key(source)],
     };
     if let Some(kind) = &given.note_type {
-        new.fields.insert("type".to_owned(), kind.clone());
+        new.fields.insert(FIELD_TYPE.to_owned(), kind.clone());
+    }
+    if !given.tags.is_empty() {
+        let tags = serde_json::to_string(&given.tags).expect("tags encode: plain data");
+        new.fields.insert(FIELD_TAGS.to_owned(), tags);
+    }
+    if let Some(project) = &given.project {
+        new.fields.insert(FIELD_PROJECT.to_owned(), project.clone());
     }
     // Unresolved names stay on the referring note, even when the target has not landed or was
     // erased. No lookup outside this source, no placeholder entity, and no dangling Memory edge.
@@ -348,22 +375,33 @@ fn put_document(
         let links = serde_json::to_string(&given.wikilinks).expect("note links encode: plain data");
         new.fields.insert("import.wikilinks".to_owned(), links);
     }
+    let writer = act.writer();
     let (EntityId(id), put) =
         act.core
             .memory()
-            .put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
+            .put_entity(act.view, act.kind(&kinds::DOCUMENT), &writer, new)?;
+    let (chunks, chunked) = if given.chunked() {
+        // A chunked document is never a grown one: `origin` is the batch that lands this version.
+        chunk::put_chunks(
+            act, &writer, source, item, id, origin, given, &put, replaced,
+        )?
+    } else {
+        // A page of a kind that is not cut: the chunks an earlier version had leave with it.
+        (Vec::new(), chunk::move_chunks(act, &writer, replaced, &[]))
+    };
     let landed = LandedRow {
         hash: revision.text,
         listed: given.listed,
         whole: Some(revision.whole),
         models: side_list(item, given),
         versions,
+        chunks,
+        sha256: given.sha256,
     };
-    let mut put = put.use_blob(document_key(id), original).put(act.row(
-        landed_key(id),
-        kinds::LANDED,
-        &landed,
-    )?);
+    let mut put = put
+        .use_blob(document_key(id), original)
+        .put(act.row(landed_key(id), kinds::LANDED, &landed)?)
+        .and(chunked);
     // A tool call found in the history (a send, a run of a command) is a row and nothing else: which turn called
     // which tool. No argument of the call, and nothing that hears the row or arms a job for it.
     for (n, (turn, tool)) in found.iter().enumerate() {
@@ -448,7 +486,9 @@ fn archive_replaced(
     row: &Kept,
     landed: &LandedRow,
 ) -> Option<Batch> {
-    if row.state != ItemState::Landed
+    // A version a retraction KEPT standing is replaced as one that is landed.
+    let stood = row.state == ItemState::Landed || (row.state == ItemState::Retracted && row.kept);
+    if !stood
         || !act.stands(row.document)
         || current_text_hash(act, row.document).is_some_and(|hash| hash != landed.hash)
     {
@@ -500,6 +540,7 @@ fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Result<Option<Batch>
         Revision::new(&given),
         &[],
         versions,
+        &[],
     )?;
     let under = [document.to_stored().as_slice(), super::FOUND_UNDER].concat();
     let past_the_cut = act
@@ -542,7 +583,11 @@ fn restore_previous(
     if let Some(update) = restated(act, item, document, &landed, revision.given)? {
         batch = batch.put(update);
     }
-    Ok(Some((document, batch)))
+    // The chunks that stand go from the newest version's to all the ones of the version that comes back: a retraction
+    // put away the ones both hold too.
+    let newest = act.landed(row.document).map(|landed| landed.chunks);
+    let moved = chunk::move_chunks(act, writer, &newest.unwrap_or_default(), &landed.chunks);
+    Ok(Some((document, batch.and(moved))))
 }
 
 /// The landed row of a document whose words stand as the source gives them, put again when the source now states
@@ -597,6 +642,61 @@ struct Sourced {
     gathered: Gathered,
     unchanged: BTreeMap<Id, u32>,
     upload: Option<Upload>,
+}
+
+/// What a host's folder delta hands a run in place of an upload or a filler's list: the files it read, each routed
+/// already; the ones it only listed and the vault holds as listed; and the items it found gone.
+pub(super) struct Fed {
+    pub gathered: Gathered,
+    pub unchanged: BTreeMap<Id, u32>,
+    /// Of the unchanged ones, the rolling drafts that stand now in place of a higher one that is gone, whose words they
+    /// have: where the delta names each, and its number.
+    pub fallen: BTreeMap<Id, (u32, u32)>,
+    /// A delta names what is gone: nothing it does not name is retracted.
+    pub gone: BTreeSet<Id>,
+}
+
+/// An item as its source's rules route it: its kind, its tags, its project, and whether its page is cut into chunks.
+/// A document of turns and a Lean module are found by their own parts and are not routed.
+fn dress(set: &crate::route::RouteSet, given: &mut Given) {
+    if given.of_turns || given.lean_module {
+        return;
+    }
+    let route = set.route(&crate::route::Routed {
+        own_id: &given.own_id,
+        text: &given.text,
+        stated_type: given.note_type.as_deref(),
+        tags: &given.tags,
+    });
+    given.note_type = route.kind.or(given.note_type.take());
+    given.tags = route.tags;
+    if !set.front_project || given.project.is_none() {
+        given.project = route.project;
+    }
+    given.no_chunks = route.no_chunks;
+    given.routed = true;
+}
+
+/// The row an item had before the retraction `row` is: what its undo, and the item's return where the retraction
+/// archived nothing, put back.
+fn unretracted(row: &ItemRow) -> ItemRow {
+    let before = row
+        .before
+        .as_ref()
+        .filter(|prior| prior.document == row.document);
+    let mut older = row.older.clone();
+    ItemRow {
+        document: row.document,
+        state: ItemState::Landed,
+        batch: before.map_or(row.batch, |prior| prior.batch),
+        before: older.pop(),
+        older,
+        grew: before.is_some_and(|prior| prior.grew),
+        retracted_at: None,
+        gone_hash: None,
+        kept: false,
+        draft: row.draft,
+    }
 }
 
 /// What the source says of an item's readers decides who reads it (old `ingest/history/sharing.rs`: the rows of a
@@ -657,9 +757,18 @@ fn sourced(
     ledger: &BTreeMap<Id, Kept>,
     reads: bool,
 ) -> Result<Result<Sourced, HeldAct>, Refusal> {
+    if takes_deltas(&source.adapter) {
+        return refuse(
+            words::NOT_A_FOLDER_SOURCE,
+            "the source is a folder a host watches: its files come by `import.folder.delta`, never by a run",
+        );
+    }
     let bounds = bounds(act);
     let sourced = match &source.adapter {
-        Adapter::Shipped(format) => Ok(shipped_sourced(act, *format, args, &bounds, reads)?),
+        // (A source is never kept as `Routed`: the attach keeps the format and the rules apart.)
+        Adapter::Shipped(format) | Adapter::Routed { format, .. } => {
+            Ok(shipped_sourced(act, *format, args, &bounds, reads)?)
+        }
         Adapter::Filler(pack) => from_filler(
             act,
             pack,
@@ -677,7 +786,7 @@ fn sourced(
 }
 
 /// The source of a run, attached and inside the act's place, with the place it stands at: the run's place.
-fn attached(act: &Act, source: Id) -> Result<(Place, SourceRow), Refusal> {
+pub(super) fn attached(act: &Act, source: Id) -> Result<(Place, SourceRow), Refusal> {
     let Some((place, row)) = act.placed::<SourceRow>(&source_key(source)) else {
         return refuse(
             words::NO_SUCH_SOURCE,
@@ -693,21 +802,30 @@ fn attached(act: &Act, source: Id) -> Result<(Place, SourceRow), Refusal> {
     Ok((place, row))
 }
 
-/// The items a complete read of a standing source no longer gave, whose document still stands. A document its
-/// owner archived or deleted himself stays as he left it: no run retracts it, and so none restores it.
+/// The items a complete read of a standing source no longer gave (of a delta: the ones it names gone), whose
+/// document was not erased. A document its owner archived himself stays as he left it: the item is marked gone, and
+/// neither its retraction nor its return moves the document.
 fn missing<'a>(
     act: &'a Act,
     source: &SourceRow,
     complete: bool,
     ledger: &'a BTreeMap<Id, Kept>,
     seen: &'a BTreeMap<Id, u32>,
+    gone: Option<&'a BTreeSet<Id>>,
 ) -> impl Iterator<Item = (&'a Id, &'a Kept)> {
     let retracts = complete && source.standing;
     ledger.iter().filter(move |(item, row)| {
         retracts
             && row.state == ItemState::Landed
             && !seen.contains_key(item)
-            && act.stands(row.document)
+            && gone.is_none_or(|gone| gone.contains(item))
+            // Standing, or in the archive: an erase left nothing to mark gone.
+            && (act.stands(row.document)
+                || act
+                    .core
+                    .memory()
+                    .read_archived_row(act.view, &document_key(row.document))
+                    .is_some())
     })
 }
 
@@ -821,8 +939,15 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
             },
         }
     }
-    counts.retracted =
-        missing(act, &source, gathered.complete, &ledger, &occurrences.first).count() as u32;
+    counts.retracted = missing(
+        act,
+        &source,
+        gathered.complete,
+        &ledger,
+        &occurrences.first,
+        None,
+    )
+    .count() as u32;
     counts.left_out = occurrences.left_out.len() as u32;
     super::done(
         &Planned {
@@ -837,7 +962,22 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
 /// `import.run` from raw wire input (accepting the Gate-delivered span custody envelope).
 pub(crate) fn run_from_input(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     let (args, evidence) = super::session::decode_run_input(act, input)?;
-    Ok(match run_at(act, args, evidence.as_ref())? {
+    answered(run_at(act, args, evidence.as_ref(), None)?)
+}
+
+/// `import.folder.delta`, once its files are read: one run of the source over what the delta fed.
+pub(super) fn run_fed(act: &Act, source: Id, fed: Fed) -> Result<Answer, Refusal> {
+    let args = Run {
+        source,
+        upload: None,
+        file_stem: None,
+        lose_unlanded: false,
+    };
+    answered(run_at(act, args, None, Some(fed))?)
+}
+
+fn answered(ran: Result<(Ran, Batch), HeldAct>) -> Result<Answer, Refusal> {
+    Ok(match ran {
         Ok((ran, batch)) => {
             let word = if ran.counts.landed + ran.counts.superseded + ran.counts.retracted > 0 {
                 receipts::LANDED
@@ -861,9 +1001,16 @@ fn run_at(
     act: &Act,
     args: Run,
     evidence: Option<&super::session::RunUploadEvidence>,
+    fed: Option<Fed>,
 ) -> Result<Result<(Ran, Batch), HeldAct>, Refusal> {
     let cx = act.cx;
     let (place, source) = attached(act, args.source)?;
+    if fed.is_some() && !takes_deltas(&source.adapter) {
+        return refuse(
+            words::NOT_A_FOLDER_SOURCE,
+            "a folder delta feeds a source attached as a folder a host watches (`FolderDelta`)",
+        );
+    }
     // A source is run by the person who attached it or by an Owner, whoever else holds the verb: a run of a
     // standing source retracts what its read no longer gives. The pack's own job runs every standing source.
     if !act.own_job() {
@@ -877,13 +1024,33 @@ fn run_at(
     );
     let ledger = act.ledger(args.source);
     let mut batch = Batch::new();
+    let fed_run = fed.is_some();
+    let (mut gone, mut fallen) = (None, BTreeMap::new());
     let Sourced {
         mut gathered,
         unchanged,
         upload,
-    } = match sourced(act, &source, &args, &ledger, true)? {
-        Ok(sourced) => sourced,
-        Err(held) => return Ok(Err(held)),
+    } = match fed {
+        Some(fed) => {
+            (gone, fallen) = (Some(fed.gone), fed.fallen);
+            Sourced {
+                gathered: fed.gathered,
+                unchanged: fed.unchanged,
+                upload: None,
+            }
+        }
+        None => match sourced(act, &source, &args, &ledger, true)? {
+            Ok(mut sourced) => {
+                // What a delta feeds is routed as it is read (a rolling draft is routed by its own name).
+                if let Some(set) = act.route_of(&source) {
+                    for given in &mut sourced.gathered.items {
+                        dress(&set, given);
+                    }
+                }
+                sourced
+            }
+            Err(held) => return Ok(Err(held)),
+        },
     };
     // Route shipped agent histories through the same rich adapters and Talk's keeper when installed;
     // keep legacy document-only behavior when running as an isolated pack without Talk.
@@ -949,6 +1116,20 @@ fn run_at(
     let writer = act.writer();
     let mut grown = 0u32;
     let (mut occurrences, mut counts) = Occurrences::index(args.source, &gathered, unchanged);
+    for (item, (ordinal, number)) in fallen {
+        // A local erase closed the item, and of two that name it the first is read.
+        if let Some(read) = ledger
+            .get(&item)
+            .filter(|row| act.landed(row.document).is_some())
+            && occurrences.first.get(&item) == Some(&ordinal)
+        {
+            let next = ItemRow {
+                draft: Some(number),
+                ..read.row.clone()
+            };
+            batch = act.put_item(batch, args.source, item, Some(read), &next)?;
+        }
+    }
     for (item, revision) in occurrences.revisions(args.source, &gathered) {
         let given = revision.given;
         let read = ledger.get(&item);
@@ -960,9 +1141,21 @@ fn run_at(
                 holds_erased = true;
                 continue;
             }
+            // A rolling draft below the one that stands does not land. Below one that is gone, it does: the
+            // page is back under the highest draft the folder still holds.
+            Some((row, Some(_)))
+                if given.draft.is_some()
+                    && given.draft < row.draft
+                    && !given.draft_falls
+                    && row.state == ItemState::Landed =>
+            {
+                held.insert(row.document);
+                counts.known += 1;
+                continue;
+            }
             Some((row, Some(landed))) if revision.matches(&landed) => {
                 let known = row.state == ItemState::Landed;
-                if !known {
+                if !known && !row.kept {
                     let Ok(restored) =
                         act.core
                             .memory()
@@ -972,12 +1165,31 @@ fn run_at(
                         holds_erased = true;
                         continue;
                     };
-                    batch = batch.and(restored);
+                    batch = batch.and(restored).and(chunk::move_chunks(
+                        act,
+                        &writer,
+                        &[],
+                        &landed.chunks,
+                    ));
                 }
                 if let Some(update) = restated(act, item, row.document, &landed, given)? {
                     batch = batch.put(update);
                 }
-                if known {
+                if known || row.kept {
+                    // The same words under a higher draft number, or under a lower one in place of a draft that is
+                    // gone: the number alone is kept. And an item whose retraction archived nothing is back as it
+                    // was: its row, and no document moves.
+                    let next = if !known {
+                        Some(unretracted(row))
+                    } else if given.draft > row.draft || given.draft_falls {
+                        Some(row.row.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(mut next) = next {
+                        next.draft = given.draft.or(row.draft);
+                        batch = act.put_item(batch, args.source, item, read, &next)?;
+                    }
                     held.insert(row.document);
                     counts.known += 1;
                     continue;
@@ -1002,6 +1214,11 @@ fn run_at(
                         turns: stored_turns(&given.original)?.len() as u32,
                     });
                 }
+                // The chunks of the version this one takes the place of: the ones its words keep stay.
+                let replaced = earlier
+                    .as_ref()
+                    .and_then(|(_, landed)| landed.as_ref())
+                    .map_or(&[][..], |landed| landed.chunks.as_slice());
                 let (document, put) = match back {
                     Some(back) => back,
                     // A found tool call lands as a row only under `import.tools.land`; off, it is counted alone.
@@ -1017,6 +1234,7 @@ fn run_at(
                             .filter(|_| tools_land)
                             .map_or(&[][..], Vec::as_slice),
                         versions,
+                        replaced,
                     ) {
                         Ok(put) => put,
                         Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
@@ -1052,29 +1270,56 @@ fn run_at(
             before,
             older: read.map(|row| row.chain()).unwrap_or_default(),
             grew,
+            retracted_at: None,
+            gone_hash: None,
+            kept: false,
+            draft: given.draft.or(read.and_then(|row| row.draft)),
         };
         batch = act.put_item(batch, args.source, item, read, &row)?;
     }
     // Missing retracts, and only after a complete read of a source that stays attached: archived, never erased.
-    for (item, row) in missing(act, &source, gathered.complete, &ledger, &occurrences.first) {
-        if let Ok(archived) =
-            act.core
-                .memory()
-                .archive(act.view, &writer, &document_key(row.document))
-        {
-            batch = batch.and(archived);
-            counts.retracted += 1;
-            // The retraction remembers the batch that had landed the row: its undo gives the row back to that batch.
-            let retracted = ItemRow {
-                document: row.document,
-                state: ItemState::Retracted,
-                batch: batch_id,
-                before: Some(row.earlier()),
-                older: row.chain(),
-                grew: false,
+    // The item's row is its tombstone either way: when it was found gone, and the hash its text had. A source that
+    // KEEPS its missing pages archives nothing, and a document put away before stays where it is.
+    let keeps = source.retract_mode == RetractMode::Keep;
+    for (item, row) in missing(
+        act,
+        &source,
+        gathered.complete,
+        &ledger,
+        &occurrences.first,
+        gone.as_ref(),
+    ) {
+        let landed = act.landed(row.document);
+        let archives = !keeps && act.stands(row.document);
+        if archives {
+            // A document that stands and cannot be archived is not marked gone.
+            let Ok(archived) =
+                act.core
+                    .memory()
+                    .archive(act.view, &writer, &document_key(row.document))
+            else {
+                continue;
             };
-            batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
+            let chunks = landed.as_ref().map_or(&[][..], |landed| &landed.chunks);
+            batch = batch
+                .and(archived)
+                .and(chunk::move_chunks(act, &writer, chunks, &[]));
         }
+        counts.retracted += 1;
+        // The retraction remembers the batch that had landed the row: its undo gives the row back to that batch.
+        let retracted = ItemRow {
+            document: row.document,
+            state: ItemState::Retracted,
+            batch: batch_id,
+            before: Some(row.earlier()),
+            older: row.chain(),
+            grew: false,
+            retracted_at: Some(cx.at),
+            gone_hash: landed.map(|landed| landed.hash),
+            kept: !archives,
+            draft: row.draft,
+        };
+        batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
     }
     if let Some(added) = keeper_landed_added
         && gathered.items.is_empty()
@@ -1170,7 +1415,10 @@ fn run_at(
         state: BatchState::Landed,
         keeper_sessions: keeper_session.into_iter().collect(),
     };
-    batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
+    // A delta that changes nothing writes nothing: a host that sends the same files again leaves no row behind.
+    if !fed_run || !batch.wants.is_empty() {
+        batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
+    }
     Ok(Ok((
         Ran {
             batch: batch_id,
@@ -1220,6 +1468,7 @@ pub(crate) fn rescan(act: &Act) -> Result<Answer, Refusal> {
                 lose_unlanded: false,
             },
             None,
+            None,
         ) {
             Ok(Ok((_, landed))) => {
                 batch = batch.and(landed);
@@ -1267,7 +1516,16 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                 before: older.pop(),
                 older,
                 grew: before.is_some_and(|prior| prior.grew),
+                retracted_at: None,
+                gone_hash: None,
+                kept: false,
+                draft: row.draft,
             }
+        };
+        // The chunks of the version the row names, and of one an undo brings back.
+        let chunks_of = |document: Id| {
+            act.landed(document)
+                .map_or_else(Vec::new, |landed| landed.chunks)
         };
         let next = match (row.state, row.before.as_ref()) {
             (ItemState::Landed, Some(before)) if row.grew => {
@@ -1279,6 +1537,7 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                 previous(row.document, Some(before))
             }
             (ItemState::Landed, before) => {
+                let landed_chunks = chunks_of(row.document);
                 if let Ok(moved) = act.core.memory().archive(act.view, &writer, &document) {
                     batch = batch.and(moved);
                     archived += 1;
@@ -1294,9 +1553,16 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                             .memory()
                             .restore(act.view, &writer, &document_key(before.document))
                 {
-                    batch = batch.and(restored);
+                    let back = chunks_of(before.document);
+                    batch = batch.and(restored).and(chunk::move_chunks(
+                        act,
+                        &writer,
+                        &landed_chunks,
+                        &back,
+                    ));
                     previous(before.document, Some(before))
                 } else {
+                    batch = batch.and(chunk::move_chunks(act, &writer, &landed_chunks, &[]));
                     ItemRow {
                         state: ItemState::Retracted,
                         before: None,
@@ -1305,15 +1571,19 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                     }
                 }
             }
-            (ItemState::Retracted, before) => {
+            // A retraction that archived nothing is undone by its row alone.
+            (ItemState::Retracted, _) if row.kept => unretracted(&row),
+            (ItemState::Retracted, _) => {
                 let Ok(restored) = act.core.memory().restore(act.view, &writer, &document) else {
                     continue;
                 };
-                batch = batch.and(restored);
-                previous(
-                    row.document,
-                    before.filter(|prior| prior.document == row.document),
-                )
+                batch = batch.and(restored).and(chunk::move_chunks(
+                    act,
+                    &writer,
+                    &[],
+                    &chunks_of(row.document),
+                ));
+                unretracted(&row)
             }
             // Superseded only appears when reading an earlier batch.
             (ItemState::Superseded, _) => continue,
@@ -1408,6 +1678,10 @@ mod tests {
                     state: SourceState::Attached,
                     by: context().actor.id,
                     names_its_readers: false,
+                    preset: None,
+                    route_rules: Vec::new(),
+                    default_project: None,
+                    retract_mode: RetractMode::Archive,
                 },
             );
             Run {
@@ -1442,6 +1716,10 @@ mod tests {
                     }),
                     older: vec![],
                     grew: version.is_some(),
+                    retracted_at: None,
+                    gone_hash: None,
+                    kept: false,
+                    draft: None,
                 },
             );
             (key, document.0)
@@ -1575,6 +1853,8 @@ mod tests {
                         },
                         VersionRow { batch, turns: 3 },
                     ],
+                    chunks: vec![],
+                    sha256: None,
                 },
             );
             let result = store.call(verbs::BATCH_UNDO, &BatchNamed { batch });
