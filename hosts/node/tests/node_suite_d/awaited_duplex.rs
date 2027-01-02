@@ -1142,6 +1142,11 @@ impl Harness {
     fn finish<T: DeserializeOwned>(&mut self, req: &CallReq) -> T {
         wait_within(WAIT, "duplex call to finish", || {
             self.tick();
+            if core_gate::call::read_waiting(&self.gate.store_snapshot(), &key(req).awaited())
+                .is_some()
+            {
+                return None;
+            }
             match self.gate.call(req.clone(), at(self.clock)) {
                 CallAnswer::Held { .. } => None,
                 answer => Some(decode(&done(answer, &req.verb).0)),
