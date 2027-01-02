@@ -30,7 +30,16 @@ Money
 
 Placing
 - One attempt is placed on an account in a pass, since its locks are on what accounts share. One act asks for 32 quotes
-  at most, and the next pass goes on with the accounts after those.
+  at most. An attempt they run out for midway keeps its turn, and the next pass goes on with the accounts after those
+  (`PermitRow.quotes_from`) up to the last one; what is left of that pass is for the attempts behind it.
+- TURNS. Those that wait are looked at by turn (`PermitRow.quote_pass`), and within one turn by class, age and key. When a
+  pass hits the 32 quotes and leaves a waiting attempt that could ask nobody, each attempt that finished quoting in that
+  pass and still waits goes to a turn after every other. So what was starved runs first in the next pass, also before a
+  higher class. A pass that leaves nobody unquoted changes no turn and writes nothing for it. An attempt that was kept
+  from every account before a quote (by a lock, a rule, a cooldown) had no turn, and keeps its place.
+- An offer that waits for the Owner's yes never changes its turn: the yes names the version of its row, and a write would
+  void it. So such an attempt asks at its place only within the first half of the quotes, and after that behind the
+  attempts that have no offer, with what those leave.
 - SILENCE IS NO REFUSAL. That the Gate knows no money of a chosen attempt may mean that its issuer is reserving it. The
   attempt is chosen for again only after `NoRoom`, or once the hold was given back. Until the issuer does one of the
   two it stays `Issuing`, also past the end of its offer, and the pass says `compute.in_doubt`.
@@ -94,3 +103,10 @@ Other packs
   ports. The Grant for them is asked at the install.
 - `compute.rent.warm_claim` and `.snapshot` are offered and no pack in the tree fills them yet.
 - The words of a blocked candidate that are a provider's own stand in that provider's pack.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test, see it red, undo the break, see it green. Each break below was made on 2027-01-03 in the test build and turned its guard red; without it the guard was green.
+
+- **cash leaves**: Nothing is paid in cash above what the Owner's caps leave, also with his yes in hand. Guard: `tests/compute/main.rs::cash::a_payment_that_is_not_exactly_the_yes_is_none`. Break: in `src/body/cash.rs`, `cash_fits`, `at_most(words::CAP_REACHED, offer.maximum, left)` becomes `at_most(words::CAP_REACHED, 0, left)`.
+- **cash leaves**: Nothing is paid in cash while the Owner's switch for cash is off, also with his yes in hand. Guard: `tests/compute/main.rs::cash::a_payment_that_is_not_exactly_the_yes_is_none`. Break: in `src/body/offers.rs`, `before_the_quote`, `if !settings.cash_enabled() {` becomes `if false && !settings.cash_enabled() {`.

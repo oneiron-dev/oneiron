@@ -165,6 +165,8 @@ fn clear(next: &mut PermitRow) -> Result<(), Stuck> {
 fn chosen(next: &mut PermitRow, it: Choice) {
     (next.plan, next.effect) = (Some(*it.offer), Some(it.effect));
     (next.domains, next.approved) = (it.domains, it.approved);
+    // Should it be looked for again, everybody is asked.
+    next.quotes_from = 0;
 }
 
 /// The round of a new choice. One that was denied or withdrawn counted it already.

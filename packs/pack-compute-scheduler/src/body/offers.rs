@@ -50,13 +50,61 @@ pub(super) struct Work<'a> {
 pub(super) struct Quotes(RefCell<BTreeMap<Vec<u8>, Result<QuoteReply, Name>>>);
 
 impl Quotes {
-    pub fn are_used_up(&self) -> bool {
-        self.0.borrow().len() >= QUOTES_MAX
+    pub fn asked(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    fn are_used_up(&self) -> bool {
+        self.asked() >= QUOTES_MAX
     }
 
     /// The pass asked as many as it may, and this one was not among them.
     fn is_full(why: &Blocked) -> bool {
         why.word == words::BUSY && why.has == Some(QUOTES_MAX as u64)
+    }
+}
+
+/// How far one act came with asking for one piece of work. The chains are counted in the order of [`Entry::bids`].
+#[derive(Clone, Copy, Default)]
+pub(super) struct Scan {
+    /// The first chain of this act: those before it were asked in an earlier one.
+    from: u32,
+    /// The chain that is looked at.
+    at: u32,
+    /// Somebody was asked, or had been asked the very same in this act.
+    quoted: bool,
+    /// The chain from which the next pass goes on: 0 once all were asked, and `from` while nobody was.
+    pub asked_to: u32,
+    /// No quote was left for a chain that could be asked.
+    pub hit_busy: bool,
+    /// Every chain that could be asked was, and none will do.
+    pub completed_scan: bool,
+}
+
+impl Scan {
+    /// Nothing speaks against the chain it is at: it was asked, or no quote was left for it.
+    fn saw(&mut self, full: bool) {
+        if !full {
+            self.quoted = true;
+        } else if !self.hit_busy {
+            self.hit_busy = true;
+            // To pass over what cannot be asked is no step ahead.
+            if self.quoted {
+                self.asked_to = self.at;
+            }
+        }
+    }
+
+    fn ended(self, found: bool) -> Scan {
+        if self.hit_busy || found {
+            return self;
+        }
+        Scan {
+            asked_to: 0,
+            // One that was kept from everybody before a quote had no turn.
+            completed_scan: self.quoted || self.from > 0,
+            ..self
+        }
     }
 }
 
@@ -100,64 +148,64 @@ impl Entry<'_> {
         view: FundingView,
         quotes: Option<&Quotes>,
     ) -> Plan {
-        self.plan_from(work, book, view, quotes).0
+        self.plan_from(work, book, view, quotes, 0).0
     }
 
-    /// The same, and the place in the list of chains from which the next pass goes on, when this one could not ask
-    /// every provider.
+    /// The same of the chains from this one on, and how far it came with them.
     pub(super) fn plan_from(
         &self,
         work: Work<'_>,
         book: &Book,
         view: FundingView,
         quotes: Option<&Quotes>,
-    ) -> (Plan, u32) {
+        from: u32,
+    ) -> (Plan, Scan) {
         let settings = Settings(self.cx);
         let most = settings.candidates_max();
-        let mut from = work.permit.map_or(0, |permit| permit.quotes_from);
-        let mut bids = self.bids(work, book, quotes, false, &mut from);
+        let mut scan = Scan {
+            from,
+            asked_to: from,
+            ..Scan::default()
+        };
+        let mut bids = self.bids(work, book, quotes, false, &mut scan);
         // Another pack is asked at the act's own place alone.
         if self.cx.place == *work.place {
             bids.extend(self.home_bids(work, book));
         }
-        let free = decide(&bids, view, most, self.cx.at);
+        let mut plan = decide(&bids, view, most, self.cx.at);
         // A cash price is asked for only where it will be shown, and once all that costs none was asked for.
-        let all = work.permit.is_none_or(|permit| permit.quotes_from == from);
-        if (free.pick.is_some() || !all) && view == FundingView::NonCash {
-            return (free, from);
+        if view != FundingView::NonCash || (plan.pick.is_none() && !scan.hit_busy) {
+            bids.extend(self.bids(work, book, quotes, true, &mut scan));
+            plan = decide(&bids, view, most, self.cx.at);
         }
-        bids.extend(self.bids(work, book, quotes, true, &mut from));
-        (decide(&bids, view, most, self.cx.at), from)
+        let scan = scan.ended(plan.pick.is_some());
+        (plan, scan)
     }
 
+    /// What the chains that cost cash come to, or those that cost none. One count goes through them all, those that
+    /// cost none first, so that an attempt that goes on in another pass leaves none out.
     fn bids(
         &self,
         work: Work<'_>,
         book: &Book,
         quotes: Option<&Quotes>,
         cash: bool,
-        from: &mut u32,
+        scan: &mut Scan,
     ) -> Vec<Bid> {
         let mut bids = Vec::new();
         let chains = book.chains(work.place, self.cx.at);
-        let first = (*from as usize).checked_rem(chains.len()).unwrap_or(0);
-        let mut turn: Vec<usize> = (0..chains.len()).collect();
-        turn.rotate_left(first);
-        let mut stopped = None;
-        for n in turn {
-            let chain = &chains[n];
-            let purse = book.purse(chain, self.cx.at, work.permit);
+        let mut turn: Vec<_> = chains
+            .iter()
+            .map(|chain| (chain, book.purse(chain, self.cx.at, work.permit)))
+            .collect();
+        turn.sort_by_key(|(_, purse)| purse.is_cash());
+        // Where fewer stand than were counted, it starts anew.
+        let first = Some(scan.from as usize).filter(|first| *first < turn.len());
+        for (n, (chain, purse)) in (0..).zip(&turn).skip(first.unwrap_or(0)) {
             if purse.is_cash() == cash {
-                let full = quotes.is_some_and(Quotes::are_used_up);
-                let of_it = self.bids_of(work, book, chain, &purse, quotes);
-                let mut why = of_it.iter().flat_map(|one| &one.blocked);
-                let busy = full && why.any(Quotes::is_full);
-                stopped = stopped.or(busy.then_some(n));
-                bids.extend(of_it);
+                scan.at = n;
+                bids.extend(self.bids_of(work, book, chain, purse, quotes, scan));
             }
-        }
-        if let Some(n) = stopped.and_then(|n| u32::try_from(n).ok()) {
-            *from = n;
         }
         bids
     }
@@ -170,6 +218,7 @@ impl Entry<'_> {
         chain: &Chain<'_>,
         purse: &Purse<'_>,
         quotes: Option<&Quotes>,
+        scan: &mut Scan,
     ) -> Vec<Bid> {
         let (account, now) = (chain.account, self.cx.at);
         // The tranche a draw reaches is the first that has anything left: what is drawn there does not move it.
@@ -199,7 +248,9 @@ impl Entry<'_> {
             funding: bucket.tier.clone(),
             offers_max: OFFERS_MAX,
         };
-        let reply = match self.quote(&ask, quotes) {
+        let reply = self.quote(&ask, quotes);
+        scan.saw(reply.as_ref().err().is_some_and(Quotes::is_full));
+        let reply = match reply {
             Ok(reply) => reply,
             Err(why) => return vec![none(vec![why])],
         };

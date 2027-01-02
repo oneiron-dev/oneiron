@@ -449,3 +449,34 @@ fn a_balance_opened_later_has_no_cash_of_its_own() {
     assert_eq!(second.phase, AttemptPhase::AwaitYes);
     assert_eq!(second.plan.unwrap().account, till.b.accounts[0].id);
 }
+
+/// Each offer that waits for a yes is looked at again in every pass, and its row stays as it is, since the yes names it:
+/// the order behind them has its quote all the same.
+#[test]
+fn offers_that_await_a_yes_starve_no_order_behind_them() {
+    let mut till = Till::open();
+    for n in 0..33 {
+        let mut args = till.b.order_args(&format!("order-{n}"));
+        args.spec.resources.memory_mib += n;
+        assert_eq!(till.b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
+        till.b.v.machine.later(1);
+    }
+    till.b.pass();
+    let asked_for = |till: &mut Till| {
+        let all = till.b.rows::<PermitRow>().into_iter();
+        let of_it = all.filter(|(_, one)| one.phase == AttemptPhase::AwaitYes);
+        of_it
+            .map(|(row, one)| (one.key.order, row.version()))
+            .collect::<Vec<_>>()
+    };
+    let before = asked_for(&mut till);
+    assert_eq!(before.len(), 32);
+    assert_eq!(
+        attempt(&mut till.b, "order-32").phase,
+        AttemptPhase::Waiting
+    );
+    till.b.pass();
+    let after = asked_for(&mut till);
+    assert_eq!(after.len(), 33);
+    assert!(before.iter().all(|one| after.contains(one)));
+}

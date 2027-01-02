@@ -48,6 +48,7 @@ pub fn waiting() -> PermitRow {
         approved: Vec::new(),
         placed: false,
         quotes_from: 0,
+        quote_pass: 0,
         domains: Vec::new(),
         meter: None,
         yes: None,

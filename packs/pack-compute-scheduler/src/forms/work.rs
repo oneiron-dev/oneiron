@@ -45,6 +45,10 @@ pub struct PermitRow {
     pub placed: bool,
     /// Where the next pass goes on asking for quotes, when one pass could not ask everybody.
     pub quotes_from: u32,
+    /// Its turn at the quotes of a pass: the lowest asks first. It goes up once every account was asked for it in a pass
+    /// that had no quote left for another.
+    #[serde(default)]
+    pub quote_pass: u64,
 }
 
 /// Which of the two ways an attempt went (`compute.route`, by [`AttemptKey`]). It is written once, before anything is

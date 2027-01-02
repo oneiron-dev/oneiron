@@ -5,7 +5,7 @@
 
 use super::book::Book;
 use super::home_gpu::may_run_at_home;
-use super::offers::{Quotes, Work};
+use super::offers::{QUOTES_MAX, Quotes, Scan, Work};
 use super::{Cut, Entry, Settings, answer};
 use crate::ORDER_HOME;
 use crate::forms::kit::{idem, moment};
@@ -13,8 +13,8 @@ use crate::forms::rent::ComputeOffer;
 use crate::forms::seen::{FundingView, PassSeen, Plan, Take};
 use crate::forms::stored::Kept;
 use crate::forms::{
-    AttemptPhase, BoxUsageRow, Closed, DenialAt, Invoice, OfAccount, OrderClass, PermitRow,
-    VolumeUsageRow,
+    AttemptKey, AttemptPhase, BoxUsageRow, Closed, DenialAt, Invoice, OfAccount, OrderClass,
+    PermitRow, VolumeUsageRow,
 };
 use crate::leak;
 use crate::names::words;
@@ -25,6 +25,7 @@ use core_pack_api::gate_facts::{self, EffectMoney, EffectMoneyAnswer, EffectMone
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::Batch;
 use core_pack_api::{Answer, PortCall};
+use std::collections::VecDeque;
 
 /// How long an account that was denied is left alone by the attempt: one whose line had no room, and one whose offer
 /// nobody took up.
@@ -45,6 +46,29 @@ pub(super) enum Now {
 enum Chosen {
     Rented(Move),
     Owned { machine: Id, round: u32 },
+}
+
+/// What the quotes of one pass came to for the attempts that still wait after it.
+#[derive(Default)]
+struct Turns {
+    /// One could be asked for, and no quote was left for it.
+    any_starved: bool,
+    /// Those that were asked for everywhere.
+    completed: Vec<AttemptKey>,
+}
+
+impl Turns {
+    fn saw(&mut self, permit: &PermitRow, scan: Scan) {
+        self.any_starved |= scan.hit_busy && scan.asked_to == permit.quotes_from;
+        if scan.completed_scan {
+            self.completed.push(permit.key);
+        }
+    }
+}
+
+/// Nobody is asked to run it yet.
+fn waits(permit: &PermitRow) -> bool {
+    matches!(permit.phase, AttemptPhase::Waiting | AttemptPhase::AwaitYes)
 }
 
 impl Entry<'_> {
@@ -68,18 +92,20 @@ impl Entry<'_> {
         let goes = |permit: &&PermitRow| {
             permit::may_stand(permit.phase)
                 || permit::is_unsettled(permit)
-                || matches!(permit.phase, P::Waiting | P::AwaitYes | P::Issuing)
+                || waits(permit)
+                || permit.phase == P::Issuing
         };
         let mut due: Vec<_> = book.permits.iter().filter(goes).cloned().collect();
-        // First what waits for the issuer, so that what it frees can be taken in this pass; then by class and age.
+        // First what waits for the issuer, so that what it frees can be taken in this pass; then by turn, and in one
+        // turn by class and age.
         due.sort_by_key(|permit| {
             let class = match permit.work.class {
                 OrderClass::Interactive => 0,
                 OrderClass::Normal => 1,
                 OrderClass::Background => 2,
             };
-            let waits = matches!(permit.phase, P::Waiting | P::AwaitYes);
-            (waits, class, permit.submitted_at, permit.key)
+            let turn = (waits(permit), permit.quote_pass);
+            (turn, class, permit.submitted_at, permit.key)
         });
         let mut seen = super::pass(0);
         self.advance_all(due, &mut book, &mut seen);
@@ -103,15 +129,23 @@ impl Entry<'_> {
         }))
     }
 
-    /// Moves each of these attempts as far as it goes now.
+    /// Moves each of these attempts as far as it goes now. Where the quotes of the act left out one that waits, those
+    /// that had theirs go behind it in the next pass.
     pub(super) fn advance_all(&self, due: Vec<PermitRow>, book: &mut Book, seen: &mut PassSeen) {
-        let quotes = Quotes::default();
-        for mut permit in due {
+        let (quotes, mut turns) = (Quotes::default(), Turns::default());
+        let waiting = due.iter().filter(|permit| waits(permit));
+        let max_pass = waiting.map(|permit| permit.quote_pass).max().unwrap_or(0);
+        let mut due = VecDeque::from(due);
+        while let Some(mut permit) = due.pop_front() {
+            if self.lets_others_first(&permit, &due, book, &quotes) {
+                due.push_back(permit);
+                continue;
+            }
             seen.looked_at += 1;
             let mut moved = false;
             // What was denied is chosen again at once.
             loop {
-                match self.advance(&permit, book, &quotes) {
+                match self.advance(&permit, book, &quotes, &mut turns) {
                     Now::Left => break,
                     Now::Missed(word) => {
                         seen.missed.push((permit.key.order, word));
@@ -126,9 +160,53 @@ impl Entry<'_> {
             }
             seen.moved += u32::from(moved);
         }
+        if !turns.any_starved {
+            return;
+        }
+        let quote_pass = max_pass.saturating_add(1);
+        for key in turns.completed {
+            let one = book.permit(&key).cloned();
+            if let Some(one) = one.filter(|one| one.phase == AttemptPhase::Waiting) {
+                book.permits.put(PermitRow {
+                    quotes_from: 0,
+                    quote_pass,
+                    ..one
+                });
+            }
+        }
     }
 
-    fn advance(&self, permit: &PermitRow, book: &mut Book, quotes: &Quotes) -> Now {
+    /// The offer of this attempt waits for the Owner's yes and can still be had.
+    fn awaits_a_yes(&self, permit: &PermitRow) -> bool {
+        let mut plans = permit.plan.iter();
+        permit.phase == AttemptPhase::AwaitYes
+            && plans.any(|offer| in_time(offer, self.cx.at))
+            && Settings(self.cx).cash_enabled()
+    }
+
+    /// Whether the attempt is looked at after the rest. One whose offer awaits a yes never changes its turn, since the
+    /// yes names the version of its row; so half of the quotes are kept for those that have no offer.
+    fn lets_others_first(
+        &self,
+        permit: &PermitRow,
+        rest: &VecDeque<PermitRow>,
+        book: &Book,
+        quotes: &Quotes,
+    ) -> bool {
+        if !self.awaits_a_yes(permit) || rest.iter().all(|one| self.awaits_a_yes(one)) {
+            return false;
+        }
+        let may_ask = book.chains(&permit.key.place, self.cx.at).len();
+        quotes.asked() + may_ask > QUOTES_MAX / 2
+    }
+
+    fn advance(
+        &self,
+        permit: &PermitRow,
+        book: &mut Book,
+        quotes: &Quotes,
+        turns: &mut Turns,
+    ) -> Now {
         let now = self.cx.at;
         if permit::may_stand(permit.phase) {
             return self.closed(permit, book);
@@ -150,8 +228,8 @@ impl Entry<'_> {
         if self.cx.place != permit.key.place && may_run_at_home(&work).is_ok() {
             return Now::Left;
         }
-        let (plan, asked_to) = self.plan_from(work, book, FundingView::NonCash, Some(quotes));
-        let none = plan.pick.is_none();
+        let (view, from) = (FundingView::NonCash, permit.quotes_from);
+        let (plan, scan) = self.plan_from(work, book, view, Some(quotes), from);
         match self.choice(permit, plan, book) {
             Some(Chosen::Rented(what)) => self.moved(permit, what, book),
             Some(Chosen::Owned { machine, round }) => {
@@ -162,16 +240,20 @@ impl Entry<'_> {
                 }
                 moved
             }
-            // One pass could not ask everybody, and nobody it asked will do: the next one goes on from there.
-            None if none && asked_to != permit.quotes_from => {
-                let quotes_from = asked_to;
-                book.permits.put(PermitRow {
-                    quotes_from,
-                    ..permit.clone()
-                });
+            // A yes to its offer names the row as it stands.
+            None if self.awaits_a_yes(permit) => Now::Left,
+            None => {
+                turns.saw(permit, scan);
+                // One pass could not ask everybody, and nobody it asked will do: the next one goes on from there, and
+                // the one after the last chain from the first.
+                if scan.asked_to != from {
+                    book.permits.put(PermitRow {
+                        quotes_from: scan.asked_to,
+                        ..permit.clone()
+                    });
+                }
                 Now::Left
             }
-            None => Now::Left,
         }
     }
 
@@ -241,12 +323,10 @@ impl Entry<'_> {
             let domains = permit::domains_of(book.account(offer.at())?);
             return Some(Chosen::Rented(Move::Choose(choice(offer, domains)?)));
         }
-        let waits = permit.phase == AttemptPhase::AwaitYes;
-        let mut plans = permit.plan.iter();
-        let stands = plans.any(|offer| in_time(offer, self.cx.at));
-        if waits && stands && Settings(self.cx).cash_enabled() {
+        if self.awaits_a_yes(permit) {
             return None;
         }
+        let waits = permit.phase == AttemptPhase::AwaitYes;
         let cash = plan.cash.into_iter().find(|one| one.blocked.is_empty());
         let what = match cash {
             Some(one) => Some(Move::AskCash(choice(Box::new(one.offer), Vec::new())?)),

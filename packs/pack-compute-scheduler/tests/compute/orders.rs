@@ -8,7 +8,8 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use pack_compute_scheduler::forms::seen::*;
 use pack_compute_scheduler::forms::{
-    AttemptPhase, CodeTrust, DomainRow, Limits, OrderClass, PermitRow, V1,
+    AttemptPhase, CodeTrust, DomainRow, DrawRuleRow, FundingTier, Limits, MeterSource, OrderClass,
+    PermitRow, V1, stored::ANY_SKU,
 };
 use pack_compute_scheduler::names::{key, verb, words};
 use proofs_host::models::id;
@@ -435,4 +436,93 @@ fn silence_about_money_asks_nobody_else_and_hides_nothing() {
     b.pass();
     assert!(attempt(&mut b, "two").domains.is_empty());
     assert_eq!(b.far.asked(On::Create), 0);
+}
+
+/// The most requests for a quote one pass makes.
+const QUOTES: usize = 32;
+
+/// So many orders of this class that are too large for every account, each asked for apart, and after them one that
+/// fits; then a pass, whose quotes end before that one.
+fn crowd(b: &mut Bench, class: OrderClass, too_large: u64) {
+    for n in 0..too_large {
+        let mut args = b.order_args(&format!("large-{n}"));
+        args.class = class;
+        args.spec.resources.memory_mib = (1 << 20) + n;
+        assert_eq!(b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
+    }
+    b.v.machine.later(1);
+    let args = b.order_args("fits");
+    assert_eq!(b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
+    b.pass();
+    assert_eq!(b.far.asked(On::Quote), QUOTES);
+    assert_eq!(attempt(b, "fits").phase, AttemptPhase::Waiting);
+}
+
+/// The next pass has a quote for the one that fits, and the others still wait.
+fn only_the_one_that_fits_is_placed(b: &mut Bench) -> Option<usize> {
+    b.pass();
+    let (phase, account) = taken(b, "fits");
+    assert_eq!(phase, AttemptPhase::Issuing);
+    let fits = b.order_of("fits");
+    let mut others = b.rows::<PermitRow>().into_iter().map(|(_, one)| one);
+    assert!(others.all(|one| one.key.order == fits || one.phase == AttemptPhase::Waiting));
+    account
+}
+
+/// With one account to ask, whichever of the two it is.
+fn one_account(open: usize) -> Bench {
+    Bench::enrolled_with(
+        |account| account.enabled_for_create = account.label == WORKSPACES[open].0,
+        |bucket| bucket.meter = MeterSource::Attested,
+    )
+}
+
+/// Orders nobody can serve use up the quotes of a pass, and not of the next one as well.
+#[test]
+fn orders_that_fit_nowhere_starve_none_behind_them() {
+    side_by_side([0, 1], |open| {
+        let mut b = one_account(open);
+        crowd(&mut b, OrderClass::Normal, 33);
+        assert_eq!(only_the_one_that_fits_is_placed(&mut b), Some(open));
+    });
+}
+
+#[test]
+fn orders_of_a_higher_class_that_fit_nowhere_starve_no_lower_one() {
+    let mut b = Bench::attested();
+    crowd(&mut b, OrderClass::Interactive, 16);
+    only_the_one_that_fits_is_placed(&mut b);
+}
+
+/// One order has more to ask than a pass has quotes: it goes on to the last chain, and leaves the rest of that pass to
+/// the order behind it.
+#[test]
+fn a_search_longer_than_a_pass_ends_and_lets_the_next_order_ask() {
+    let mut b = one_account(0);
+    let mut buckets = vec![id("bucket-0")];
+    for n in 1..40 {
+        let mut more = b.bucket_args(0);
+        more.bucket = id(&format!("more-{n}"));
+        more.chain = id(&format!("chain-of-more-{n}"));
+        more.meter = MeterSource::Attested;
+        // Credit that ends at another moment is asked for apart.
+        more.funding = FundingTier::PromoGrant {
+            expires_at: Moment(more.closes_at.0 + n),
+            sku_policy: ANY_SKU,
+        };
+        assert_eq!(b.owner(verb::BUCKET_ENROLL, &more), words::RECORDED);
+        buckets.push(more.bucket);
+    }
+    let owner = b.v.owner_person().0;
+    let (row, _) = b.rows::<DrawRuleRow>().remove(0);
+    let rule = DrawRulePutArgs {
+        buckets,
+        expected: Some(row.version()),
+        ..b.rule_args(owner)
+    };
+    assert_eq!(b.owner(verb::DRAW_RULE_PUT, &rule), words::RECORDED);
+    crowd(&mut b, OrderClass::Normal, 1);
+    assert!(attempt(&mut b, "large-0").quotes_from > 0);
+    only_the_one_that_fits_is_placed(&mut b);
+    assert_eq!(attempt(&mut b, "large-0").quotes_from, 0);
 }

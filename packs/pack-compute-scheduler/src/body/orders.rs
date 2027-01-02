@@ -128,6 +128,7 @@ impl Entry<'_> {
             approved: Vec::new(),
             placed: false,
             quotes_from: 0,
+            quote_pass: 0,
         };
         let said = written(key.order, words::PLACED, permit.over(key.place, None));
         Ok(match may_run_at_home(&Work::of(&permit, None)) {
