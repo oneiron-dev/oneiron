@@ -549,3 +549,167 @@ fn a_resident_of_a_fork_is_given_what_the_fork_stood_on_when_it_was_bound() {
         }
     }
 }
+
+/// What two machines of one vault each saved as version 2 of one definition, and a resident bound to it at the first.
+struct TwoSaves {
+    here: Vault,
+    there: Vault,
+    ours: LetIn,
+    theirs: LetIn,
+    bound: AtItsProject,
+    first: VersionRef,
+    second: VersionRef,
+}
+
+impl TwoSaves {
+    /// Each machine saves `entries` of its own over `start`, the second later than the first.
+    fn of(start: &[Entry], ours: &[Entry], theirs: &[Entry]) -> TwoSaves {
+        let mut here = vault();
+        let agent = member(&mut here, "Rewriter");
+        let person = here.let_in("a member", Some(home()));
+        let bound = AtItsProject::of(&mut here, "Shore");
+        let first = save(&mut here, None, &entries(None, heron_counter(), start)).made;
+        let mut there = peer(&mut here);
+        let ours = entries(Some(first), heron_counter(), ours);
+        let second = save(&mut here, Some(&agent), &ours).made;
+        there.machine.later(5_000);
+        let theirs = entries(Some(first), heron_counter(), theirs);
+        assert_eq!(save(&mut there, Some(&person), &theirs).made, second);
+        TwoSaves {
+            here,
+            there,
+            ours: agent,
+            theirs: person,
+            bound,
+            first,
+            second,
+        }
+    }
+}
+
+/// The one save the resident is told of under `version`, and that the vault's readers are told of both.
+fn told_of_its_own_save(
+    v: &mut Vault,
+    bound: &AtItsProject,
+    reader: &LetIn,
+    version: VersionRef,
+    own: &CutSeen,
+) {
+    for named in [None, Some(version.version)] {
+        let got = bound.get(v, version.definition, named);
+        assert_eq!(got.made, version);
+        let saved = (got.saved_by, got.saved_at);
+        assert_eq!(saved, (own.saved_by, own.saved_at), "{named:?}");
+    }
+    assert_eq!(bound.cuts(v, version), std::slice::from_ref(own));
+    let all = all_cuts(v, reader, version);
+    assert_eq!(all.len(), 2);
+    assert!(all.contains(own));
+}
+
+#[test]
+fn a_resident_of_a_fork_is_told_who_saved_the_base_it_was_bound_on() {
+    let [once, north] = at_first();
+    let twice = entry("how", "count them twice");
+    let south = entry("where", "at the south shore");
+    for pin in [true, false] {
+        let mut two = TwoSaves::of(
+            &at_first(),
+            &[once.clone(), south.clone()],
+            &[twice.clone(), north.clone()],
+        );
+        let (here, there, base) = (&mut two.here, &mut two.there, two.second);
+        let patch = Patch {
+            pin,
+            ..following(base)
+        };
+        let fork = save(here, None, &partial(None, "Forked counter", patch)).made;
+        two.bound.bound_to(here, fork);
+        let [own] = <[CutSeen; 1]>::try_from(all_cuts(here, &two.ours, base)).unwrap();
+        assert_eq!(own.saved_by, two.ours.person.0);
+        let alone = two.bound.get(here, base.definition, None);
+        assert_eq!(
+            alone.fields.instructions,
+            "count them once\nat the south shore"
+        );
+        here.exchange_with(there);
+        for v in [here, there] {
+            told_of_its_own_save(v, &two.bound, &two.theirs, base, &own);
+            for version in [None, Some(base.version)] {
+                let got = two.bound.get(v, base.definition, version);
+                assert_eq!(got.fields, alone.fields, "{pin} {version:?}");
+            }
+            // The later of the two, for who reads the whole.
+            let now = get(v, Some(&two.ours), base.definition, None);
+            assert_eq!(now.saved_by, two.theirs.person.0);
+            assert!(now.saved_at > own.saved_at);
+        }
+    }
+}
+
+#[test]
+fn of_two_saves_that_changed_nothing_a_resident_is_told_of_the_one_it_was_bound_on() {
+    for forked in [false, true] {
+        let mut two = TwoSaves::of(&at_first(), &at_first(), &at_first());
+        let (here, there, second) = (&mut two.here, &mut two.there, two.second);
+        let made = if forked {
+            let patch = Patch {
+                pin: true,
+                ..following(second)
+            };
+            save(here, None, &partial(None, "Forked counter", patch)).made
+        } else {
+            second
+        };
+        two.bound.bound_to(here, made);
+        let [own] = <[CutSeen; 1]>::try_from(all_cuts(here, &two.ours, second)).unwrap();
+        here.exchange_with(there);
+        for v in [here, there] {
+            // One cut, two saves: nothing but the act of each tells them apart.
+            let all = all_cuts(v, &two.ours, second);
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0].cut, all[1].cut);
+            assert_ne!(all[0].act, all[1].act);
+            assert_ne!(all[0].saved_by, all[1].saved_by);
+            assert_ne!(all[0].saved_at, all[1].saved_at);
+            assert_eq!(all_cuts(v, &two.ours, two.first)[0].cut, all[0].cut);
+            told_of_its_own_save(v, &two.bound, &two.theirs, second, &own);
+            assert_eq!(own.saved_by, two.ours.person.0);
+        }
+    }
+}
+
+/// Who holds the reading of the vault is answered by what was saved, whether it is bound to the definition or not.
+#[test]
+fn a_bound_reader_of_the_vault_is_shown_what_any_reader_of_it_is() {
+    let [once, north] = at_first();
+    let twice = entry("how", "count them twice");
+    let south = entry("where", "at the south shore");
+    let mut two = TwoSaves::of(&at_first(), &[once, south.clone()], &[twice.clone(), north]);
+    let (here, there, second) = (&mut two.here, &mut two.there, two.second);
+    let reader = member(here, "Reader");
+    let bound = bind(reader.person.0, second);
+    let bound = here.owner_answer(verbs::BIND, &bound, home());
+    here.done_or_confirmed(bound, &verbs::BIND);
+    here.exchange_with(there);
+    let same = |v: &mut Vault| {
+        let now = get(v, Some(&reader), second.definition, None);
+        assert_eq!(now, get(v, Some(&two.theirs), second.definition, None));
+        assert_eq!(
+            now.fields.instructions,
+            "count them twice\nat the south shore"
+        );
+        now
+    };
+    for v in [&mut *here, &mut *there] {
+        assert_eq!(same(v).saved_by, two.theirs.person.0);
+        assert_eq!(all_cuts(v, &reader, second).len(), 2);
+    }
+    // And where the newest version was taken by an erase: what stands under the label before it.
+    let third = [twice, entry("where", "at the south shore, at dawn")];
+    let third = entries(Some(second), heron_counter(), &third);
+    let third = save(here, Some(&two.ours), &third).made;
+    here.erase(&version_key(&third), home());
+    let now = same(here);
+    assert_eq!((now.made, now.newest), (second, 3));
+}

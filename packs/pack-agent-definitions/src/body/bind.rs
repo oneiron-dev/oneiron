@@ -2,7 +2,7 @@
 //! definition at the definition's own place, without admitting another identity or changing any
 //! Grant, key, room, or model pin.
 
-use super::admit::{made_key, resident};
+use super::admit::made_key;
 use super::read::Reads;
 use super::{
     AgentDefinitionsBody, MadeRow, answering, drafted, legacy, no_such_definition, state_key,
@@ -133,7 +133,7 @@ impl AgentDefinitionsBody {
                         "the definition is off: nothing is bound to it until it is switched on (agentdef.set_on)",
                     ));
                 }
-                let made = resident(cx, args.agent, from, &chain, legacy::digest(&fields));
+                let made = reads.resident(args.agent, from, &chain, legacy::digest(&fields))?;
                 let row = drafted(key.clone(), kinds::MADE, cx.place, &made)?;
                 let batch = Batch::new()
                     .expect(

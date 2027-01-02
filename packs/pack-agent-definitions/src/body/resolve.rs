@@ -4,7 +4,7 @@
 //! at one of its cuts. All of it is a read under the call's own view: it gives nobody anything. What a launch changes of
 //! the view its child is given is answered beside the rest and is no part of it (`view_pin`).
 
-use super::document::{Exact, is_in, together};
+use super::document::{Exact, together};
 use super::projection::{Content, Fit};
 use super::read::{Link, Reads, Stands};
 use super::view_pin::{RecordedContext, kept_by};
@@ -233,7 +233,7 @@ impl Reads<'_> {
         // followed when it was bound can have been read at under no save's.
         if refused.is_some()
             && let Some(bound) = self.bound(version)
-            && let Ok(link) = self.version(&bound)
+            && let Ok(link) = self.version(&bound.exact)
             && links.iter().all(|seen| seen.sheet != link.sheet)
         {
             links.push(link);
@@ -400,10 +400,9 @@ fn cuts(reads: Reads<'_>, version: VersionRef) -> Result<Vec<CutSeen>, Refusal> 
     }
     let bound = (!reads.is_live(&version.definition))
         .then(|| reads.bound(&version))
-        .flatten()
-        .and_then(|bound| bound.cut);
+        .flatten();
     let saves = stands.under(version.version);
-    let saves = saves.filter(|save| bound.as_ref().is_none_or(|bound| is_in(&save.cut, bound)));
+    let saves = saves.filter(|save| bound.as_ref().is_none_or(|bound| bound.is_of(save)));
     let seen = saves.map(|save| CutSeen {
         cut: save.cut.clone(),
         act: save.act,

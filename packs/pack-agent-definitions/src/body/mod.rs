@@ -106,6 +106,10 @@ pub struct MadeRow {
     /// The digest of what they said together, as an admission shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<ContentHash>,
+    /// The act of each save that those versions were when the agent was made. Two machines can each save a version that
+    /// changes nothing, at one cut: only the act tells the two apart. Empty in a row from before the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saves: Vec<Id>,
 }
 
 impl MadeRow {

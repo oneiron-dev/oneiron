@@ -214,8 +214,11 @@ output, an import), and a fetched definition is `Source::Imported`.
 - AN AGENT THAT HOLDS ITS DEFINITION BY THE BINDING ALONE (bound at the vault, with its powers at one project) is given
   the cuts its `made` row keeps and nothing else of the document. The Gate holds to that at the door to Memory
   (`core-gate-read`, `view/own_definition.rs`): the document as it stands, a save made beside its own under one number
-  and a later save are not shown. So every read answers it that cut, the one that names no version too, and `Cuts`
-  tells it of its own save alone. Who may read the document in Memory reads all of it, as before.
+  and a later save are not shown, and not one row of them is given to the pack's body. So every read answers it that
+  cut, the one that names no version too, and `Cuts` tells it of its own save alone. The same holds for the versions its
+  own stands on: who saved them, and when, is told of the save it was bound on. Two saves that changed nothing have one
+  cut, so the `made` row keeps the acts of its saves too (`MadeRow::saves`). Who may read the document in Memory reads
+  all of it, as before.
 - TWO SAVES OF ONE VERSION on two machines are joined entry by entry, and inside one entry word by word: what either
   took out is out, what either put in is in. A list (models with their names, connectors, skills, verbs, places) is one
   value: one of the two stands, on every machine the same one, and the save that joins them can be saved over again.

@@ -3,6 +3,7 @@
 //! Grant with the key of the person whose act it is, never for a job, an entry that hears or another pack's body.
 //! The agent is named by its definition, its digest is the version's: each version is admitted once.
 
+use super::document::{Exact, is_in};
 use super::projection::Fit;
 use super::read::{Link, Reads};
 use super::resolve::content_of;
@@ -17,8 +18,8 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{
-    ADMIT_AGENT_OF_ACT, ActContext, ActInput, AdmitOfActArgs, Answer, ContentHash, CoreCalls,
-    GrantAsked, InnerCall,
+    ADMIT_AGENT_OF_ACT, ActInput, AdmitOfActArgs, Answer, ContentHash, CoreCalls, GrantAsked,
+    InnerCall,
 };
 
 impl Reads<'_> {
@@ -31,25 +32,38 @@ impl Reads<'_> {
         let fields = content_of(&chain, Fit::Whole)?.answered();
         Ok((chain, fields))
     }
-}
 
-/// The row of a resident made from the last of `chain`: the exact versions and their digest stand in it, so what the
-/// agent was made from is never read off a label that has come to stand for more.
-pub(super) fn resident(
-    cx: &ActContext,
-    agent: Id,
-    from: VersionRef,
-    chain: &[Link],
-    digest: ContentHash,
-) -> MadeRow {
-    MadeRow {
-        from,
-        made: agent,
-        made_as: MadeAs::Resident,
-        by: cx.actor.id,
-        at: cx.at,
-        chain: chain.iter().map(|link| link.exact.clone()).collect(),
-        digest: Some(digest),
+    /// The row of a resident made from the last of `chain`: the exact versions, the saves they were and their digest
+    /// stand in it, so what the agent was made from is never read off a label that has come to stand for more.
+    pub(super) fn resident(
+        &self,
+        agent: Id,
+        from: VersionRef,
+        chain: &[Link],
+        digest: ContentHash,
+    ) -> Result<MadeRow, Refusal> {
+        let chain: Vec<Exact> = chain.iter().map(|link| link.exact.clone()).collect();
+        let mut saves = Vec::new();
+        for Exact { version, cut } in &chain {
+            let Some(cut) = cut else { continue };
+            let stands = self.stands(&version.definition)?;
+            let under = stands.under(version.version);
+            saves.extend(
+                under
+                    .filter(|save| is_in(&save.cut, cut))
+                    .map(|save| save.act),
+            );
+        }
+        Ok(MadeRow {
+            from,
+            made: agent,
+            made_as: MadeAs::Resident,
+            by: self.cx.actor.id,
+            at: self.cx.at,
+            chain,
+            digest: Some(digest),
+            saves,
+        })
     }
 }
 
@@ -123,7 +137,7 @@ impl AgentDefinitionsBody {
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             InnerCall::Refused(refusal) => return Err(refusal),
         };
-        let made = resident(cx, agent.0, from, &chain, asked.digest);
+        let made = reads.resident(agent.0, from, &chain, asked.digest)?;
         let key = made_key(&args.definition, &agent.0);
         let row = drafted(key, kinds::MADE, cx.place, &made)?;
         let out = Admitted {
