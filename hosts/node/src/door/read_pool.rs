@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -272,6 +272,9 @@ pub struct ReadPoolMetrics {
     pub dispatched: u64,
     pub inline_fallback: u64,
     pub queue_depth: u64,
+    pub speculative_queue_depth: u64,
+    pub pending_interactive_fallbacks: u64,
+    pub pending_speculative_fallbacks: u64,
     pub peak_concurrency: u64,
     pub snapshot_epoch: u64,
 }
@@ -281,6 +284,7 @@ struct MetricCounters {
     dispatched: AtomicU64,
     inline_fallback: AtomicU64,
     queue_depth: AtomicU64,
+    speculative_queue_depth: AtomicU64,
     in_flight: AtomicU64,
     active_threads: AtomicU64,
     peak_concurrency: AtomicU64,
@@ -302,6 +306,36 @@ impl MetricCounters {
 pub(super) struct FallbackWork {
     pub(super) one: Asked,
     pub(super) restored_asked: Option<(CallId, Times)>,
+    pub(super) speculative: bool,
+}
+
+const SPECULATIVE_PREWARM_VERB: &str = "recall.prewarm";
+
+fn is_speculative_verb(verb: &Name) -> bool {
+    verb.as_str() == SPECULATIVE_PREWARM_VERB
+}
+
+/// Reserves at least one live worker for interactive reads (`0` when fewer than 2 live workers
+/// exist so a 1-worker pool or partial spawn/panic never starves interactive `talk.read.room`).
+fn max_speculative_workers(live_workers: usize) -> usize {
+    if live_workers < 2 {
+        0
+    } else {
+        (live_workers / 4).max(1).min(live_workers - 1)
+    }
+}
+
+/// Maximum slots (queued + pending fallbacks) the speculative lane may consume out of
+/// `total_capacity`. Always `0` when `total_capacity <= 1` or `max_speculative_workers == 0`,
+/// and strictly `<= total_capacity - 1` so interactive reads always retain at least
+/// `total_capacity - spec_cap` guaranteed headroom while still able to use 100% of
+/// `total_capacity` when speculative traffic is idle.
+fn speculative_queue_capacity(total_capacity: usize, live_workers: usize) -> usize {
+    if total_capacity <= 1 || max_speculative_workers(live_workers) == 0 {
+        0
+    } else {
+        (total_capacity / 4).max(1).min(total_capacity - 1)
+    }
 }
 
 enum PoolJob {
@@ -310,6 +344,59 @@ enum PoolJob {
     Bound(BoundReadJob),
     Rpc(RpcReadJob),
     RpcBatch(RpcBatchReadJob),
+}
+
+trait IntoPoolJob: Sized {
+    fn is_speculative(&self) -> bool;
+    fn into_pool_job(self) -> PoolJob;
+}
+
+impl IntoPoolJob for LineReadJob {
+    fn is_speculative(&self) -> bool {
+        is_speculative_verb(&self.line.req.verb)
+    }
+    fn into_pool_job(self) -> PoolJob {
+        PoolJob::Line(self)
+    }
+}
+
+impl IntoPoolJob for DirectLineReadJob {
+    fn is_speculative(&self) -> bool {
+        is_speculative_verb(&self.line.req.verb)
+    }
+    fn into_pool_job(self) -> PoolJob {
+        PoolJob::DirectLine(self)
+    }
+}
+
+impl IntoPoolJob for BoundReadJob {
+    fn is_speculative(&self) -> bool {
+        is_speculative_verb(&self.req.verb)
+    }
+    fn into_pool_job(self) -> PoolJob {
+        PoolJob::Bound(self)
+    }
+}
+
+impl IntoPoolJob for RpcReadJob {
+    fn is_speculative(&self) -> bool {
+        is_speculative_verb(self.request.verb())
+    }
+    fn into_pool_job(self) -> PoolJob {
+        PoolJob::Rpc(self)
+    }
+}
+
+impl IntoPoolJob for RpcBatchReadJob {
+    fn is_speculative(&self) -> bool {
+        !self.request.calls.is_empty()
+            && self.request.calls.iter().all(|item| {
+                matches!(item, ParsedBatchCall::Ready(call) if is_speculative_verb(call.verb()))
+            })
+    }
+    fn into_pool_job(self) -> PoolJob {
+        PoolJob::RpcBatch(self)
+    }
 }
 
 struct RpcJob<T> {
@@ -324,10 +411,11 @@ type RpcReadJob = RpcJob<Call>;
 type RpcBatchReadJob = RpcJob<RpcBatch>;
 
 impl<T> RpcJob<T> {
-    fn fallback(self, shared: &PoolShared, what: fn(Box<T>) -> What) {
+    fn fallback(self, shared: &PoolShared, what: fn(Box<T>) -> What, speculative: bool) {
         shared.return_fallback(FallbackWork {
             one: Asked::rpc(what(Box::new(self.request)), self.complete, self.came),
             restored_asked: None,
+            speculative,
         });
     }
 }
@@ -365,6 +453,8 @@ struct BoundReadJob {
 
 struct QueueState {
     jobs: VecDeque<PoolJob>,
+    speculative: VecDeque<PoolJob>,
+    active_speculative: usize,
     closed: bool,
 }
 
@@ -380,8 +470,10 @@ struct PoolShared {
     clock: Arc<dyn Clock + Send + Sync>,
     place_from_input: BTreeSet<Name>,
     linked: Arc<Vec<Declaration>>,
+    live_workers: AtomicUsize,
     metrics: MetricCounters,
-    pending_fallbacks: AtomicU64,
+    pending_interactive_fallbacks: AtomicU64,
+    pending_speculative_fallbacks: AtomicU64,
     fallback_tx: mpsc::Sender<FallbackWork>,
     wake_tx: mpsc::Sender<Asked>,
     waiting: Arc<AtomicBool>,
@@ -449,29 +541,72 @@ impl PoolShared {
             restored_asked: Some((call, asked)),
             pending: pending.cloned(),
         };
-        self.enqueue(job, PoolJob::Line).map_err(|job| {
+        self.enqueue(job).map_err(|job| {
             waiting.insert(call, asked);
             job.line.one
         })
     }
 
-    fn enqueue<T>(&self, job: T, wrap: fn(T) -> PoolJob) -> Result<(), T> {
+    fn pending_fallbacks_total(&self) -> u64 {
+        self.pending_interactive_fallbacks.load(Ordering::Acquire)
+            + self.pending_speculative_fallbacks.load(Ordering::Acquire)
+    }
+
+    fn record_depths(&self, queue: &QueueState) {
+        self.metrics.queue_depth.store(
+            (queue.jobs.len() + queue.speculative.len()) as u64,
+            Ordering::Relaxed,
+        );
+        self.metrics
+            .speculative_queue_depth
+            .store(queue.speculative.len() as u64, Ordering::Relaxed);
+    }
+
+    fn enqueue<T: IntoPoolJob>(&self, job: T) -> Result<(), T> {
+        let speculative = job.is_speculative();
+        let total_cap = self.config.queue_capacity as u64;
+        // P1-A: Acquire `self.queue` BEFORE reading `live_workers` (and decrement `live_workers`
+        // under `self.queue` in `LiveWorkerGuard::drop`), serializing speculative admission with
+        // worker-exit draining so a speculative job can NEVER be pushed after `live_workers < 2`.
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        // Returned work still occupies a slot until the writer takes it back. Otherwise
-        // a sustained stream of refusals could bypass the bound via the return channel.
-        let waiting = queue.jobs.len() as u64 + self.pending_fallbacks.load(Ordering::Acquire);
-        if queue.closed || waiting >= self.config.queue_capacity as u64 {
+        let live = self.live_workers.load(Ordering::Acquire);
+        let spec_cap = speculative_queue_capacity(self.config.queue_capacity, live) as u64;
+        let interactive_reserved = total_cap.saturating_sub(spec_cap);
+        let inter_used =
+            queue.jobs.len() as u64 + self.pending_interactive_fallbacks.load(Ordering::Acquire);
+        let spec_used = queue.speculative.len() as u64
+            + self.pending_speculative_fallbacks.load(Ordering::Acquire);
+        let total_used = inter_used.saturating_add(spec_used);
+        let full = if speculative {
+            // Speculative lane has its own strict bound + pending-fallback accounting AND respects
+            // total queue capacity so a burst of speculative fallbacks never grows unbounded or
+            // eats into interactive headroom.
+            spec_cap == 0 || spec_used >= spec_cap || total_used >= total_cap
+        } else {
+            // Interactive reads may use up to 100% of `total_cap` when speculative is idle, and
+            // ALWAYS retain at least `interactive_reserved` (`total_cap - spec_cap`) even if
+            // speculative workers just returned pending fallbacks.
+            inter_used >= total_cap
+                || (total_used >= total_cap && inter_used >= interactive_reserved)
+        };
+        if queue.closed || full {
             self.metrics.inline_fallback.fetch_add(1, Ordering::Relaxed);
             return Err(job);
         }
-        queue.jobs.push_back(wrap(job));
-        self.metrics
-            .queue_depth
-            .store(queue.jobs.len() as u64, Ordering::Relaxed);
+        let should_notify =
+            !speculative || queue.active_speculative < max_speculative_workers(live);
+        if speculative {
+            queue.speculative.push_back(job.into_pool_job());
+        } else {
+            queue.jobs.push_back(job.into_pool_job());
+        }
+        self.record_depths(&queue);
         self.metrics.dispatched.fetch_add(1, Ordering::Relaxed);
         self.metrics.in_flight.fetch_add(1, Ordering::AcqRel);
         drop(queue);
-        self.available.notify_one();
+        if should_notify {
+            self.available.notify_one();
+        }
         Ok(())
     }
 
@@ -489,12 +624,17 @@ impl PoolShared {
     }
 
     fn return_fallback(&self, fallback: FallbackWork) {
+        let counter = if fallback.speculative {
+            &self.pending_speculative_fallbacks
+        } else {
+            &self.pending_interactive_fallbacks
+        };
         self.metrics.inline_fallback.fetch_add(1, Ordering::Relaxed);
-        // Increment pending_fallbacks BEFORE sending and BEFORE decrementing in_flight so
+        // Increment lane pending counter BEFORE sending and BEFORE decrementing in_flight so
         // `is_idle()` never observes a transient zero during handoff back to the door loop.
-        self.pending_fallbacks.fetch_add(1, Ordering::AcqRel);
+        counter.fetch_add(1, Ordering::AcqRel);
         if self.fallback_tx.send(fallback).is_err() {
-            self.pending_fallbacks.fetch_sub(1, Ordering::AcqRel);
+            counter.fetch_sub(1, Ordering::AcqRel);
             return;
         }
         self.wake_door_loop();
@@ -605,7 +745,7 @@ impl ReadPoolHandle {
             id,
             req: CallReq {
                 call,
-                verb,
+                verb: verb.clone(),
                 input,
                 presented,
                 for_whom: None,
@@ -622,9 +762,7 @@ impl ReadPoolHandle {
                     times,
                     owner_bound,
                 };
-                shared
-                    .enqueue(job, PoolJob::DirectLine)
-                    .map_err(|job| job.line.one)
+                shared.enqueue(job).map_err(|job| job.line.one)
             }
             None => shared.enqueue_signed(line, times, None),
         };
@@ -644,7 +782,7 @@ impl ReadPoolHandle {
         complete: ws::Complete<ws::Answer>,
         came: Instant,
     ) -> Result<(), NotQueued<Call>> {
-        self.try_submit(call, complete, came, eligible, PoolJob::Rpc)
+        self.try_submit(call, complete, came, eligible)
     }
 
     #[allow(clippy::result_large_err)]
@@ -654,19 +792,14 @@ impl ReadPoolHandle {
         complete: ws::Complete<ws::Answer>,
         came: Instant,
     ) -> Result<(), NotQueued<RpcBatch>> {
-        self.try_submit(
-            batch,
-            complete,
-            came,
-            |batch, view| {
-                batch.subs.is_empty()
-                    && !batch.calls.is_empty()
-                    && batch.calls.iter().all(
-                        |item| matches!(item, ParsedBatchCall::Ready(call) if eligible(call, view)),
-                    )
-            },
-            PoolJob::RpcBatch,
-        )
+        self.try_submit(batch, complete, came, |batch, view| {
+            batch.subs.is_empty()
+                && !batch.calls.is_empty()
+                && batch
+                    .calls
+                    .iter()
+                    .all(|item| matches!(item, ParsedBatchCall::Ready(call) if eligible(call, view)))
+        })
     }
 
     fn try_submit<T>(
@@ -675,8 +808,10 @@ impl ReadPoolHandle {
         complete: ws::Complete<ws::Answer>,
         came: Instant,
         eligible: fn(&T, &GateReadView) -> bool,
-        wrap: fn(RpcJob<T>) -> PoolJob,
-    ) -> Result<(), NotQueued<T>> {
+    ) -> Result<(), NotQueued<T>>
+    where
+        RpcJob<T>: IntoPoolJob,
+    {
         let Some(shared) = self.enabled() else {
             return Err((request, complete));
         };
@@ -695,7 +830,7 @@ impl ReadPoolHandle {
             snapshot,
         };
         shared
-            .enqueue(job, wrap)
+            .enqueue(job)
             .map_err(|job| (job.request, job.complete))
     }
 }
@@ -728,6 +863,7 @@ pub struct ReadPool {
     owner: OwnerBinding,
     fallback_rx: mpsc::Receiver<FallbackWork>,
     threads: Vec<JoinHandle<()>>,
+    enabled: bool,
     last_logged_total: u64,
 }
 
@@ -756,6 +892,8 @@ impl ReadPool {
             config,
             queue: Mutex::new(QueueState {
                 jobs: VecDeque::with_capacity(config.queue_capacity.min(256)),
+                speculative: VecDeque::new(),
+                active_speculative: 0,
                 closed: !config.is_enabled(),
             }),
             available: Condvar::new(),
@@ -767,8 +905,10 @@ impl ReadPool {
             clock: host.clock.clone(),
             place_from_input: host.place_from_input.clone(),
             linked: Arc::new(host.linked.clone()),
+            live_workers: AtomicUsize::new(0),
             metrics: MetricCounters::default(),
-            pending_fallbacks: AtomicU64::new(0),
+            pending_interactive_fallbacks: AtomicU64::new(0),
+            pending_speculative_fallbacks: AtomicU64::new(0),
             fallback_tx,
             wake_tx,
             waiting,
@@ -778,11 +918,13 @@ impl ReadPool {
         let mut threads = Vec::with_capacity(config.workers);
         if config.is_enabled() {
             for idx in 0..config.workers {
-                let shared = Arc::clone(&shared);
+                let worker = Arc::clone(&shared);
                 let builder = std::thread::Builder::new().name(format!("door-read-{idx}"));
-                match builder.spawn(move || run_pool_thread(shared)) {
+                shared.live_workers.fetch_add(1, Ordering::AcqRel);
+                match builder.spawn(move || run_pool_thread(worker)) {
                     Ok(handle) => threads.push(handle),
                     Err(e) => {
+                        shared.live_workers.fetch_sub(1, Ordering::AcqRel);
                         eprintln!("host.read_pool: failed to spawn read thread {idx}: {e}");
                         break;
                     }
@@ -793,17 +935,23 @@ impl ReadPool {
                 state.closed = true;
             }
         }
+        let enabled = !threads.is_empty();
         Self {
             shared,
             owner,
             fallback_rx,
             threads,
+            enabled,
             last_logged_total: 0,
         }
     }
 
     pub(super) fn handle(&self) -> ReadPoolHandle {
         ReadPoolHandle(Arc::downgrade(&self.shared))
+    }
+
+    pub(super) fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     pub(super) fn queue_capacity(&self) -> usize {
@@ -864,17 +1012,30 @@ impl ReadPool {
     /// True when no read job is queued, running on a worker, or waiting on the fallback channel.
     pub fn is_idle(&self) -> bool {
         self.shared.metrics.in_flight.load(Ordering::Acquire) == 0
-            && self.shared.pending_fallbacks.load(Ordering::Acquire) == 0
+            && self.shared.pending_fallbacks_total() == 0
     }
 
     /// Current observability counters snapshot.
     pub fn metrics(&self) -> ReadPoolMetrics {
         ReadPoolMetrics {
-            workers: self.threads.len(),
+            workers: self.shared.live_workers.load(Ordering::Acquire),
             queue_capacity: self.shared.config.queue_capacity,
             dispatched: self.shared.metrics.dispatched.load(Ordering::Relaxed),
             inline_fallback: self.shared.metrics.inline_fallback.load(Ordering::Relaxed),
             queue_depth: self.shared.metrics.queue_depth.load(Ordering::Relaxed),
+            speculative_queue_depth: self
+                .shared
+                .metrics
+                .speculative_queue_depth
+                .load(Ordering::Relaxed),
+            pending_interactive_fallbacks: self
+                .shared
+                .pending_interactive_fallbacks
+                .load(Ordering::Acquire),
+            pending_speculative_fallbacks: self
+                .shared
+                .pending_speculative_fallbacks
+                .load(Ordering::Acquire),
             peak_concurrency: self.shared.metrics.peak_concurrency.load(Ordering::Relaxed),
             snapshot_epoch: self.shared.slot.epoch(),
         }
@@ -892,20 +1053,23 @@ impl ReadPool {
         }
         self.last_logged_total = total;
         eprintln!(
-            "host.read_pool: {} workers={} queue_cap={} dispatched={} inline_fallback={} queue_depth={} peak_concurrency={} snapshot_epoch={}",
+            "host.read_pool: {} workers={} queue_cap={} dispatched={} inline_fallback={} queue_depth={} spec_queue_depth={} pending_inter_fb={} pending_spec_fb={} peak_concurrency={} snapshot_epoch={}",
             unix_ms(),
             m.workers,
             m.queue_capacity,
             m.dispatched,
             m.inline_fallback,
             m.queue_depth,
+            m.speculative_queue_depth,
+            m.pending_interactive_fallbacks,
+            m.pending_speculative_fallbacks,
             m.peak_concurrency,
             m.snapshot_epoch,
         );
     }
 
     pub(super) fn wake_for_fallbacks(&self) {
-        if self.shared.pending_fallbacks.load(Ordering::Acquire) != 0 {
+        if self.shared.pending_fallbacks_total() != 0 {
             self.shared.wake_door_loop();
         }
     }
@@ -913,7 +1077,15 @@ impl ReadPool {
     /// Receives the next job that fell back from a read worker to the main loop, if any.
     pub(super) fn try_recv_fallback(&self) -> Option<FallbackWork> {
         let item = self.fallback_rx.try_recv().ok()?;
-        self.shared.pending_fallbacks.fetch_sub(1, Ordering::AcqRel);
+        if item.speculative {
+            self.shared
+                .pending_speculative_fallbacks
+                .fetch_sub(1, Ordering::AcqRel);
+        } else {
+            self.shared
+                .pending_interactive_fallbacks
+                .fetch_sub(1, Ordering::AcqRel);
+        }
         Some(item)
     }
 
@@ -1046,7 +1218,7 @@ impl ReadPool {
             restored_asked: None,
             pending: Some(pending.clone()),
         };
-        self.shared.enqueue(job, PoolJob::Line).map_err(|job| {
+        self.shared.enqueue(job).map_err(|job| {
             self.shared.wake_door_loop();
             job.line.one
         })
@@ -1077,9 +1249,7 @@ impl ReadPool {
             snapshot,
             reply: reply_tx,
         };
-        self.shared
-            .enqueue(job, PoolJob::Bound)
-            .map_err(|job| job.req)?;
+        self.shared.enqueue(job).map_err(|job| job.req)?;
         Ok(reply_rx)
     }
 
@@ -1116,19 +1286,130 @@ impl Drop for ReadPool {
     }
 }
 
+struct SpeculativeSlot<'a>(&'a PoolShared);
+
+impl Drop for SpeculativeSlot<'_> {
+    fn drop(&mut self) {
+        let mut queue = self
+            .0
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        queue.active_speculative = queue.active_speculative.saturating_sub(1);
+        let notify = !queue.speculative.is_empty() || queue.closed;
+        drop(queue);
+        if notify {
+            self.0.available.notify_all();
+        }
+    }
+}
+
+fn return_stranded_job(shared: &PoolShared, job: PoolJob) {
+    match job {
+        PoolJob::Line(job) => {
+            let speculative = is_speculative_verb(&job.line.req.verb);
+            shared.return_fallback(FallbackWork {
+                one: job.line.one,
+                restored_asked: job.restored_asked,
+                speculative,
+            });
+        }
+        PoolJob::DirectLine(job) => {
+            let speculative = is_speculative_verb(&job.line.req.verb);
+            shared.return_fallback(FallbackWork {
+                one: job.line.one,
+                restored_asked: None,
+                speculative,
+            });
+        }
+        PoolJob::Bound(job) => {
+            let _ = job.reply.send(PureReadOutcome::Fallback);
+        }
+        PoolJob::Rpc(job) => {
+            let speculative = is_speculative_verb(job.request.verb());
+            job.fallback(shared, What::Rpc, speculative);
+        }
+        PoolJob::RpcBatch(job) => {
+            let speculative = job.is_speculative();
+            job.fallback(shared, What::RpcBatch, speculative);
+        }
+    }
+    shared.metrics.in_flight.fetch_sub(1, Ordering::AcqRel);
+}
+
+struct LiveWorkerGuard<'a>(&'a PoolShared);
+
+impl Drop for LiveWorkerGuard<'_> {
+    fn drop(&mut self) {
+        // P1-A: Hold `self.queue` across both decrementing `live_workers` AND draining stranded
+        // jobs so concurrent `enqueue()` calls cannot observe a stale `live_workers >= 2` and
+        // push an unpoppable speculative job after the drain completes.
+        let (remaining, stranded): (usize, Vec<PoolJob>) = {
+            let mut queue = self
+                .0
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let remaining = self.0.live_workers.fetch_sub(1, Ordering::AcqRel) - 1;
+            let out = if remaining == 0 {
+                let q = &mut *queue;
+                q.closed = true;
+                q.jobs.drain(..).chain(q.speculative.drain(..)).collect()
+            } else if max_speculative_workers(remaining) == 0 {
+                queue.speculative.drain(..).collect()
+            } else {
+                Vec::new()
+            };
+            self.0.record_depths(&queue);
+            (remaining, out)
+        };
+        for job in stranded {
+            return_stranded_job(self.0, job);
+        }
+        if remaining == 0 {
+            self.0.available.notify_all();
+        }
+    }
+}
+
+struct WorkerJobGuard<'a>(&'a PoolShared);
+
+impl<'a> WorkerJobGuard<'a> {
+    fn enter(shared: &'a PoolShared) -> Self {
+        shared.metrics.observe_active();
+        Self(shared)
+    }
+}
+
+impl Drop for WorkerJobGuard<'_> {
+    fn drop(&mut self) {
+        self.0.metrics.leave_active();
+        self.0.metrics.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn run_pool_thread(shared: Arc<PoolShared>) {
+    let _live_guard = LiveWorkerGuard(&shared);
     loop {
-        let job = {
+        let next = {
             let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
                 if let Some(job) = queue.jobs.pop_front() {
-                    shared
-                        .metrics
-                        .queue_depth
-                        .store(queue.jobs.len() as u64, Ordering::Relaxed);
-                    break Some(job);
+                    shared.record_depths(&queue);
+                    break Some((job, false));
                 }
-                if queue.closed {
+                let max_spec = max_speculative_workers(shared.live_workers.load(Ordering::Acquire));
+                if queue.active_speculative < max_spec
+                    && let Some(job) = queue.speculative.pop_front()
+                {
+                    queue.active_speculative += 1;
+                    shared.record_depths(&queue);
+                    break Some((job, true));
+                }
+                if queue.closed
+                    && queue.jobs.is_empty()
+                    && (queue.speculative.is_empty() || max_spec == 0)
+                {
                     break None;
                 }
                 queue = shared
@@ -1137,19 +1418,20 @@ fn run_pool_thread(shared: Arc<PoolShared>) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let Some(job) = job else {
+        let Some((job, speculative)) = next else {
             return;
         };
-        shared.metrics.observe_active();
+        // CRITICAL (P1-1): use lazy `then`, NEVER eager `then_some`, so interactive jobs never
+        // construct and drop a `SpeculativeSlot` and undercount `active_speculative`.
+        let _speculative_slot = speculative.then(|| SpeculativeSlot(&shared));
+        let _job_guard = WorkerJobGuard::enter(&shared);
         match job {
             PoolJob::Line(job) => execute_line_job(&shared, job),
             PoolJob::DirectLine(job) => execute_direct_line_job(&shared, job),
             PoolJob::Bound(job) => execute_bound_job(job),
             PoolJob::Rpc(job) => execute_rpc_job(&shared, job),
-            PoolJob::RpcBatch(job) => execute_rpc_batch_job(&shared, job),
+            PoolJob::RpcBatch(job) => execute_rpc_batch_job(&shared, job, speculative),
         }
-        shared.metrics.leave_active();
-        shared.metrics.in_flight.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -1193,9 +1475,11 @@ fn run_line_read(
     let answer = match outcome {
         PureReadOutcome::Done(answer) | PureReadOutcome::Refused { answer, .. } => answer,
         PureReadOutcome::Fallback => {
+            let speculative = is_speculative_verb(&called);
             shared.return_fallback(FallbackWork {
                 one: job.one,
                 restored_asked,
+                speculative,
             });
             return;
         }
@@ -1289,7 +1573,8 @@ fn execute_rpc_job(shared: &PoolShared, job: RpcReadJob) {
         || eval_rpc(shared, &job.snapshot, &job.request, job.times),
     );
     let Some((value, disconnect)) = outcome else {
-        return job.fallback(shared, What::Rpc);
+        let speculative = is_speculative_verb(job.request.verb());
+        return job.fallback(shared, What::Rpc, speculative);
     };
     let bytes = ws_rpc::line(value).into_bytes();
     let _ = (job.complete)(if disconnect {
@@ -1299,7 +1584,7 @@ fn execute_rpc_job(shared: &PoolShared, job: RpcReadJob) {
     });
 }
 
-fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob) {
+fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob, all_speculative: bool) {
     let batch = &job.request;
     let outcome = measured_rpc(
         shared,
@@ -1313,6 +1598,15 @@ fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob) {
                 let ParsedBatchCall::Ready(call) = item else {
                     return None;
                 };
+                // In a mixed read-only batch (`!all_speculative`), OR if live workers fell below 2
+                // mid-batch (P2-G), fast-skip `recall.prewarm` items so interactive reads never
+                // wait behind new cold lexical searches while preserving snapshot, ordering, auth,
+                // and GA-1 receipt semantics (P1-4).
+                let skip_spec = is_speculative_verb(call.verb())
+                    && (!all_speculative
+                        || max_speculative_workers(shared.live_workers.load(Ordering::Acquire))
+                            == 0);
+                let _skip = skip_spec.then(core_pack_api::body::skip_speculative_work_here);
                 let (value, disconnect) = eval_rpc(shared, &job.snapshot, call, job.times)?;
                 results.push(ws_rpc::rpc_item_value(value));
                 if disconnect {
@@ -1328,7 +1622,7 @@ fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob) {
     );
     let Some((bytes, aborted)) = outcome else {
         // Nothing has been sent or taken out of the batch. Retry all items on the writer.
-        return job.fallback(shared, What::RpcBatch);
+        return job.fallback(shared, What::RpcBatch, all_speculative);
     };
     let _ = (job.complete)(if aborted {
         ws::Answer::last(bytes)
@@ -1990,6 +2284,7 @@ pub(super) mod tests {
         pool.shared.return_fallback(FallbackWork {
             one: line(records("returned")),
             restored_asked: None,
+            speculative: false,
         });
         let fallback = lines.next_fallback(&mut host, &pool).unwrap();
         assert_eq!(pool.metrics().dispatched, 1);
@@ -2219,5 +2514,631 @@ pub(super) mod tests {
             },
         );
         door.stop();
+    }
+
+    #[test]
+    fn talk_reaction_put_and_read_room_never_block_behind_recall_prewarm() {
+        use core_base::fingerprint::Id;
+        use core_gate::core_body::part_a::scope::{MAKE_ROOM, Nothing};
+        use core_pack_api::ActInput;
+        use pack_recall_ranking::forms::{PrewarmArgs, PrewarmReply};
+        use pack_recall_ranking::prewarm::DEFAULT_PREWARM_DEADLINE_MS;
+        use pack_talk::forms::{
+            End, PartArgs, PostArgs, Posted, Reacted, ReactionArgs, ReadRoomInput,
+            RoomPageWithSources, TurnPlacing,
+        };
+        use pack_talk::turn_files::PostInput;
+        use std::sync::atomic::AtomicU64;
+
+        // Deterministic SteadyClock that freezes ONLY the first recall.prewarm worker on entry
+        // until released, and can later simulate a deadline jump past DEFAULT_PREWARM_DEADLINE_MS.
+        struct PrewarmPauseClock {
+            arm_pause: AtomicBool,
+            entered: mpsc::Sender<()>,
+            resume: Mutex<()>,
+            jump_deadline: AtomicBool,
+            jump_calls: AtomicU64,
+        }
+        impl core_gate::types::SteadyClock for PrewarmPauseClock {
+            fn micros(&self) -> u64 {
+                if self.arm_pause.swap(false, Ordering::AcqRel) {
+                    let _ = self.entered.send(());
+                    drop(self.resume.lock().unwrap_or_else(PoisonError::into_inner));
+                }
+                if self.jump_deadline.load(Ordering::Acquire) {
+                    let n = self.jump_calls.fetch_add(1, Ordering::Relaxed);
+                    if n == 0 {
+                        return 1_000_000;
+                    }
+                    return 1_000_000 + (DEFAULT_PREWARM_DEADLINE_MS + 50) * 1_000;
+                }
+                1_000_000
+            }
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let clock = Arc::new(PrewarmPauseClock {
+            arm_pause: AtomicBool::new(false),
+            entered: entered_tx,
+            resume: Mutex::new(()),
+            jump_deadline: AtomicBool::new(false),
+            jump_calls: AtomicU64::new(0),
+        });
+
+        let talk_decl = pack_talk::declaration();
+        let recall_decl = pack_recall_ranking::declaration();
+        let place = core_vault::log::log_place();
+
+        let machine = Machine::new();
+        let mut open = opening(&machine);
+        open.compiled = vec![talk_decl.clone(), recall_decl.clone()];
+        open.bodies = vec![
+            Arc::new(pack_talk::body()),
+            Arc::new(pack_recall_ranking::body()),
+        ];
+        open.forms.push(pack_talk::forms);
+        open.forms.push(pack_recall_ranking::forms);
+        open.ports.steady = Some(clock.clone());
+        let mut host = Host::open(open).expect("open host with talk + recall");
+        machine.at(1_100);
+
+        let owner_call = |host: &mut Host, tag: &str, verb: Name, args: Vec<u8>| -> Vec<u8> {
+            let now = host.clock.now();
+            let call = CallId::of(&[tag.as_bytes()]);
+            let presented = host.gate.present_signing_key(call, now).unwrap();
+            let input = postcard::to_allocvec(&ActInput {
+                args,
+                place: (verb != core_pack::verbs::INSTALL).then_some(place),
+                ..ActInput::default()
+            })
+            .unwrap();
+            let req = CallReq {
+                call,
+                verb: verb.clone(),
+                input,
+                presented,
+                for_whom: None,
+                place,
+            };
+            match host.gate.call(req, now) {
+                core_gate::types::CallAnswer::Done { output, .. } => output,
+                other => panic!("{tag} ({verb}) did not finish done: {other:?}"),
+            }
+        };
+        for (i, decl) in [talk_decl, recall_decl].into_iter().enumerate() {
+            owner_call(
+                &mut host,
+                &format!("install-prewarm-test-{i}"),
+                core_pack::verbs::INSTALL,
+                decl.encode(),
+            );
+            let now = host.clock.now();
+            let report = host.gate.tick(now, core_gate::tick::TickBudget::default());
+            assert!(report.refused.is_empty(), "{:?}", report.refused);
+        }
+
+        let room: Id = postcard::from_bytes(&owner_call(
+            &mut host,
+            "make-room",
+            MAKE_ROOM,
+            postcard::to_allocvec(&Nothing).unwrap(),
+        ))
+        .unwrap();
+        let posted: Posted = postcard::from_bytes(&owner_call(
+            &mut host,
+            "post-initial-turn",
+            pack_talk::verbs::TURN_POST,
+            postcard::to_allocvec(&PostInput {
+                post: PostArgs {
+                    placing: TurnPlacing {
+                        room,
+                        thread: None,
+                        head: None,
+                        answers: None,
+                        addressed: Vec::new(),
+                        once_for: None,
+                        continues: None,
+                        regenerates: None,
+                        started_session: None,
+                    },
+                    parts: vec![PartArgs {
+                        text: "nonblocking prewarm room conversation about river cranes".into(),
+                        quote: None,
+                    }],
+                    end: End::Complete,
+                    level: None,
+                },
+                files: Vec::new(),
+                host_ended: false,
+                views: Vec::new(),
+                comment: None,
+                choice: None,
+            })
+            .unwrap(),
+        ))
+        .unwrap();
+        let _: RowKey = postcard::from_bytes(&owner_call(
+            &mut host,
+            "put-initial-record",
+            PUT_RECORD,
+            postcard::to_allocvec(&note("nonblocking prewarm river cranes record")).unwrap(),
+        ))
+        .unwrap();
+        machine.later(1_000);
+        let host = &mut host;
+        let view = host.gate.read_view();
+        assert!(
+            view.is_offloadable_read(&pack_recall_ranking::verbs::PREWARM),
+            "recall.prewarm must be eligible for off-loop ReadPool execution"
+        );
+        assert!(view.is_offloadable_read(&pack_talk::verbs::READ_ROOM));
+        assert!(!view.is_offloadable_read(&pack_talk::verbs::REACTION_PUT));
+
+        // 2-worker ReadPool => max_speculative_workers(2) == 1, reserving 1 worker strictly
+        // for interactive reads (talk.read.room) while recall.prewarm runs off the writer loop.
+        let (send, asked) = mpsc::channel();
+        let waiting = Arc::default();
+        let mut pool = ReadPool::start(
+            ReadPoolConfig::bounded(2, 16),
+            &*host,
+            send.clone(),
+            Arc::clone(&waiting),
+            Arc::default(),
+            false,
+        );
+        let pending = mpsc::channel().0;
+
+        let (mut prewarm_peer_1, t_pre1) = unix_pair(&pool, Side::Owners, None);
+        let (mut prewarm_peer_2, t_pre2) = unix_pair(&pool, Side::Owners, None);
+        let (mut reaction_peer, t_react) = unix_pair(&pool, Side::Owners, None);
+        let (mut room_peer, t_room) = unix_pair(&pool, Side::Owners, None);
+
+        let prewarm_params = |call_name: &str, draft: &str| {
+            let args = PrewarmArgs {
+                draft: draft.into(),
+                effort: Some("light".into()),
+                ..PrewarmArgs::default()
+            };
+            json!({
+                "verb": pack_recall_ranking::verbs::PREWARM.as_str(),
+                "place": place,
+                "args": args,
+                "call": call_name,
+            })
+        };
+
+        // Hold Worker #0 frozen inside recall.prewarm #1, and queue recall.prewarm #2 behind it.
+        let paused_guard = clock.resume.lock().unwrap();
+        clock.arm_pause.store(true, Ordering::Release);
+        prewarm_peer_1.send(&call_line(prewarm_params(
+            "prewarm-slow-1",
+            "nonblocking prewarm river cranes record",
+        )));
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recall.prewarm #1 must enter ReadPool worker without touching writer loop");
+        assert!(
+            matches!(asked.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "recall.prewarm #1 must bypass writer queue"
+        );
+        prewarm_peer_2.send(&call_line(prewarm_params(
+            "prewarm-queued-2",
+            "second queued prewarm river cranes draft",
+        )));
+        wait_for("prewarm #2 queued in speculative lane", || {
+            let q = pool.shared.queue.lock().unwrap();
+            (q.active_speculative == 1 && q.speculative.len() == 1).then_some(())
+        });
+
+        // 1) While recall.prewarm #1 is blocked in ReadPool AND #2 is queued, talk.reaction.put
+        //    must execute immediately on the writer loop without waiting for recall.prewarm.
+        let reaction_args = ReactionArgs {
+            room,
+            turn: posted.turn,
+            message: posted.messages.last().copied(),
+            mark: "🔥".into(),
+        };
+        let react_params = json!({
+            "verb": pack_talk::verbs::REACTION_PUT.as_str(),
+            "place": place,
+            "args": reaction_args,
+            "call": "react-during-prewarm",
+        });
+        reaction_peer.send(&call_line(react_params));
+        let write_one = asked
+            .recv_timeout(Duration::from_secs(2))
+            .expect("talk.reaction.put must reach writer loop immediately");
+        host.take_up(
+            write_one,
+            false,
+            &pending,
+            None,
+            None,
+            None,
+            Some(&pool),
+        );
+        let react_reply = reaction_peer.reply();
+        assert_eq!(react_reply["result"]["answer"], "done", "{react_reply}");
+        let reacted: Reacted = postcard::from_bytes(
+            &core_base::hex::decode_vec(react_reply["result"]["output_raw"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(reacted.stands && reacted.written);
+        pool.sync_view(&host.gate);
+
+        // 2) While recall.prewarm #1 is STILL blocked on Worker #0 and #2 is queued in the
+        //    speculative lane, talk.read.room must execute immediately on reserved Worker #1
+        //    with zero writer fallback and observe the committed reaction.
+        let make_read_room = |call_name: &str| {
+            json!({
+                "verb": pack_talk::verbs::READ_ROOM.as_str(),
+                "place": place,
+                "args": ReadRoomInput {
+                    room,
+                    after: None,
+                    rows: Some(10),
+                    order: None,
+                    limit: None,
+                    exchange: false,
+                    speech_only: false,
+                    roots_only: false,
+                },
+                "call": call_name,
+            })
+        };
+        room_peer.send(&call_line(make_read_room("read-room-during-prewarm")));
+        let room_reply = room_peer.reply();
+        assert_eq!(room_reply["result"]["answer"], "done", "{room_reply}");
+        let page: RoomPageWithSources = postcard::from_bytes(
+            &core_base::hex::decode_vec(room_reply["result"]["output_raw"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(page.page.turns.len(), 1);
+        assert_eq!(pool.metrics().inline_fallback, 0);
+        assert!(
+            matches!(asked.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "talk.read.room must stay off the writer loop"
+        );
+
+        // P1-1 regression: interactive talk.read.room MUST NOT have dropped a SpeculativeSlot;
+        // active_speculative remains 1, prewarm #2 stays queued, and a SECOND talk.read.room
+        // still completes immediately while prewarm #1 remains paused!
+        {
+            let q = pool.shared.queue.lock().unwrap();
+            assert_eq!(
+                q.active_speculative, 1,
+                "interactive job must NEVER release another job's speculative slot"
+            );
+            assert_eq!(
+                q.speculative.len(),
+                1,
+                "prewarm #2 must remain queued while prewarm #1 holds the sole speculative slot"
+            );
+        }
+        room_peer.send(&call_line(make_read_room("read-room-second-during-prewarm")));
+        let room_reply_2 = room_peer.reply();
+        assert_eq!(room_reply_2["result"]["answer"], "done", "{room_reply_2}");
+        assert_eq!(pool.metrics().inline_fallback, 0);
+
+        // P1-4 regression: mixed RPC batches over ws_rpc::Route while Worker #0 is paused on
+        // prewarm #1:
+        // (a) `[recall.prewarm, talk.read.room]` runs off-loop on reserved interactive Worker #1,
+        //     fast-skips the bundled prewarm (`busy=true, warmed=false`), and serves talk.read.room
+        //     immediately without touching the writer!
+        // (b) `[recall.prewarm, talk.reaction.put]` routes to writer, fast-skips prewarm on writer
+        //     (`busy=true, warmed=false`), and commits talk.reaction.put!
+        let ws_route = ws_rpc::Route::new(send.clone(), Arc::default(), host.forms.clone())
+            .with_read_pool(pool.handle());
+        let bind_now = host.clock.now();
+        let bind_call = CallId::of(&[b"prewarm-batch-bind"]);
+        let bind_proof = host.gate.present_signing_key(bind_call, bind_now).unwrap();
+        let ws_bound = host.gate.bind_key(bind_call, &bind_proof, bind_now).unwrap();
+        let (mut ws_sock, _) = crate::door::ws_rpc::tests::connected(&ws_route, ws_bound);
+
+        let mixed_read_batch = json!({
+            "calls": [
+                prewarm_params("mixed-batch-prewarm-ro", "mixed read batch prewarm fast skip"),
+                make_read_room("mixed-batch-read-room"),
+            ]
+        });
+        ws_sock.send(ws_rpc::METHOD_BATCH, 10, mixed_read_batch);
+        let ro_resp = ws_sock.read("rpc.batch.response");
+        let ro_items = ro_resp["result"]["results"].as_array().unwrap();
+        assert_eq!(ro_items.len(), 2, "{ro_resp}");
+        assert_eq!(ro_items[0]["result"]["answer"], "done", "{ro_resp}");
+        let ro_pre: PrewarmReply = postcard::from_bytes(
+            &core_base::hex::decode_vec(ro_items[0]["result"]["output_raw"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            ro_pre.busy && !ro_pre.warmed,
+            "bundled prewarm in mixed read-only batch must fast-skip: {ro_pre:?}"
+        );
+        assert_eq!(ro_items[1]["result"]["answer"], "done", "{ro_resp}");
+        assert_eq!(pool.metrics().inline_fallback, 0);
+
+        let mixed_write_batch = json!({
+            "calls": [
+                prewarm_params("mixed-batch-prewarm-rw", "mixed write batch prewarm fast skip"),
+                json!({
+                    "verb": pack_talk::verbs::REACTION_PUT.as_str(),
+                    "place": place,
+                    "args": ReactionArgs {
+                        room,
+                        turn: posted.turn,
+                        message: posted.messages.last().copied(),
+                        mark: "✅".into(),
+                    },
+                    "call": "mixed-batch-reaction-put",
+                }),
+            ]
+        });
+        ws_sock.send(ws_rpc::METHOD_BATCH, 11, mixed_write_batch);
+        let rw_one = asked
+            .recv_timeout(Duration::from_secs(2))
+            .expect("mixed write batch routes to writer loop");
+        host.take_up(rw_one, false, &pending, None, None, None, Some(&pool));
+        let rw_resp = ws_sock.read("rpc.batch.response");
+        let rw_items = rw_resp["result"]["results"].as_array().unwrap();
+        assert_eq!(rw_items.len(), 2, "{rw_resp}");
+        let rw_pre: PrewarmReply = postcard::from_bytes(
+            &core_base::hex::decode_vec(rw_items[0]["result"]["output_raw"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            rw_pre.busy && !rw_pre.warmed,
+            "bundled prewarm in mixed write batch must fast-skip on writer: {rw_pre:?}"
+        );
+        assert_eq!(rw_items[1]["result"]["answer"], "done", "{rw_resp}");
+
+        // P1-2 & P1-3 regression: fill the remaining speculative slots (cap=16, 2 workers =>
+        // spec_cap=4; prewarm #2 holds slot 1/4, so 3 more fill slots 2..=4/4), then verify:
+        // (a) overflow prewarm falls back to writer and `host.take_up(..., Some(&pool))` answers
+        //     `done` with `busy=true, warmed=false` without running lexical search;
+        // (b) even with speculative lane saturated, `talk.read.room` STILL runs off-loop with
+        //     zero interactive fallback!
+        let mut fill_peers = Vec::new();
+        for idx in 3..=5 {
+            let (mut p, t) = unix_pair(&pool, Side::Owners, None);
+            p.send(&call_line(prewarm_params(
+                &format!("prewarm-fill-{idx}"),
+                &format!("queued speculative filler draft {idx} river cranes"),
+            )));
+            fill_peers.push((p, t));
+        }
+        wait_for("speculative lane reaches spec_cap 4", || {
+            (pool.shared.queue.lock().unwrap().speculative.len() == 4).then_some(())
+        });
+        assert_eq!(pool.metrics().speculative_queue_depth, 4);
+
+        let (mut overflow_peer, t_overflow) = unix_pair(&pool, Side::Owners, None);
+        overflow_peer.send(&call_line(prewarm_params(
+            "prewarm-overflow-writer-skip",
+            "overflow prewarm must fast-skip lexical search on writer",
+        )));
+        let overflow_one = asked
+            .recv_timeout(Duration::from_secs(2))
+            .expect("overflowed speculative prewarm routes to writer loop");
+        host.take_up(overflow_one, false, &pending, None, None, None, Some(&pool));
+        let overflow_reply = overflow_peer.reply();
+        assert_eq!(overflow_reply["result"]["answer"], "done", "{overflow_reply}");
+        let overflow_out: PrewarmReply = postcard::from_bytes(
+            &core_base::hex::decode_vec(overflow_reply["result"]["output_raw"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            overflow_out.busy && !overflow_out.warmed,
+            "writer-loop prewarm must fast-skip: {overflow_out:?}"
+        );
+        drop(overflow_peer);
+        t_overflow.join().unwrap();
+
+        let fallback_after_overflow = pool.metrics().inline_fallback;
+        assert_eq!(fallback_after_overflow, 1);
+        room_peer.send(&call_line(make_read_room("read-room-during-spec-overflow")));
+        let room_reply_3 = room_peer.reply();
+        assert_eq!(room_reply_3["result"]["answer"], "done", "{room_reply_3}");
+        assert_eq!(
+            pool.metrics().inline_fallback,
+            fallback_after_overflow,
+            "speculative saturation must never force talk.read.room to fallback"
+        );
+
+        // 3) Release the paused prewarm worker and confirm all queued prewarm calls finish off-loop.
+        drop(paused_guard);
+        for (peer, label) in [(&mut prewarm_peer_1, "prewarm-1"), (&mut prewarm_peer_2, "prewarm-2")]
+        {
+            let reply = peer.reply();
+            assert_eq!(reply["result"]["answer"], "done", "{label}: {reply}");
+            let out: PrewarmReply = proofs_host::decode(
+                &core_base::hex::decode_vec(reply["result"]["output_raw"].as_str().unwrap())
+                    .unwrap(),
+            );
+            assert!(out.warmed, "{label}: expected warmed=true, got {out:?}");
+        }
+        for (mut p, t) in fill_peers {
+            let reply = p.reply();
+            assert_eq!(reply["result"]["answer"], "done", "{reply}");
+            drop(p);
+            t.join().unwrap();
+        }
+        assert_eq!(pool.metrics().inline_fallback, fallback_after_overflow);
+
+        // 4) Verify bounded timeout also executes cleanly off-loop on ReadPool without fallback.
+        clock.jump_calls.store(0, Ordering::Release);
+        clock.jump_deadline.store(true, Ordering::Release);
+        prewarm_peer_1.send(&call_line(prewarm_params(
+            "prewarm-timeout-offloop",
+            "uncached timeout river cranes verification draft",
+        )));
+        let timed_reply = prewarm_peer_1.reply();
+        assert_eq!(timed_reply["result"]["answer"], "done", "{timed_reply}");
+        assert_eq!(
+            timed_reply["result"]["receipt"]["partial"], true,
+            "{timed_reply}"
+        );
+        let timed_out: PrewarmReply = postcard::from_bytes(
+            &core_base::hex::decode_vec(timed_reply["result"]["output_raw"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!timed_out.warmed);
+        assert_eq!(timed_out.candidate_rows, 0);
+        assert_eq!(pool.metrics().inline_fallback, fallback_after_overflow);
+
+        drop((ws_sock, prewarm_peer_1, prewarm_peer_2, reaction_peer, room_peer));
+        for t in [t_pre1, t_pre2, t_react, t_room] {
+            t.join().unwrap();
+        }
+        pool.shutdown_draining(|_| {});
+        assert!(pool.is_idle());
+    }
+
+    #[test]
+    fn single_worker_pool_and_speculative_fallbacks_never_starve_interactive_reads() {
+        use pack_recall_ranking::forms::{PrewarmArgs, PrewarmReply};
+
+        let recall_decl = pack_recall_ranking::declaration();
+        let machine = Machine::new();
+        let mut args = opening(&machine);
+        args.compiled = vec![recall_decl.clone()];
+        args.bodies = vec![Arc::new(pack_recall_ranking::body())];
+        args.forms.push(pack_recall_ranking::forms);
+        let mut host = Host::open(args).unwrap();
+        machine.at(1_100);
+        let place = core_vault::log::log_place();
+        let now = host.clock.now();
+        let call = CallId::of(&[b"install-recall-1w"]);
+        let proof = host.gate.present_signing_key(call, now).unwrap();
+        let input = postcard::to_allocvec(&ActInput {
+            args: recall_decl.encode(),
+            ..ActInput::default()
+        })
+        .unwrap();
+        let installed = host.gate.call(
+            CallReq {
+                call,
+                verb: core_pack::verbs::INSTALL,
+                input,
+                presented: proof,
+                for_whom: None,
+                place,
+            },
+            now,
+        );
+        assert!(matches!(installed, CallAnswer::Done { .. }), "{installed:?}");
+        let report = host.gate.tick(now, core_gate::tick::TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+
+        // (a) 1-worker pool: max_speculative_workers(1) == 0, speculative_queue_capacity == 0.
+        //     `recall.prewarm` must NEVER occupy the sole worker; it routes to writer and
+        //     fast-skips (`busy=true, warmed=false`), while interactive reads stay off-loop!
+        let (send, asked) = mpsc::channel();
+        let pool1 = ReadPool::start(
+            ReadPoolConfig::bounded(1, 8),
+            &host,
+            send,
+            Arc::default(),
+            Arc::default(),
+            false,
+        );
+        let pending = mpsc::channel().0;
+        let (mut p_pre, t_pre) = unix_pair(&pool1, Side::Owners, None);
+        let (mut p_read, t_read) = unix_pair(&pool1, Side::Owners, None);
+        p_pre.send(&call_line(json!({
+            "verb": pack_recall_ranking::verbs::PREWARM.as_str(),
+            "place": place,
+            "args": PrewarmArgs {
+                draft: "single worker pool must not run prewarm".into(),
+                effort: Some("light".into()),
+                ..PrewarmArgs::default()
+            },
+            "call": "prewarm-1w",
+        })));
+        let one = asked
+            .recv_timeout(Duration::from_secs(2))
+            .expect("1-worker pool must reject speculative prewarm to writer");
+        host.take_up(one, false, &pending, None, None, None, Some(&pool1));
+        let pre_reply = p_pre.reply();
+        let pre_out: PrewarmReply = postcard::from_bytes(
+            &core_base::hex::decode_vec(pre_reply["result"]["output_raw"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(pre_out.busy && !pre_out.warmed, "{pre_out:?}");
+
+        let fb_before = pool1.metrics().inline_fallback;
+        p_read.send(&call_line(records("interactive-1w")));
+        let read_reply = p_read.reply();
+        assert_eq!(read_reply["result"]["answer"], "done", "{read_reply}");
+        assert_eq!(pool1.metrics().inline_fallback, fb_before);
+        drop((p_pre, p_read));
+        t_pre.join().unwrap();
+        t_read.join().unwrap();
+        drop(pool1);
+
+        // (b) P1-3: Pending speculative fallbacks at spec_cap block new speculative prewarms
+        //     without EVER blocking interactive reads on a 2-worker pool!
+        let (send2, asked2) = mpsc::channel();
+        let pool2 = ReadPool::start(
+            ReadPoolConfig::bounded(2, 4),
+            &host,
+            send2,
+            Arc::default(),
+            Arc::default(),
+            false,
+        );
+        // With total_cap=4 and 2 live workers, spec_cap=1 and interactive_reserved=3.
+        pool2.shared.return_fallback(FallbackWork {
+            one: Asked {
+                what: What::PeerWake,
+                reply: Reply::None,
+                came: Instant::now(),
+                steps: None,
+                items: Vec::new(),
+            },
+            restored_asked: None,
+            speculative: true,
+        });
+        let _ = asked2.recv_timeout(Duration::from_secs(2));
+        assert_eq!(pool2.metrics().pending_speculative_fallbacks, 1);
+        assert_eq!(pool2.metrics().pending_interactive_fallbacks, 0);
+
+        let (mut p_spec, t_spec) = unix_pair(&pool2, Side::Owners, None);
+        let (mut p_inter, t_inter) = unix_pair(&pool2, Side::Owners, None);
+        p_spec.send(&call_line(json!({
+            "verb": pack_recall_ranking::verbs::PREWARM.as_str(),
+            "place": place,
+            "args": PrewarmArgs {
+                draft: "blocked by speculative pending fallback".into(),
+                effort: Some("light".into()),
+                ..PrewarmArgs::default()
+            },
+            "call": "prewarm-fb-cap",
+        })));
+        let spec_one = asked2
+            .recv_timeout(Duration::from_secs(2))
+            .expect("speculative fallback at spec_cap must reject further speculative prewarms");
+        host.take_up(spec_one, false, &pending, None, None, None, Some(&pool2));
+        assert_eq!(p_spec.reply()["result"]["answer"], "done");
+
+        let fb_before_inter = pool2.metrics().inline_fallback;
+        p_inter.send(&call_line(records("interactive-under-spec-fb")));
+        assert_eq!(p_inter.reply()["result"]["answer"], "done");
+        assert_eq!(
+            pool2.metrics().inline_fallback,
+            fb_before_inter,
+            "speculative pending fallbacks must NEVER starve interactive reads"
+        );
+        let _ = pool2.try_recv_fallback();
+        assert_eq!(pool2.metrics().pending_speculative_fallbacks, 0);
+        drop((p_spec, p_inter));
+        t_spec.join().unwrap();
+        t_inter.join().unwrap();
     }
 }

@@ -987,6 +987,12 @@ impl Host {
             deferred: VecDeque::new(),
         };
         read_pool.sync_view(&self.gate);
+        // P1-B: Keep speculative `recall.prewarm` off the sole writer thread for the entire
+        // serve lifetime — covering `take_up`, deferred subscription refreshes, `shutdown_draining`,
+        // and final `drain` — whenever an off-loop read pool was enabled.
+        let _skip_writer_prewarm = read_pool
+            .is_enabled()
+            .then(core_pack_api::body::skip_speculative_work_here);
         while stops.is_empty() {
             let began = Instant::now();
             let parts_before = core_store::write_times();
@@ -1446,6 +1452,14 @@ impl Host {
         mut subs: Option<(&mut ws_sub::SubBook, &mut u64, &AtomicU64)>,
         read_pool: Option<&read_pool::ReadPool>,
     ) -> Option<(Asked, Stop)> {
+        // When off-loop read offloading is enabled, any speculative `recall.prewarm` reaching the
+        // sole writer loop (via queue overflow, 1-worker pool, Grant last-use update fallback,
+        // repeated CallId fallback, or mixed RPC batches like `[recall.prewarm, talk.reaction.put]`)
+        // still completes full Gate proof, Grant, sight, and GA-1 receipt processing while skipping
+        // expensive local lexical search so `talk.reaction.put` never stalls behind it.
+        let _skip_inline_prewarm = read_pool
+            .filter(|pool| pool.is_enabled())
+            .map(|_| core_pack_api::body::skip_speculative_work_here());
         enum AnswerOut {
             Text(String),
             Ws(ws::Answer),

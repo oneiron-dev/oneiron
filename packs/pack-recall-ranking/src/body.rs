@@ -217,12 +217,45 @@ fn lexical_plan() -> crate::plan::PlanAsked {
     })
 }
 
+fn prewarm_budget_exceeded(view: &dyn View, core: &dyn CoreCalls, budget_ms: u64) -> bool {
+    view.past_deadline()
+        || core
+            .act_spent_micros()
+            .map_or(true, |spent| spent >= budget_ms.saturating_mul(1_000))
+}
+
 fn prewarm_draft(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
     args: &PrewarmArgs,
 ) -> Result<PrewarmReply, Refusal> {
+    // 1. O(1) argument bounds checks and mandatory deadline installation BEFORE any work
+    //    (including normalization). Without a steady clock (`reads_end_by == None`), skip
+    //    speculative work so `recall.prewarm` can never execute unbounded (P1-5).
+    ask::check_named(&args.draft, &args.kinds, &[])?;
+    ask::check_places(&args.places)?;
+    let Some(budget_ms) = core.reads_end_by(Some(prewarm::DEFAULT_PREWARM_DEADLINE_MS)) else {
+        return Ok(PrewarmReply {
+            busy: true,
+            ..PrewarmReply::default()
+        });
+    };
+    if core_pack_api::body::speculative_work_skipped_here() {
+        return Ok(PrewarmReply {
+            busy: true,
+            ..PrewarmReply::default()
+        });
+    }
+    if prewarm_budget_exceeded(view, core, budget_ms) {
+        return Ok(PrewarmReply::default());
+    }
+    let Some(_permit) = prewarm::global_gate().try_acquire() else {
+        return Ok(PrewarmReply {
+            busy: true,
+            ..PrewarmReply::default()
+        });
+    };
     let draft = prewarm::normalize_draft(&args.draft);
     let len = draft.text.chars().count();
     let mut status = PrewarmReply {
@@ -233,29 +266,49 @@ fn prewarm_draft(
         status.skipped_short = true;
         return Ok(status);
     }
-    let Some(_permit) = prewarm::global_gate().try_acquire() else {
-        status.busy = true;
+    if prewarm_budget_exceeded(view, core, budget_ms) {
         return Ok(status);
-    };
-    ask::check_named(&args.draft, &args.kinds, &[])?;
-    ask::check_places(&args.places)?;
+    }
     let mut ask_args = prewarm::ask_from_prewarm(args);
+    ask_args.deadline_ms = Some(budget_ms);
     let scope = prewarm::scope_key(cx, &ask_args, args.room, args.thread);
     let fresh = |reply: &Reply| still_visible(view, core, reply);
-    status.warmed = true;
-    if let Some(reply) = prewarm::lookup_fresh(&scope, &draft, cx.at, false, fresh) {
+    if let Some(reply) =
+        prewarm::try_lookup_fresh(&scope, &draft, cx.at, view.seq(), false, fresh)
+    {
+        if view.fault().is_some() || prewarm_budget_exceeded(view, core, budget_ms) {
+            return Ok(status);
+        }
+        status.warmed = true;
         status.cache_hit = true;
         status.candidate_rows = reply.rows.len() as u32;
         return Ok(status);
     }
+    if view.fault().is_some() || prewarm_budget_exceeded(view, core, budget_ms) {
+        return Ok(status);
+    }
     ask_args.plan = Some(lexical_plan());
     let mut reply = ask::ask(cx, view, core, &ask_args)?;
+    if reply.mark == Mark::Partial
+        || view.fault().is_some()
+        || prewarm_budget_exceeded(view, core, budget_ms)
+        || reply
+            .why
+            .iter()
+            .any(|why| matches!(why, crate::forms::Why::Deadline { .. }))
+    {
+        status.warmed = false;
+        status.candidate_rows = 0;
+        return Ok(status);
+    }
     reply.run = None;
-    status.candidate_rows = reply.rows.len() as u32;
-    prewarm::global_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(scope, draft, reply, cx.at);
+    let candidate_rows = reply.rows.len() as u32;
+    if prewarm::try_insert_at_seq(scope, draft, reply, cx.at, view.seq()) {
+        status.warmed = true;
+        status.candidate_rows = candidate_rows;
+    } else {
+        status.busy = true;
+    }
     Ok(status)
 }
 

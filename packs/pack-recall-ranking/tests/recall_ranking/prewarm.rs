@@ -365,9 +365,216 @@ fn b17_prewarm_lru_ttl_eviction_and_concurrency_cap() {
     assert!(cache.lookup(&scope, &a, Moment(25_011)).is_none());
 
     assert_eq!(max_prewarm_concurrency(3), 1);
+    assert_eq!(bounded_prewarm_concurrency(1), 0);
+    assert_eq!(bounded_prewarm_concurrency(2), 1);
+    assert_eq!(bounded_prewarm_concurrency(4), 1);
+    assert_eq!(bounded_prewarm_concurrency(8), 2);
+    assert_eq!(bounded_prewarm_concurrency(16), 4);
     let gate = PrewarmGate::new(max_prewarm_concurrency(DEFAULT_MAX_READERS));
     let mut held: Vec<_> = (0..4).map(|_| gate.try_acquire().unwrap()).collect();
     assert!(gate.try_acquire().is_none());
     drop(held.pop());
     assert!(gate.try_acquire().is_some());
+    gate.set_cap(1);
+    assert_eq!(gate.cap(), 1);
+    gate.set_cap(0);
+    assert_eq!(gate.cap(), 0);
+    assert!(gate.try_acquire().is_none());
+
+    // P2-4: older snapshot seq must never overwrite a live newer snapshot seq.
+    let mut seq_cache = PrewarmCache::new(4, DEFAULT_TTL_MS);
+    let draft_seq = normalize_draft("monotonic seq freshness test draft");
+    let expected_run = run_of(id("seq10"));
+    let mut newer = Reply::default();
+    newer.run = Some(expected_run);
+    seq_cache.insert_at_seq(scope.clone(), draft_seq.clone(), newer, at, 10);
+    seq_cache.insert_at_seq(scope.clone(), draft_seq.clone(), Reply::default(), at, 5);
+    match seq_cache.lookup(&scope, &draft_seq, at) {
+        Some(WarmHit::Exact(reply)) => {
+            assert_eq!(reply.run, Some(expected_run), "older seq=5 must not overwrite newer seq=10");
+        }
+        other => panic!("expected exact hit with newer seq=10 reply, got {other:?}"),
+    }
+}
+
+#[test]
+fn prewarm_enforces_bounded_deadline_and_never_caches_partial_reply() {
+    use core_gate::types::SteadyClock;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Strictly non-decreasing SteadyClock (P2-6): advances on demand and never moves backwards.
+    struct MonotonicStepClock {
+        now: AtomicU64,
+        jump_after_calls: AtomicU64,
+        calls: AtomicU64,
+        jump_delta: AtomicU64,
+    }
+    impl MonotonicStepClock {
+        fn arm_jump(&self, after_calls: u64, delta_us: u64) {
+            self.calls.store(0, Ordering::Release);
+            self.jump_delta.store(delta_us, Ordering::Release);
+            self.jump_after_calls.store(after_calls, Ordering::Release);
+        }
+        fn disarm(&self) {
+            self.jump_after_calls.store(u64::MAX, Ordering::Release);
+        }
+    }
+    impl SteadyClock for MonotonicStepClock {
+        fn micros(&self) -> u64 {
+            let n = self.calls.fetch_add(1, Ordering::AcqRel);
+            let threshold = self.jump_after_calls.load(Ordering::Acquire);
+            if n == threshold {
+                let delta = self.jump_delta.load(Ordering::Acquire);
+                return self.now.fetch_add(delta, Ordering::AcqRel) + delta;
+            }
+            self.now.load(Ordering::Acquire)
+        }
+    }
+
+    let clock = Arc::new(MonotonicStepClock {
+        now: AtomicU64::new(1_000_000),
+        jump_after_calls: AtomicU64::new(u64::MAX),
+        calls: AtomicU64::new(0),
+        jump_delta: AtomicU64::new(0),
+    });
+    let open_clock = clock.clone();
+    let build = crate::set_up::recall_build().opening_with(move |o| {
+        o.ports.steady = Some(open_clock.clone());
+    });
+    let mut v = crate::set_up::installed(build);
+    let draft = "bounded timeout prewarm must not cache partial hits";
+    let key = record(&mut v, "timeout-rec", draft);
+    let who = v.let_in("timeout-reader", Some(home())).key;
+    let _clock_lock = CACHE_CLOCK.lock().unwrap();
+
+    // Case 1: Preflight jump past DEFAULT_PREWARM_DEADLINE_MS immediately after act start.
+    clock.arm_jump(1, (DEFAULT_PREWARM_DEADLINE_MS + 50) * 1_000);
+    let args = PrewarmArgs {
+        draft: draft.into(),
+        effort: Some("light".into()),
+        ..PrewarmArgs::default()
+    };
+    let answer = v.call_named("prewarm-cut", &who, verbs::PREWARM, at(home(), &args), home());
+    let (bytes, receipt) = done(answer, &verbs::PREWARM);
+    let reply: PrewarmReply = decode(&bytes);
+    assert!(!reply.warmed, "timed-out prewarm must not claim warmed: {reply:?}");
+    assert_eq!(reply.candidate_rows, 0);
+    assert!(receipt.partial, "bounded prewarm deadline must mark receipt partial");
+
+    // Clock stays >= jumped timestamp (never moves backwards!); live ask must NOT hit cache.
+    clock.disarm();
+    let asked = search(&mut v, who, "ask-after-cut", &light(draft));
+    assert!(asked.plan.is_none(), "timed-out prewarm must not poison cache");
+    assert_eq!(asked.rows.len(), 1);
+    assert_eq!(asked.rows[0].key, key);
+
+    // Case 2: Mid-search cut past the 246 ms ask reserve (after preflight passes and ask::ask
+    // enters), proving partial ask replies are never cached even if rows were found.
+    let draft2 = "mid search deadline cut must never cache partial rows";
+    let key2 = record(&mut v, "timeout-rec-2", draft2);
+    // Allow start + preflight checks to pass, then jump 247 ms inside ask::ask!
+    clock.arm_jump(5, (DEFAULT_PREWARM_DEADLINE_MS - 3) * 1_000);
+    let args2 = PrewarmArgs {
+        draft: draft2.into(),
+        effort: Some("light".into()),
+        ..PrewarmArgs::default()
+    };
+    let answer2 = v.call_named(
+        "prewarm-mid-cut",
+        &who,
+        verbs::PREWARM,
+        at(home(), &args2),
+        home(),
+    );
+    let (bytes2, _) = done(answer2, &verbs::PREWARM);
+    let reply2: PrewarmReply = decode(&bytes2);
+    assert!(!reply2.warmed, "mid-search partial prewarm must not claim warmed: {reply2:?}");
+    assert_eq!(reply2.candidate_rows, 0);
+    clock.disarm();
+    let asked2 = search(&mut v, who, "ask-after-mid-cut", &light(draft2));
+    assert!(asked2.plan.is_none(), "mid-search partial prewarm must not poison cache");
+    assert!(
+        asked2.rows.iter().any(|r| r.key == key2),
+        "live ask must return seeded key2: {:?}",
+        asked2.rows
+    );
+}
+
+#[test]
+fn prewarm_without_steady_clock_skips_speculative_work_instead_of_running_unbounded() {
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
+    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall, ViewRead};
+    use proofs_host::{Build, Steered, Steps};
+
+    struct NoClockCore<'a> {
+        core: &'a dyn CoreCalls,
+    }
+    impl CoreCalls for NoClockCore<'_> {
+        fn reads_end_by(&self, _: Option<u64>) -> Option<u64> {
+            None
+        }
+        fn act_spent_micros(&self) -> Result<u64, Refusal> {
+            Err(Refusal::new(
+                core_pack_api::words::NO_ACT_TIME,
+                "unclocked embedder has no steady clock",
+            ))
+        }
+        fn read_as_viewer(&self, verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
+            self.core.read_as_viewer(verb, input)
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            self.core.memory()
+        }
+        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+            self.core.call_verb(verb, input)
+        }
+        fn call_port(&self, call: &PortCall, ask: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
+            self.core.call_port(call, ask, bound)
+        }
+        fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
+            self.core.fill_outcome(call)
+        }
+        fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+            self.core.stage_blob(bytes)
+        }
+        fn read_blob(
+            &self,
+            view: &dyn View,
+            row: &RowKey,
+            hash: &BlobHash,
+            range: ByteRange,
+        ) -> Result<Vec<u8>, Refusal> {
+            self.core.read_blob(view, row, hash, range)
+        }
+    }
+
+    let steps = Steps::default();
+    steps.next(verbs::PREWARM, |call| {
+        let no_clock = NoClockCore { core: call.core };
+        let mut call = call;
+        call.core = &no_clock;
+        call.answer()
+    });
+    let build = Build::default().with_pack(
+        pack_recall_ranking::declaration(),
+        Steered::new(pack_recall_ranking::body(), steps),
+    );
+    let mut v = crate::set_up::installed(build);
+    let draft = "unclocked embedder must never run unbounded prewarm";
+    let key = record(&mut v, "unclocked-rec", draft);
+    let who = v.let_in("unclocked-reader", Some(home())).key;
+    let _clock_lock = CACHE_CLOCK.lock().unwrap();
+
+    let reply = warm(&mut v, who, "prewarm-no-clock", draft);
+    assert!(
+        reply.busy && !reply.warmed && reply.candidate_rows == 0,
+        "prewarm without steady clock must skip speculative work: {reply:?}"
+    );
+    let asked = search(&mut v, who, "ask-no-clock", &light(draft));
+    assert!(asked.plan.is_none(), "skipped unclocked prewarm must not populate cache");
+    assert_eq!(asked.rows.len(), 1);
+    assert_eq!(asked.rows[0].key, key);
 }

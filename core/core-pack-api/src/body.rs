@@ -1351,3 +1351,32 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
         recipients: frame.recipients,
     })
 }
+
+std::thread_local! {
+    static SKIP_SPECULATIVE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Scoped, non-`Send`, depth-counted RAII guard telling speculative read-only pack verbs (such as
+/// `recall.prewarm`) on the current thread to skip expensive local search and answer
+/// `busy = true, warmed = false` while still letting the Gate execute full proof, challenge,
+/// Grant, sight, and receipt semantics. Depth counting keeps overlapping/out-of-order drops exact,
+/// and `!Send` prevents dropping on a different thread (P2-F).
+pub struct SkipSpeculativeGuard(std::marker::PhantomData<*const ()>);
+
+impl Drop for SkipSpeculativeGuard {
+    fn drop(&mut self) {
+        SKIP_SPECULATIVE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Marks the current thread as unwilling to run expensive speculative searches until dropped.
+pub fn skip_speculative_work_here() -> SkipSpeculativeGuard {
+    SKIP_SPECULATIVE_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+    SkipSpeculativeGuard(std::marker::PhantomData)
+}
+
+/// True when the host has marked the current thread off-limits for speculative search work
+/// (e.g. the sole writer loop when an off-loop read pool is enabled, or a mixed RPC batch).
+pub fn speculative_work_skipped_here() -> bool {
+    SKIP_SPECULATIVE_DEPTH.with(|depth| depth.get() > 0)
+}

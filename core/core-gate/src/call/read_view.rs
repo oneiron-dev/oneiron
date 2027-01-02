@@ -451,8 +451,16 @@ impl GateReadView {
         let deadline_ms = postcard::from_bytes::<ActInput>(&req.input)
             .ok()
             .and_then(|frame| frame.deadline_ms);
-        if let (Some(ms), Some(clock)) = (deadline_ms, self.step_clock.as_ref()) {
-            let end = clock().saturating_add(ms.saturating_mul(1_000));
+        let started = if deadline_ms.is_some() || matches!(row.body, VerbBody::Pack(_)) {
+            self.step_clock.as_ref().map(|clock| clock())
+        } else {
+            None
+        };
+        if matches!(row.body, VerbBody::Core(_))
+            && let (Some(ms), Some(clock), Some(started)) =
+                (deadline_ms, self.step_clock.as_ref(), started)
+        {
+            let end = started.saturating_add(ms.saturating_mul(1_000));
             view.end_reads_at(Arc::clone(clock), end);
         }
         let cx = judged.context();
@@ -505,6 +513,9 @@ impl GateReadView {
                     owners,
                     readers: judged.readers.clone(),
                     audience: judged.audience.readers.clone(),
+                    step_clock: self.step_clock.as_ref(),
+                    started,
+                    deadline_ms,
                 };
                 let Ok(mut answer) = body.call(&req.verb, &cx, &view, &req.input, &calls) else {
                     return PureReadOutcome::Fallback;
@@ -587,8 +598,9 @@ impl GateReadView {
 /// Pure read-only [`CoreCalls`] adapter for eligible pack bodies.
 ///
 /// Any escape attempt (nested verb call, port call, blob staging/reading, room membership query,
-/// turn-making-model lookup, or explicit deadline hook) sets `escaped` so [`GateReadView`]
-/// discards the probe and falls back cleanly to the main Gate thread.
+/// or turn-making-model lookup) sets `escaped` so [`GateReadView`] discards the probe and falls
+/// back cleanly to the main Gate thread. Steady-clock elapsed time and read-deadline tightening
+/// are pure over the act's narrowed view and execute off-loop without escaping.
 struct ReadOnlyCalls<'a> {
     memory: crate::memory_door::ActMemory<'a>,
     read: &'a ReadState,
@@ -597,6 +609,9 @@ struct ReadOnlyCalls<'a> {
     owners: Vec<Id>,
     readers: Vec<crate::view::Reader>,
     audience: Vec<crate::view::Reader>,
+    step_clock: Option<&'a StepClock>,
+    started: Option<u64>,
+    deadline_ms: Option<u64>,
 }
 
 fn read_only_escape() -> Refusal {
@@ -722,13 +737,26 @@ impl CoreCalls for ReadOnlyCalls<'_> {
         self.escaped.set(true);
         Err(read_only_escape())
     }
+    // Sub-millisecond precision would let a body time individual reads.
     fn act_spent_micros(&self) -> Result<u64, Refusal> {
-        self.escaped.set(true);
-        Err(read_only_escape())
+        let now = self.step_clock.map(|clock| clock());
+        match (self.started, now) {
+            (Some(started), Some(now)) => Ok(now.saturating_sub(started) / 1_000 * 1_000),
+            _ => Err(Refusal::new(
+                core_pack_api::words::NO_ACT_TIME,
+                "the host handed this vault no steady clock, so the time of an act is not measured",
+            )),
+        }
     }
-    fn reads_end_by(&self, _: Option<u64>) -> Option<u64> {
-        self.escaped.set(true);
-        None
+    fn reads_end_by(&self, deadline_ms: Option<u64>) -> Option<u64> {
+        let ms = [deadline_ms, self.deadline_ms]
+            .into_iter()
+            .flatten()
+            .min()?;
+        let clock = self.step_clock?;
+        let end = self.started?.saturating_add(ms.saturating_mul(1_000));
+        self.memory.act_view().end_reads_at(Arc::clone(clock), end);
+        Some(ms)
     }
     fn wake_pause_current(&self, _: Id) -> bool {
         self.escaped.set(true);
@@ -880,5 +908,93 @@ mod tests {
             }
         });
         assert_eq!(gate.seq(), seq);
+    }
+
+    #[test]
+    fn read_view_supports_pack_deadline_and_act_spent_without_fallback() {
+        use crate::call::tests::rooted::{Vault, open_args};
+        use core_pack_api::{
+            Answer, BodyForm, CompiledBody, Declaration, HookOutcome, HookPoint, VerbDecl,
+            VerbMark, Version,
+        };
+        use core_rows::store::{Batch, View};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct Stepper(AtomicU64);
+        impl crate::types::SteadyClock for Stepper {
+            fn micros(&self) -> u64 {
+                self.0.fetch_add(100_000, Ordering::Relaxed)
+            }
+        }
+
+        struct DeadlineProbeBody;
+        impl CompiledBody for DeadlineProbeBody {
+            fn pin(&self) -> core_pack_api::Pin {
+                probe_decl().pin()
+            }
+            fn call(
+                &self,
+                _name: &Name,
+                _cx: &core_pack_api::ActContext,
+                view: &dyn View,
+                _input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                let bound = core.reads_end_by(Some(50));
+                let spent = core.act_spent_micros()?;
+                let cut = view.past_deadline();
+                Ok(Answer {
+                    output: postcard::to_allocvec(&(bound, spent, cut)).unwrap(),
+                    batch: Batch::new(),
+                    ..Answer::default()
+                })
+            }
+            fn hook(
+                &self,
+                _hook: &Name,
+                _cx: &core_pack_api::ActContext,
+                _view: &dyn View,
+                _point: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        fn probe_decl() -> Declaration {
+            let mut d = Declaration::new(Name::new("deadline_probe"), Version::new(0, 1, 0));
+            d.body = BodyForm::Compiled;
+            let verb = VerbDecl::read(
+                Name::new("deadline_probe.check"),
+                Name::new("deadline_probe.in"),
+                Name::new("deadline_probe.out"),
+            );
+            d.verbs = vec![verb];
+            d.verb_marks = vec![(Name::new("deadline_probe.check"), VerbMark::ReadBeside)];
+            d
+        }
+
+        let decl = probe_decl();
+        let mut args = open_args(vec![decl.clone()], vec![Arc::new(DeadlineProbeBody)]);
+        args.ports.steady = Some(Arc::new(Stepper(AtomicU64::new(1_000_000))));
+        let vault = Vault::installed(args);
+        let gate = vault.gate;
+        let view = gate.read_view();
+        let verb = Name::new("deadline_probe.check");
+        assert!(view.is_offloadable_read(&verb));
+
+        let time = at(1_100);
+        let req = Owner.request(
+            &gate,
+            CallId::of(&[b"probe-offloop"]),
+            verb,
+            args_frame(&()),
+            time,
+        );
+        let (output, receipt) = result(view.eval_pure_read(req, time, time));
+        let (bound, spent, cut): (Option<u64>, u64, bool) = postcard::from_bytes(&output).unwrap();
+        assert_eq!(bound, Some(50));
+        assert_eq!(spent, 100_000);
+        assert!(cut);
+        assert!(receipt.partial);
     }
 }

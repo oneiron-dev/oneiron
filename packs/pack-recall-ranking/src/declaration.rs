@@ -66,6 +66,7 @@ pub fn declaration() -> Declaration {
     d.verb_marks = vec![
         (verbs::ASK, VerbMark::RequiresReadSight),
         (verbs::PREWARM, VerbMark::RequiresReadSight),
+        (verbs::PREWARM, VerbMark::ReadBeside),
         (verbs::STATS, VerbMark::RequiresReadSight),
         (verbs::STEP, VerbMark::RequiresReadSight),
         (verbs::OP_RERANK, VerbMark::RequiresReadSight),

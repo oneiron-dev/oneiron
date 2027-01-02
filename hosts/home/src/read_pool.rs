@@ -40,5 +40,6 @@ pub fn resolve_config_from(workers: Option<&str>, queue_capacity: Option<&str>) 
 pub fn install() -> ReadPoolConfig {
     let config = resolve_config();
     install_config(config);
+    pack_recall_ranking::prewarm::configure_max_readers(config.workers);
     config
 }
