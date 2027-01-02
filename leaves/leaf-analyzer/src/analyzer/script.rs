@@ -50,6 +50,13 @@ pub enum ScriptClass {
 
 impl ScriptClass {
     pub fn from_char(c: char) -> ScriptClass {
+        // The letters of ASCII are Latin and the rest of it is Common: no table is looked through for them.
+        if c.is_ascii() {
+            return match c.is_ascii_alphabetic() {
+                true => ScriptClass::Latin,
+                false => ScriptClass::Common,
+            };
+        }
         // U+30FC (prolonged sound mark) and U+30A0 (double hyphen) have
         // Script=Common but kana script-extension behavior. Treating them
         // as Common splits kana words into separate runs, so default them

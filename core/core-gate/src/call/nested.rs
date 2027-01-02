@@ -40,7 +40,7 @@ use core_pack_api::{
     RequestKey, VerbMark,
 };
 use core_rows::scope::Place;
-use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
+use core_rows::store::{Batch, BlobHash, BlobUploadFinished, ByteRange, Expected, RowKey, View};
 use core_scope::audience::Shown;
 use core_scope::route::Route;
 use std::cell::{Cell, RefCell};
@@ -167,6 +167,8 @@ impl CallSource for Worker<'_> {
     }
 }
 
+mod blob_uploads;
+pub(crate) use blob_uploads::{ActiveBlobUpload, BLOB_UPLOAD_TTL_MS};
 mod board_seed;
 pub(crate) mod bound_place;
 mod calls_evidence;
@@ -221,6 +223,14 @@ impl StagedPart {
             .and_then(|first| core_secret::scan::first_pattern_in_stored(bytes, Some(first)));
         StagedPart {
             found: (first, next),
+            ephemeral: None,
+        }
+    }
+
+    /// A part on the disk that was scanned as its bytes came ([`blob_uploads::StreamingSecretScanner`]).
+    fn from_scanned(found: (Option<Name>, Option<Name>)) -> StagedPart {
+        StagedPart {
+            found,
             ephemeral: None,
         }
     }
@@ -436,6 +446,9 @@ pub(crate) struct GateCalls<'g, G = Gate> {
     staged: RefCell<Staged>,
     /// The bytes of those parts in all, kept as each is staged (the packs' need TRAIN-N3).
     staged_sum: Cell<u64>,
+    /// Bytes appended to each open upload during THIS act (already counted in `staged_sum`), so
+    /// finishing an upload in this act adds only its bytes from earlier acts to `staged_sum`.
+    upload_bytes_in_act: RefCell<std::collections::BTreeMap<Id, u64>>,
     /// True once this body read large bytes, or an inner act of it did: the act then keeps no answer.
     read_bytes: Cell<bool>,
     /// True once this body was handed the answer of the act's paid read (need WEB-N2): the act then keeps its own.
@@ -569,6 +582,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             read_inside: RefCell::new(Vec::new()),
             staged: RefCell::new(Staged::new()),
             staged_sum: Cell::new(0),
+            upload_bytes_in_act: RefCell::new(std::collections::BTreeMap::new()),
             read_bytes: Cell::new(false),
             paid_read: Cell::new(false),
             random: ([0; 32], Cell::new(0)),

@@ -14,10 +14,13 @@ use crate::{keys, kinds, port, purposes, receipts, tables, words};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, Row, RowKey};
+use core_pack_api::rows::store::{
+    Batch, BlobHash, BlobUploadFinished, ByteRange, Draft, Expected, Row, RowKey,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -34,6 +37,45 @@ fn numbering_key(file: Id) -> RowKey {
 pub(super) enum Target {
     New { origin: Vec<u8>, place: Place },
     Standing(Id),
+}
+
+/// The bytes of a new version: in hand, or staged already by this act.
+#[derive(Clone, Copy)]
+enum VersionBytes<'a> {
+    Whole(&'a [u8]),
+    Staged { hash: BlobHash, length: u64 },
+}
+
+/// A file's numbering row, the greatest number ever given, and the head. All none for a file with no version yet.
+#[derive(Default)]
+struct Numbering {
+    row: Option<Row>,
+    high_water: Option<u64>,
+    head: Option<Head>,
+}
+
+/// What the call that finishes an upload says the whole is, judged.
+struct Finish {
+    target: Target,
+    name: String,
+    media_type: String,
+    made_from: Option<VersionAsked>,
+    blake3: Option<[u8; 32]>,
+    sha256: Option<[u8; 32]>,
+}
+
+/// The bytes an upload or a piece of one carries: raw or in base64, never both. Neither is no bytes.
+fn decode_upload_bytes(bytes: Vec<u8>, bytes_b64: Option<String>) -> Result<Vec<u8>, Refusal> {
+    match bytes_b64 {
+        Some(_) if !bytes.is_empty() => Err(refuse(words::FORM_REFUSED, "provide either bytes or bytes_b64, not both")),
+        Some(text) => STANDARD.decode(text).map_err(|why| refuse(words::INVALID_ENCODING, format!("bytes_b64 is not standard base64: {why}"))),
+        None => Ok(bytes),
+    }
+}
+
+/// Compares every byte whatever the first ones are.
+fn same_digest(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b).fold(0, |differs, (a, b)| differs | (a ^ b)) == 0
 }
 
 fn seen(version: VersionRow, row: &Row) -> VersionSeen {
@@ -214,24 +256,259 @@ impl Act<'_> {
 
     /// `artifacts.upload`: a new file, or a new version of one.
     pub(super) fn upload(&self, upload: Upload) -> Result<Answer, Refusal> {
-        let target = match upload.file {
+        let bytes = decode_upload_bytes(upload.bytes, upload.bytes_b64)?;
+        let target = self.upload_target(upload.file, upload.made_from.as_ref())?;
+        let (uploaded, batch) = self.add_version(
+            target,
+            &upload.name,
+            &upload.media_type,
+            &bytes,
+            upload.fork_from,
+            upload.made_from,
+        )?;
+        Ok(if uploaded.new_version {
+            done(&uploaded, batch).ending_in(receipts::UPLOADED)
+        } else {
+            done(&uploaded, batch)
+        })
+    }
+
+    /// Where an upload lands, once what it says it was made from is judged.
+    fn upload_target(&self, file: Option<Id>, made_from: Option<&VersionAsked>) -> Result<Target, Refusal> {
+        let target = match file {
             None => Target::New { origin: self.cx.act.to_stored().to_vec(), place: self.cx.place },
             Some(file) if self.has_page_manifest(file) => {
                 return Err(refuse(
                     words::FORM_REFUSED,
-                    "update a page with artifacts.revise, not artifacts.upload",
+                    "update a page with artifacts.revise, not with an upload",
                 ));
             }
             Some(file) => Target::Standing(file),
         };
         // What the upload says it was made from is the caller's word: the artifact is shown to this act at its place
         // and the version stands, or nothing is written.
-        if let Some(from) = &upload.made_from {
+        if let Some(from) = made_from {
             let origin = self.artifact(&from.artifact)?;
             self.version_stands(&from.artifact, &origin, from.version)?;
         }
-        let (uploaded, batch) = self.add_version(target, &upload.name, &upload.media_type, &upload.bytes, upload.fork_from, upload.made_from)?;
-        Ok(if uploaded.new_version { done(&uploaded, batch).ending_in(receipts::UPLOADED) } else { done(&uploaded, batch) })
+        Ok(target)
+    }
+
+    /// `artifacts.upload_chunk`: one piece of an upload that comes over several acts. The core keeps the pieces, for
+    /// this caller at this place alone; the act that finishes writes one version, by the rules of `artifacts.upload`.
+    pub(super) fn upload_chunk(&self, asked: UploadChunk) -> Result<Answer, Refusal> {
+        if asked.cancel {
+            return self.cancel_upload(&asked);
+        }
+        let chunk = decode_upload_bytes(asked.bytes, asked.bytes_b64)?;
+        if asked.upload_id.is_none() && asked.offset != 0 {
+            return Err(refuse(
+                words::FORM_REFUSED,
+                "an upload opens at offset 0: name its upload_id to go on with it",
+            ));
+        }
+        // The core refuses a piece that does not begin where the upload stands, so this end is the whole's length.
+        // Validate the request's own expected_bytes and finish fields BEFORE mutating Gate upload state, so a
+        // refused call never alters an open upload's recorded expectation.
+        let end = asked.offset.checked_add(chunk.len() as u64);
+        if let Some(whole) = asked.expected_bytes {
+            if end.is_none_or(|end| end > whole) {
+                return Err(refuse(
+                    words::FORM_REFUSED,
+                    format!("this piece ends past the {whole} bytes the upload says it has"),
+                ));
+            }
+            if asked.finish && end != Some(whole) {
+                return Err(refuse(
+                    words::FORM_REFUSED,
+                    format!("the upload says it has {whole} bytes, and it ends before them"),
+                ));
+            }
+        }
+        let finish = match asked.finish {
+            true => Some(self.checked_finish(asked.file, asked.name, asked.media_type, asked.fork_from, asked.made_from, [asked.expected_blake3, asked.expected_sha256])?),
+            false => None,
+        };
+        // Read any previously promised expected_bytes without mutating Gate yet; validate agreement and
+        // finish length before persisting a newly declared total or appending bytes.
+        let effective_expected = match asked.upload_id {
+            Some(id) => {
+                let stored = self.expect_upload_bytes(id, None)?;
+                if let (Some(prev), Some(next)) = (stored, asked.expected_bytes)
+                    && prev != next
+                {
+                    return Err(refuse(
+                        words::FORM_REFUSED,
+                        format!("this upload already promised {prev} bytes, not {next}"),
+                    ));
+                }
+                let effective = stored.or(asked.expected_bytes);
+                if let Some(whole) = effective {
+                    if end.is_none_or(|end| end > whole) {
+                        return Err(refuse(
+                            words::FORM_REFUSED,
+                            format!(
+                                "this piece ends past the {whole} bytes the upload says it has"
+                            ),
+                        ));
+                    }
+                    if asked.finish && end != Some(whole) {
+                        return Err(refuse(
+                            words::FORM_REFUSED,
+                            format!(
+                                "the upload says it has {whole} bytes, and it ends before them"
+                            ),
+                        ));
+                    }
+                }
+                if let Some(whole) = asked.expected_bytes {
+                    // R2-07: verify the caller's offset matches the upload's current position
+                    // via a zero-byte probe BEFORE mutating stored expected_bytes, so a stale
+                    // wrong-offset retry (409) never locks in an invalid length promise.
+                    if stored.is_none() {
+                        let _ = self
+                            .core
+                            .append_blob_upload(id, asked.offset, &[])
+                            .map_err(map_upload_expect_refusal)?;
+                    }
+                    self.expect_upload_bytes(id, Some(whole))?;
+                }
+                effective
+            }
+            None => asked.expected_bytes,
+        };
+        let (upload_id, offset) = match asked.upload_id {
+            // An empty piece is appended too: it proves the offset and keeps the upload open.
+            Some(id) => (id, self.core.append_blob_upload(id, asked.offset, &chunk).map_err(map_upload_expect_refusal)?),
+            None => self.open_upload(&chunk, asked.expected_bytes)?,
+        };
+        let Some(finish) = finish else {
+            return Ok(done(
+                &UploadChunked {
+                    upload_id,
+                    offset,
+                    done: false,
+                    cancelled: false,
+                    uploaded: None,
+                },
+                Batch::new(),
+            ));
+        };
+        let finished = self
+            .core
+            .finish_blob_upload(upload_id)
+            .map_err(map_upload_expect_refusal)?;
+        let differs = |expected: Option<[u8; 32]>, found: &[u8; 32]| {
+            expected.is_some_and(|expected| !same_digest(&expected, found))
+        };
+        // A refusal from here on leaves nothing: the act's end removes bytes no row uses.
+        if effective_expected.is_some_and(|whole| whole != finished.bytes)
+            || differs(finish.blake3, &finished.hash.0)
+            || differs(finish.sha256, &finished.sha256)
+        {
+            return Err(refuse(
+                words::FORM_REFUSED,
+                "the uploaded bytes are not those the upload says it has: their length or a digest differs",
+            ));
+        }
+        let (uploaded, batch) = self.add_staged_version(
+            finish.target,
+            &finish.name,
+            &finish.media_type,
+            &finished,
+            asked.fork_from,
+            finish.made_from,
+        )?;
+        let new_version = uploaded.new_version;
+        let answer = done(
+            &UploadChunked {
+                upload_id,
+                offset: finished.bytes,
+                done: true,
+                cancelled: false,
+                uploaded: Some(uploaded),
+            },
+            batch,
+        );
+        Ok(if new_version {
+            answer.ending_in(receipts::UPLOADED)
+        } else {
+            answer
+        })
+    }
+
+    fn expect_upload_bytes(&self, upload_id: Id, expected_bytes: Option<u64>) -> Result<Option<u64>, Refusal> {
+        self.core
+            .expect_blob_upload_bytes(upload_id, expected_bytes)
+            .map_err(map_upload_expect_refusal)
+    }
+
+    fn cancel_upload(&self, asked: &UploadChunk) -> Result<Answer, Refusal> {
+        let Some(upload_id) = asked
+            .upload_id
+            .filter(|_| !asked.finish && asked.bytes.is_empty() && asked.bytes_b64.is_none())
+        else {
+            return Err(refuse(
+                words::FORM_REFUSED,
+                "a cancel names its upload_id, carries no piece and does not finish",
+            ));
+        };
+        self.core.cancel_blob_upload(upload_id)?;
+        Ok(done(&UploadChunked { upload_id, offset: 0, done: true, cancelled: true, uploaded: None }, Batch::new()))
+    }
+
+    /// Opens an upload with its first piece and optional declared length. A piece or length check
+    /// that is refused leaves no upload open: its id was told to nobody.
+    fn open_upload(&self, chunk: &[u8], expected_bytes: Option<u64>) -> Result<(Id, u64), Refusal> {
+        let id = self.core.begin_blob_upload()?;
+        if let Some(whole) = expected_bytes
+            && let Err(refused) = self.expect_upload_bytes(id, Some(whole))
+        {
+            let _ = self.core.cancel_blob_upload(id);
+            return Err(refused);
+        }
+        if chunk.is_empty() {
+            return Ok((id, 0));
+        }
+        match self.core.append_blob_upload(id, 0, chunk).map_err(map_upload_expect_refusal) {
+            Ok(offset) => Ok((id, offset)),
+            Err(refused) => {
+                let _ = self.core.cancel_blob_upload(id);
+                Err(refused)
+            }
+        }
+    }
+
+    /// All a finish can be refused for before the whole is known.
+    fn checked_finish(&self, file: Option<Id>, name: Option<String>, media_type: Option<String>, fork_from: Option<u64>, made_from: Option<VersionAsked>, digests: [Option<String>; 2]) -> Result<Finish, Refusal> {
+        let (Some(name), Some(media_type)) = (name, media_type) else {
+            return Err(refuse(
+                words::FORM_REFUSED,
+                "the call that finishes an upload gives its name and its media type",
+            ));
+        };
+        self.check_presentation(&name, &media_type)?;
+        let digest = |text: Option<String>| {
+            let read = text.map(|text| {
+                hex::decode_any_case::<32>(&text).ok_or_else(|| {
+                    refuse(words::FORM_REFUSED, "an expected digest is 64 hex digits")
+                })
+            });
+            read.transpose()
+        };
+        let [blake3, sha256] = digests;
+        let (blake3, sha256) = (digest(blake3)?, digest(sha256)?);
+        let target = self.upload_target(file, made_from.as_ref())?;
+        let numbering = match &target {
+            Target::New { .. } => Numbering::default(),
+            Target::Standing(file) => {
+                self.standing_file(*file)?;
+                self.numbering(*file)
+            }
+        };
+        // No bytes have this hash, so this judges the fork and the stored numbers alone.
+        self.place(file, &numbering, fork_from, &BlobHash([0; 32]))?;
+        Ok(Finish { target, name, media_type, made_from, blake3, sha256 })
     }
 
     /// `artifacts.copy`: ONE act that keeps a new file at the act's place, holding the bytes of one version of a plain
@@ -293,35 +570,26 @@ impl Act<'_> {
             .filter(|version| version.number == number)
     }
 
-    /// One more version of a file: the number is above every number ever given (the numbering row), the bytes are
-    /// bound to the version's row, and both rows name the file as their source, so they are read by its readers
-    /// and go with it. A version made from another artifact names that artifact too: a copy goes with its original.
-    fn add_version(&self, target: Target, name: &str, media_type: &str, bytes: &[u8], fork_from: Option<u64>, made_from: Option<VersionAsked>) -> Result<(Uploaded, Batch), Refusal> {
+    fn check_presentation(&self, name: &str, media_type: &str) -> Result<(), Refusal> {
         let bound = |key| self.most(key);
         if !export_presentation_well_formed(name, media_type, bound(&keys::EXPORT_NAME_MAX_BYTES), bound(&keys::EXPORT_MEDIA_TYPE_MAX_BYTES)) {
             return Err(refuse(words::FORM_REFUSED, format!("a name and a media type are not empty and within {} and {}", keys::EXPORT_NAME_MAX_BYTES, keys::EXPORT_MEDIA_TYPE_MAX_BYTES)));
         }
-        let memory = self.core.memory();
-        let (wcx, source) = self.writer();
-        let from_artifact: Vec<RowKey> = made_from.iter().map(|from| from.artifact.clone()).collect();
-        let (file, place, batch) = match target {
-            Target::New { origin, place } => {
-                let new = NewEntity { origin, place, label: name.to_owned(), fields: Default::default(), level: level::PRIVATE, document: None, source, written_from: from_artifact };
-                let (EntityId(file), batch) = memory.put_entity(self.view, self.kind(&kinds::FILE), &wcx, new)?;
-                // A file that stands (the artifact was exported before) is not written again: the rows written
-                // from it keep the file as they read it.
-                let stands = self.view.get(&numbering_key(file)).is_some();
-                (file, place, if stands { Batch::new() } else { batch })
-            }
-            Target::Standing(file) => {
-                let row = self.artifact(&file_key(file)).ok().filter(is_file).ok_or_else(|| refuse(words::NO_SUCH_ARTIFACT, "no file with that id is shown to this act at its place"))?;
-                (file, row.place, Batch::new())
-            }
-        };
-        let content_hash = BlobHash::of(bytes);
-        let length = bytes.len() as u64;
-        let numbering = self.view.get(&numbering_key(file));
-        let high_water = numbering.as_ref().and_then(|row| row.read_in_form::<NumberingRow>().ok()).map(|row| row.high_water);
+        Ok(())
+    }
+
+    /// The row of a file that takes a new version: a plain file shown to this act at its place.
+    fn standing_file(&self, file: Id) -> Result<Row, Refusal> {
+        self.artifact(&file_key(file)).ok().filter(is_file).ok_or_else(|| refuse(words::NO_SUCH_ARTIFACT, "no file with that id is shown to this act at its place"))
+    }
+
+    /// How a file's versions are numbered now.
+    fn numbering(&self, file: Id) -> Numbering {
+        let row = self.view.get(&numbering_key(file));
+        let high_water = row
+            .as_ref()
+            .and_then(|row| row.read_in_form::<NumberingRow>().ok())
+            .map(|row| row.high_water);
         let head = match high_water {
             Some(hw) if !self.has_version_above(file, hw) => match self.version_point(file, hw) {
                 Some(version) if !version.archived => Some(Head {
@@ -349,14 +617,69 @@ impl Act<'_> {
                     content_hash: version.hash.0,
                 }),
         };
-        let placed = place_version(head.as_ref(), high_water, fork_from, &content_hash.0, |number| {
-            self.version_point(file, number).is_some()
+        Numbering { row, high_water, head }
+    }
+
+    /// Where bytes of this hash stand among the versions of `file` (none: a file this act makes).
+    fn place(&self, file: Option<Id>, numbering: &Numbering, fork_from: Option<u64>, hash: &BlobHash) -> Result<Placement, Refusal> {
+        let placed = place_version(numbering.head.as_ref(), numbering.high_water, fork_from, &hash.0, |number| {
+            file.is_some_and(|file| self.version_point(file, number).is_some())
         });
-        let (number, before) = match placed.map_err(|why| refuse(words::VERSION_REFUSED, format!("the version was not placed ({why:?})")))? {
-            Placement::SameAsHead { number } => return Ok((Uploaded { file, version: number, hash: content_hash, bytes: length, new_version: false }, Batch::new())),
+        placed.map_err(|why| refuse(words::VERSION_REFUSED, format!("the version was not placed ({why:?})")))
+    }
+
+    /// One more version of a file, of bytes in hand: they are staged only when they are a new version.
+    fn add_version(&self, target: Target, name: &str, media_type: &str, bytes: &[u8], fork_from: Option<u64>, made_from: Option<VersionAsked>) -> Result<(Uploaded, Batch), Refusal> {
+        self.add_version_of(target, name, media_type, VersionBytes::Whole(bytes), fork_from, made_from)
+    }
+
+    /// One more version of a file, of bytes this act staged by finishing an upload.
+    fn add_staged_version(&self, target: Target, name: &str, media_type: &str, staged: &BlobUploadFinished, fork_from: Option<u64>, made_from: Option<VersionAsked>) -> Result<(Uploaded, Batch), Refusal> {
+        self.add_version_of(target, name, media_type, VersionBytes::Staged { hash: staged.hash, length: staged.bytes }, fork_from, made_from)
+    }
+
+    /// One more version of a file: the number is above every number ever given (the numbering row), the bytes are
+    /// bound to the version's row, and both rows name the file as their source, so they are read by its readers
+    /// and go with it. A version made from another artifact names that artifact too: a copy goes with its original.
+    fn add_version_of(&self, target: Target, name: &str, media_type: &str, bytes: VersionBytes<'_>, fork_from: Option<u64>, made_from: Option<VersionAsked>) -> Result<(Uploaded, Batch), Refusal> {
+        self.check_presentation(name, media_type)?;
+        let memory = self.core.memory();
+        let (wcx, source) = self.writer();
+        let from_artifact: Vec<RowKey> =
+            made_from.iter().map(|from| from.artifact.clone()).collect();
+        let (file, place, batch) = match target {
+            Target::New { origin, place } => {
+                let new = NewEntity {
+                    origin,
+                    place,
+                    label: name.to_owned(),
+                    fields: Default::default(),
+                    level: level::PRIVATE,
+                    document: None,
+                    source,
+                    written_from: from_artifact,
+                };
+                let (EntityId(file), batch) =
+                    memory.put_entity(self.view, self.kind(&kinds::FILE), &wcx, new)?;
+                // A file that stands (the artifact was exported before) is not written again: the rows written
+                // from it keep the file as they read it.
+                let stands = self.view.get(&numbering_key(file)).is_some();
+                (file, place, if stands { Batch::new() } else { batch })
+            }
+            Target::Standing(file) => (file, self.standing_file(file)?.place, Batch::new()),
+        };
+        let (hash, length) = match bytes {
+            VersionBytes::Whole(bytes) => (BlobHash::of(bytes), bytes.len() as u64),
+            VersionBytes::Staged { hash, length } => (hash, length),
+        };
+        let numbering = self.numbering(file);
+        let (number, before) = match self.place(Some(file), &numbering, fork_from, &hash)? {
+            Placement::SameAsHead { number } => return Ok((Uploaded { file, version: number, hash, bytes: length, new_version: false }, Batch::new())),
             Placement::Next { number, parent } => (number, parent),
         };
-        let hash = self.core.stage_blob(bytes)?;
+        if let VersionBytes::Whole(bytes) = bytes {
+            self.core.stage_blob(bytes)?;
+        }
         let unreadable = |_| refuse(words::UNREADABLE, "a row of this pack does not take its form");
         let key = version_key(file, number);
         let version = VersionRow { number, hash, bytes: length, before, made_from, name: name.to_owned(), media_type: media_type.to_owned(), archived: false };
@@ -366,9 +689,23 @@ impl Act<'_> {
         let counted = Draft::in_form(numbering_key(file), kinds::NUMBERING, place, &NumberingRow { high_water: number }).map_err(unreadable)?;
         let beside = memory.put_table_row_in_batch(self.view, self.kind(&kinds::NUMBERING), &wcx, counted, &[file_key(file)], &batch)?;
         // Two uploads that read the same numbering do not both land: the second is refused stale and runs again.
-        let expected = numbering.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let batch = batch.and(beside).expect(numbering_key(file), expected).use_blob(key, hash);
-        Ok((Uploaded { file, version: number, hash, bytes: length, new_version: true }, batch))
+        let expected = numbering
+            .row
+            .map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        let batch = batch
+            .and(beside)
+            .expect(numbering_key(file), expected)
+            .use_blob(key, hash);
+        Ok((
+            Uploaded {
+                file,
+                version: number,
+                hash,
+                bytes: length,
+                new_version: true,
+            },
+            batch,
+        ))
     }
 
     /// The rows a version's row is written from: its file, and what it is a copy of (the one version it was made
@@ -708,5 +1045,15 @@ impl Act<'_> {
             None,
         )?;
         Ok(done(&Revised { manifest, carry }, batch).ending_in(word))
+    }
+}
+
+/// Maps a Gate expected-length mismatch (`gate.large_bytes_use_refused`) to `artifacts.form_refused`,
+/// leaving `gate.no_such_large_bytes` (404), `gate.large_bytes_over_bound` (413), and store refusals intact.
+fn map_upload_expect_refusal(refusal: Refusal) -> Refusal {
+    if refusal.word.as_str() == "gate.large_bytes_use_refused" {
+        refuse(words::FORM_REFUSED, refusal.why)
+    } else {
+        refusal
     }
 }

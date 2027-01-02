@@ -3,7 +3,7 @@
 //! the machine that sends, from the peer's wants.
 
 mod outgoing;
-pub use outgoing::{Outgoing, OutgoingCursor, OutgoingView};
+pub use outgoing::{HeldByPeer, JudgedBy, Outgoing, OutgoingCursor, OutgoingView, RetentionMark};
 
 use super::handed::peer_wants;
 use crate::folded::Folded;
@@ -445,9 +445,16 @@ pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
 
 #[cfg(test)]
 mod tests {
-    use super::{units_for, units_since};
-    use crate::receive::tests::{fixture, me, put_memo, sync, t, write};
+    use super::{HeldByPeer, JudgedBy, RetentionMark, units_for, units_since};
+    use crate::receive::tests::{
+        acts, decoded, fixture, id, me, put_memo, put_note, residence, say_follows, sync, t, world, write,
+    };
     use core_grant::Reach;
+    use core_machine::ResidenceLevel;
+    use core_replica::Unit;
+    use core_rows::store::Batch;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
     use core_replica::behind::{StoredBehind, move_copy, peer_copy};
     use core_replica::{BehindMove, BehindState};
     use core_rows::store::WholeView;
@@ -521,5 +528,285 @@ mod tests {
         let non_home = units_since(&f.b, peer_a, t(90), None, None);
         assert!(non_home.units.is_empty());
         assert_eq!(non_home.pass.looked(), 0);
+    }
+
+    /// Every unit of the next pass for `peer`, in lots of `most` rows, and what they were judged by.
+    fn handed_over(
+        gate: &crate::Gate,
+        peer: core_machine::MachineId,
+        at: u64,
+        base: Option<(u64, core_base::fingerprint::Id)>,
+        held: Option<&HeldByPeer>,
+        (most, resumes): (usize, bool),
+    ) -> (BTreeSet<Vec<u8>>, (u64, core_base::fingerprint::Id), Arc<JudgedBy>, Option<RetentionMark>) {
+        let plan = gate.outgoing_beyond(peer, t(at), base, None, held, None::<fn(u64)>);
+        let mut plan = plan.expect("the pass is planned");
+        let mut units = BTreeSet::new();
+        while !plan.finished() {
+            units.extend(plan.next_part(gate, t(at), most).expect("the cut stands"));
+            if resumes && let Some(cursor) = plan.place() {
+                let again = gate.outgoing_from_cursor(peer, t(at), cursor);
+                let mut again = again.expect("the cut goes on");
+                again.go_on_from(&mut plan);
+                plan = again;
+            }
+        }
+        let applied = (plan.commit(), plan.wants());
+        let requires = plan.beyond_requires();
+        (units, applied, plan.judged_by().clone(), requires)
+    }
+
+    /// From each level to each other, with rows written and taken away between: the pass after a change of the wants
+    /// alone holds every unit the peer lacks, and each unit it leaves out the peer was handed before.
+    #[test]
+    fn a_pass_after_a_change_of_wants_leaves_out_only_what_the_peer_holds() {
+        use ResidenceLevel::{FollowWorlds, FullCopy, Shallow};
+        let mut f = fixture(true, Reach::Vault);
+        let b = me(&f.b);
+        sync(&mut f.a, &mut f.b, 39);
+        let source = put_memo(&mut f.a, &f.o, "m1", "alpha bravo", Vec::new(), 40);
+        put_memo(&mut f.a, &f.o, "m2", "charlie delta", vec![source], 41);
+        for n in 0..6 {
+            put_note(&mut f.a, &f.o, &format!("n{n}"), ["w1", "w2"][n % 2], "stood", 42);
+        }
+        say_follows(&mut f.b, [id("w1")].into(), 43).expect("B says what it follows");
+        sync(&mut f.b, &mut f.a, 44);
+        let mut at = 50;
+        let mut smaller = 0;
+        for was in [Shallow, FollowWorlds, FullCopy] {
+            for is in [Shallow, FollowWorlds, FullCopy] {
+                if was == is {
+                    continue;
+                }
+                let level = residence(&f.a, b, was);
+                acts(&mut f.a, &f.o, vec![level], Batch::new(), at);
+                let (first, base, judged, _) = handed_over(&f.a, b, at, None, None, (64, false));
+                let held = HeldByPeer {
+                    judged_by: judged,
+                    retained: f.b.retention_mark().unwrap(),
+                };
+                let level = residence(&f.a, b, is);
+                acts(&mut f.a, &f.o, vec![level], Batch::new(), at + 1);
+                put_note(&mut f.a, &f.o, "n1", "w1", &format!("again {at}"), at + 2);
+                put_note(&mut f.a, &f.o, &format!("new {at}"), "w1", "came after", at + 3);
+                let (whole, now, _, _) = handed_over(&f.a, b, at + 4, None, None, (64, false));
+                for lots in [(1_000, false), (7, false), (7, true)] {
+                    let (units, applied, _, req) =
+                        handed_over(&f.a, b, at + 4, Some(base), Some(&held), lots);
+                    assert_eq!(applied, now);
+                    assert!(units.is_subset(&whole), "nothing but what the whole pass holds");
+                    let left_out: Vec<_> = whole.difference(&units).collect();
+                    assert!(left_out.iter().all(|unit| first.contains(*unit)), "{was:?} to {is:?}");
+                    let less = (is as u8) < (was as u8);
+                    assert!(!less || left_out.is_empty(), "a lower level is owed the whole vault");
+                    assert_eq!(req.is_some(), !less);
+                    let plan = f.a.outgoing_beyond(
+                        b,
+                        t(at + 4),
+                        Some(base),
+                        None,
+                        Some(&held),
+                        None::<fn(u64)>,
+                    );
+                    let kept = plan.expect("the pass is planned").cursor().is_some();
+                    assert_eq!(
+                        kept, less,
+                        "no checkpoint is kept of a pass that leaves out what the peer holds"
+                    );
+                    smaller += usize::from(units.len() * 2 < whole.len());
+                }
+                // With no word of what the first was judged by, the whole vault leaves.
+                let (units, ..) = handed_over(&f.a, b, at + 4, Some(base), None, (64, false));
+                assert_eq!(units, whole);
+                at += 10;
+            }
+        }
+        assert_eq!(smaller, 9, "each pass for a higher level left out most of the vault");
+    }
+
+    /// What the peer follows is in the mark of its wants too, and the hand-over it was judged by is not taken for one
+    /// with another mark, another Grant, or units still owed.
+    #[test]
+    fn a_pass_after_a_change_of_wants_is_whole_when_more_than_the_wants_moved() {
+        let mut f = fixture(true, Reach::At(world("w1")));
+        let b = me(&f.b);
+        let level = residence(&f.a, b, ResidenceLevel::FollowWorlds);
+        acts(&mut f.a, &f.o, vec![level], Batch::new(), 40);
+        sync(&mut f.a, &mut f.b, 41);
+        let inside = put_note(&mut f.a, &f.o, "n1", "w1", "inside B's Grant", 50);
+        let (first, base, judged, _) = handed_over(&f.a, b, 51, None, None, (64, false));
+        let held = HeldByPeer {
+            judged_by: judged,
+            retained: f.b.retention_mark().unwrap(),
+        };
+        say_follows(&mut f.b, [id("w1")].into(), 52).expect("B says it follows w1");
+        sync(&mut f.b, &mut f.a, 53);
+        let (whole, ..) = handed_over(&f.a, b, 54, None, None, (64, false));
+        let (units, ..) = handed_over(&f.a, b, 54, Some(base), Some(&held), (64, false));
+        let holds = |units: &BTreeSet<Vec<u8>>| {
+            let units: Vec<_> = units.iter().cloned().collect();
+            decoded(&units).iter().any(|u| matches!(u, Unit::Row(c) if c.key == inside))
+        };
+        assert!(!holds(&first) && holds(&units), "the followed world's row is owed");
+        assert!(units.len() < whole.len());
+        let plan = |base, owes, held: &HeldByPeer| {
+            let plan = f.a.outgoing_beyond(b, t(54), Some(base), owes, Some(held), None::<fn(u64)>);
+            let mut plan = plan.expect("the pass is planned");
+            let units = plan.next_part(&f.a, t(54), 100_000).expect("the cut stands");
+            units.into_iter().collect::<BTreeSet<_>>()
+        };
+        assert_eq!(plan(base, None, &held), units);
+        assert_eq!(plan(base, Some("units were refused"), &held), whole);
+        let other_mark =
+            core_base::fingerprint::Id::of(core_replica::PURPOSE_WANTS_MARK, &[b"other"]);
+        assert_eq!(plan((base.0, other_mark), None, &held), whole);
+        let (_, _, of_c_judged, _) = handed_over(&f.a, me(&f.c), 54, None, None, (64, false));
+        let of_c = HeldByPeer {
+            judged_by: of_c_judged,
+            retained: f.c.retention_mark().unwrap(),
+        };
+        assert_eq!(plan(base, None, &of_c), whole, "the judgement of another machine");
+    }
+
+    /// P1 #3a regression: B applies FollowWorlds (receiving note n1 in w1), then locally evicts n1
+    /// under RP-7 without sending a delete mark. When A promotes B to FullCopy, `Beyond` carries
+    /// B's pre-eviction `RetentionMark`; B detects `!b.retains(req)`, invalidates `Beyond`, and the
+    /// fallback full pass restores n1 on B (verified by inspecting B's actual rows!).
+    #[test]
+    fn beyond_upgrade_detects_receiver_rp7_eviction_and_restores_actual_rows() {
+        use core_rows::store::View;
+        use ResidenceLevel::{FollowWorlds, FullCopy};
+
+        let mut f = fixture(true, Reach::Vault);
+        let a_id = me(&f.a);
+        let b_id = me(&f.b);
+        sync(&mut f.a, &mut f.b, 39);
+
+        // Put B at FollowWorlds (following w1) BEFORE creating n1/n2 so B receives only n1.
+        let level_fw = residence(&f.a, b_id, FollowWorlds);
+        acts(&mut f.a, &f.o, vec![level_fw], Batch::new(), 40);
+        say_follows(&mut f.b, [id("w1")].into(), 41).expect("B follows w1");
+        sync(&mut f.b, &mut f.a, 42);
+        let n1 = put_note(&mut f.a, &f.o, "n1", "w1", "in followed world", 43);
+        let n2 = put_note(&mut f.a, &f.o, "n2", "w2", "only in full copy", 44);
+        let (fw_units, base, judged, _) = handed_over(&f.a, b_id, 45, None, None, (64, false));
+        let rep = f.b.receive(a_id, fw_units.into_iter().collect(), t(46));
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        assert!(f.b.store.snapshot().get(&n1).is_some(), "B holds n1 after FollowWorlds");
+        assert!(f.b.store.snapshot().get(&n2).is_none(), "B does not yet hold n2");
+
+        // Record B's retention mark as acknowledged after FollowWorlds.
+        let mark_before_eviction = f.b.retention_mark().unwrap();
+        let held = HeldByPeer {
+            judged_by: judged,
+            retained: mark_before_eviction,
+        };
+
+        // B locally evicts n1 under RP-7 (no delete mark travels to A).
+        let evict_batch = core_replica::eviction(&f.b.store.snapshot(), &[n1.clone()]);
+        write(&mut f.b, &f.o, "rp7-evict-n1", evict_batch, 47);
+        assert!(f.b.store.snapshot().get(&n1).is_none(), "n1 locally evicted on B");
+        assert_ne!(
+            f.b.retention_mark().unwrap(),
+            mark_before_eviction,
+            "RP-7 eviction must advance B's RetentionMark"
+        );
+
+        // A promotes B to FullCopy and plans a Beyond pass referencing B's pre-eviction mark.
+        let level_full = residence(&f.a, b_id, FullCopy);
+        acts(&mut f.a, &f.o, vec![level_full], Batch::new(), 48);
+        let (beyond_units, _, _, required) =
+            handed_over(&f.a, b_id, 49, Some(base), Some(&held), (64, false));
+        let required = required.expect("upgrade planned Beyond with retention precondition");
+        assert_eq!(required, mark_before_eviction);
+        assert!(!f.b.retains(required), "B MUST reject Beyond after RP-7 eviction");
+
+        // Contrast: applying only beyond_units would miss n1, so rejecting Beyond forces full pass.
+        assert!(
+            !decoded(&beyond_units.into_iter().collect::<Vec<_>>())
+                .iter()
+                .any(|u| matches!(u, Unit::Row(c) if c.key == n1)),
+            "Beyond skipped n1 as expected"
+        );
+
+        // Fallback full pass (held = None) restores BOTH n1 and n2 on B!
+        let (full_units, _, _, req_full) =
+            handed_over(&f.a, b_id, 50, Some(base), None, (64, false));
+        assert_eq!(req_full, None);
+        let rep = f.b.receive(a_id, full_units.into_iter().collect(), t(51));
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        assert_eq!(
+            f.b.store.snapshot().get(&n1),
+            f.a.store.snapshot().get(&n1),
+            "B's actual row n1 restored after Beyond invalidation"
+        );
+        assert_eq!(
+            f.b.store.snapshot().get(&n2),
+            f.a.store.snapshot().get(&n2),
+            "B's actual row n2 delivered on FullCopy"
+        );
+    }
+
+    /// P1 #3b regression: if A gains a blob binding (`Op::UseBlobFor`) on an already-present row
+    /// WITHOUT an `Op::Put` (so `core-store` emits no feed item), `Beyond` must NOT skip that row
+    /// on upgrade — B must receive both the row and its blob bytes.
+    #[test]
+    fn beyond_upgrade_resends_row_with_late_blob_binding_without_put() {
+        use core_rows::store::View;
+        use ResidenceLevel::{FollowWorlds, FullCopy};
+
+        let mut f = fixture(true, Reach::Vault);
+        let a_id = me(&f.a);
+        let b_id = me(&f.b);
+        sync(&mut f.a, &mut f.b, 39);
+
+        let n1 = put_note(&mut f.a, &f.o, "n1-blob", "w1", "row gaining late blob", 40);
+        say_follows(&mut f.b, [id("w1")].into(), 41).expect("B follows w1");
+        sync(&mut f.b, &mut f.a, 42);
+
+        // Deliver FollowWorlds pass to B (n1 has NO blob yet).
+        let level_fw = residence(&f.a, b_id, FollowWorlds);
+        acts(&mut f.a, &f.o, vec![level_fw], Batch::new(), 43);
+        let (fw_units, base, judged, _) = handed_over(&f.a, b_id, 44, None, None, (64, false));
+        let rep = f.b.receive(a_id, fw_units.into_iter().collect(), t(45));
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        assert!(f.b.store.snapshot().get(&n1).is_some());
+        assert!(f.b.store.snapshot().blobs_of_row(&n1).is_empty());
+
+        let held = HeldByPeer {
+            judged_by: judged,
+            retained: f.b.retention_mark().unwrap(),
+        };
+
+        // A gains a blob binding on n1 via Op::UseBlobFor WITHOUT Op::Put (no feed entry!).
+        let payload = b"late-bound-blob-bytes".to_vec();
+        let blob_hash = crate::commit::stage_blob(&mut f.a, &payload).expect("stage blob");
+        let bind_batch = Batch::new().use_blob(n1.clone(), blob_hash);
+        write(&mut f.a, &f.o, "late-bind-blob", bind_batch, 46);
+        assert_eq!(f.a.store.snapshot().blobs_of_row(&n1), vec![blob_hash]);
+
+        // Promote B to FullCopy and run Beyond (B did NOT evict, so retention mark still matches).
+        let level_full = residence(&f.a, b_id, FullCopy);
+        acts(&mut f.a, &f.o, vec![level_full], Batch::new(), 47);
+        let (beyond_units, _, _, required) =
+            handed_over(&f.a, b_id, 48, Some(base), Some(&held), (64, false));
+        assert!(f.b.retains(required.expect("Beyond active")));
+
+        // Apply Beyond units to B while answering blob piece asks from A.
+        let units_vec: Vec<Vec<u8>> = beyond_units.into_iter().collect();
+        let rep = f.b.receive_asking(a_id, units_vec, t(49), &mut |ask| {
+            f.a.piece_for(b_id, ask, t(49))
+        });
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        assert_eq!(
+            f.b.store.snapshot().blobs_of_row(&n1),
+            vec![blob_hash],
+            "B must receive late-bound blob reference during Beyond upgrade"
+        );
+        assert_eq!(
+            f.b.store.blob(&blob_hash).expect("read blob").as_deref(),
+            Some(payload.as_slice()),
+            "B must store the late-bound blob bytes"
+        );
     }
 }

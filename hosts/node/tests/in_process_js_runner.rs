@@ -103,11 +103,12 @@ fn both_fences_and_javascript_steps_without_children() {
     let full = "x".repeat(1 << 20);
     assert_eq!(js(runner, "finish(input)", full.as_bytes()), full);
     let over = " ".repeat((1 << 20) + 1);
+    let long = " ".repeat((4 << 20) + 1);
     let takes = "const kept = []; while (kept.length < 40) kept.push(new Uint8Array(1024 * 1024)); finish(1)";
     for (code, input) in [
         ("while (true) {}", ""),
         (takes, ""),
-        (&over, ""),
+        (&long, ""),
         ("finish('no')", &over),
     ] {
         let began = Instant::now();

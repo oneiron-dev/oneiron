@@ -322,6 +322,21 @@ impl CoreCalls for GateCalls<'_, Worker<'_>> {
     fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
         Err(self.gate.borrow().defer())
     }
+    fn begin_blob_upload(&self) -> Result<Id, Refusal> {
+        Err(self.gate.borrow().defer())
+    }
+    fn append_blob_upload(&self, _: Id, _: u64, _: &[u8]) -> Result<u64, Refusal> {
+        Err(self.gate.borrow().defer())
+    }
+    fn expect_blob_upload_bytes(&self, _: Id, _: Option<u64>) -> Result<Option<u64>, Refusal> {
+        Err(self.gate.borrow().defer())
+    }
+    fn finish_blob_upload(&self, _: Id) -> Result<BlobUploadFinished, Refusal> {
+        Err(self.gate.borrow().defer())
+    }
+    fn cancel_blob_upload(&self, _: Id) -> Result<bool, Refusal> {
+        Err(self.gate.borrow().defer())
+    }
     fn act_random(&self) -> Result<[u8; 32], Refusal> {
         Err(self.gate.borrow().defer())
     }
@@ -678,37 +693,17 @@ impl CoreCalls for GateCalls<'_> {
     fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
         self.ensure_running()?;
         self.no_carried_answer_held()?;
-        use crate::tables::keys;
         let mut gate = self.try_gate_mut()?;
-        let (one, act) = (
-            crate::tick::bound_in_force(&gate, &keys::LARGE_BYTES_ONE_MAX)?,
-            crate::tick::bound_in_force(&gate, &keys::LARGE_BYTES_ACT_MAX)?,
-        );
+        let (one, act) = blob_uploads::large_bytes_bounds(&gate)?;
         let size = bytes.len() as u64;
-        if let Some(one) = one.filter(|one| size > *one) {
-            return Err(Refusal::new(
-                words::LARGE_BYTES_OVER_BOUND,
-                format!(
-                    "{size} bytes staged at once, and the Setting {} allows {one}",
-                    keys::LARGE_BYTES_ONE_MAX
-                ),
-            ));
-        }
+        blob_uploads::within_one_staging(size, one)?;
         let mut staged = self.staged.borrow_mut();
         let held = self.staged_sum.get();
         let hash = BlobHash::of(bytes);
         if staged.contains_key(&hash) {
             return Ok(hash);
         }
-        if let Some(act) = act.filter(|act| held.saturating_add(size) > *act) {
-            return Err(Refusal::new(
-                words::LARGE_BYTES_OVER_BOUND,
-                format!(
-                    "{size} bytes staged after {held} in this act, and the Setting {} allows {act} for one act",
-                    keys::LARGE_BYTES_ACT_MAX
-                ),
-            ));
-        }
+        blob_uploads::within_the_act(size, held, act)?;
         let is_read = gate
             .tables
             .verbs
@@ -726,6 +721,163 @@ impl CoreCalls for GateCalls<'_> {
         staged.insert(hash, part);
         self.staged_sum.set(held.saturating_add(size));
         Ok(hash)
+    }
+
+    // An upload goes on from act to act (`blob_uploads`): each call first ends those that ran out, and an act reaches
+    // only its own. When large-bytes bounds are configured, they hold on the whole finished blob and on the act that
+    // finishes it so every locally committed version can replicate to an identically configured FullCopy peer.
+    fn begin_blob_upload(&self) -> Result<Id, Refusal> {
+        let mut gate = self.gate_for_upload()?;
+        let owner = self.upload_owner();
+        blob_uploads::room_for_one_more(&gate, &owner)?;
+        let upload_id = blob_uploads::fresh_upload_id();
+        crate::commit::begin_blob_upload(&mut gate, upload_id, self.times.recording.0)?;
+        let scanner = blob_uploads::StreamingSecretScanner::default();
+        gate.blob_uploads.insert(
+            upload_id,
+            ActiveBlobUpload {
+                owner,
+                scanner,
+                bytes_written: 0,
+                expected_bytes: None,
+            },
+        );
+        Ok(upload_id)
+    }
+
+    fn expect_blob_upload_bytes(
+        &self,
+        upload_id: Id,
+        expected_bytes: Option<u64>,
+    ) -> Result<Option<u64>, Refusal> {
+        let mut gate = self.gate_for_upload()?;
+        self.owns_upload(&gate, &upload_id)?;
+        let (one, act) = blob_uploads::large_bytes_bounds(&gate)?;
+        let open = gate
+            .blob_uploads
+            .get_mut(&upload_id)
+            .ok_or_else(blob_uploads::no_such_upload)?;
+        match (open.expected_bytes, expected_bytes) {
+            (Some(prev), Some(next)) if prev != next => Err(Refusal::new(
+                words::LARGE_BYTES_USE_REFUSED,
+                format!("this upload already promised {prev} bytes, not {next}"),
+            )),
+            (None, Some(whole)) => {
+                if open.bytes_written > whole {
+                    return Err(Refusal::new(
+                        words::LARGE_BYTES_USE_REFUSED,
+                        format!(
+                            "this upload already has {} bytes, past the {whole} bytes promised",
+                            open.bytes_written
+                        ),
+                    ));
+                }
+                blob_uploads::within_one_staging(whole, one)?;
+                blob_uploads::within_the_act(whole, 0, act)?;
+                open.expected_bytes = Some(whole);
+                Ok(Some(whole))
+            }
+            (Some(prev), _) => Ok(Some(prev)),
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn append_blob_upload(&self, upload_id: Id, offset: u64, bytes: &[u8]) -> Result<u64, Refusal> {
+        let mut gate = self.gate_for_upload()?;
+        let (one, act) = blob_uploads::large_bytes_bounds(&gate)?;
+        let size = bytes.len() as u64;
+        let held = self.staged_sum.get();
+        self.owns_upload(&gate, &upload_id)?;
+        let total_after = offset.checked_add(size).ok_or_else(|| {
+            Refusal::new(
+                words::LARGE_BYTES_OVER_BOUND,
+                "this piece overflows the upload length",
+            )
+        })?;
+        blob_uploads::within_one_staging(total_after, one)?;
+        blob_uploads::within_the_act(size, held, act)?;
+        blob_uploads::within_the_act(total_after, 0, act)?;
+        if let Some(whole) = gate
+            .blob_uploads
+            .get(&upload_id)
+            .and_then(|open| open.expected_bytes)
+            && total_after > whole
+        {
+            return Err(Refusal::new(
+                words::LARGE_BYTES_USE_REFUSED,
+                format!(
+                    "this piece ends at {total_after}, past the {whole} bytes the upload promised"
+                ),
+            ));
+        }
+        let now_ms = self.times.recording.0;
+        let end = crate::commit::append_blob_upload(&mut gate, upload_id, offset, bytes, now_ms)?;
+        if let Some(open) = gate.blob_uploads.get_mut(&upload_id) {
+            open.scanner.update(bytes);
+            open.bytes_written = end;
+        }
+        self.staged_sum.set(held.saturating_add(size));
+        *self
+            .upload_bytes_in_act
+            .borrow_mut()
+            .entry(upload_id)
+            .or_default() += size;
+        Ok(end)
+    }
+
+    // From here the bytes are this act's, as if it had staged them whole: its hold is given back at its end
+    // (`super::go_on`), and its commit judges the same part.
+    fn finish_blob_upload(&self, upload_id: Id) -> Result<BlobUploadFinished, Refusal> {
+        let mut gate = self.gate_for_upload()?;
+        self.owns_upload(&gate, &upload_id)?;
+        let (one, act) = blob_uploads::large_bytes_bounds(&gate)?;
+        let (total, expected) = {
+            let open = gate
+                .blob_uploads
+                .get(&upload_id)
+                .ok_or_else(blob_uploads::no_such_upload)?;
+            (open.bytes_written, open.expected_bytes)
+        };
+        if let Some(whole) = expected
+            && total != whole
+        {
+            return Err(Refusal::new(
+                words::LARGE_BYTES_USE_REFUSED,
+                format!("this upload promised {whole} bytes, and ends at {total}"),
+            ));
+        }
+        blob_uploads::within_one_staging(total, one)?;
+        let in_this_act = self
+            .upload_bytes_in_act
+            .borrow()
+            .get(&upload_id)
+            .copied()
+            .unwrap_or(0);
+        let prior_acts = total.saturating_sub(in_this_act);
+        let held = self.staged_sum.get();
+        blob_uploads::within_the_act(prior_acts, held, act)?;
+        let open = gate
+            .blob_uploads
+            .remove(&upload_id)
+            .ok_or_else(blob_uploads::no_such_upload)?;
+        let done = crate::commit::finish_blob_upload(&mut gate, upload_id)?;
+        self.staged_sum.set(held.saturating_add(prior_acts));
+        self.upload_bytes_in_act.borrow_mut().remove(&upload_id);
+        gate.staged_parts.push(done.hash);
+        // A part this act staged whole keeps the scan of the whole.
+        self.staged
+            .borrow_mut()
+            .entry(done.hash)
+            .or_insert_with(|| StagedPart::from_scanned(open.scanner.finish()));
+        Ok(done)
+    }
+
+    fn cancel_blob_upload(&self, upload_id: Id) -> Result<bool, Refusal> {
+        let mut gate = self.gate_for_upload()?;
+        self.owns_upload(&gate, &upload_id)?;
+        gate.blob_uploads.remove(&upload_id);
+        self.upload_bytes_in_act.borrow_mut().remove(&upload_id);
+        crate::commit::cancel_blob_upload(&mut gate, upload_id)
     }
 
     fn call_port(

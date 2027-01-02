@@ -15,7 +15,9 @@ use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
 use crate::state::over::Under;
 use crate::state::{State, Unread};
-use crate::{BlobHash, BlobRangeOutcome, ByteRange, words};
+use crate::files::blob_uploads::{UploadProgress, no_such_upload, upload_already_open};
+use crate::{BlobHash, BlobRangeOutcome, BlobUploadFinished, ByteRange, words};
+use core_base::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::time::StepObserver;
 use serde::{Deserialize, Serialize};
@@ -203,6 +205,26 @@ pub(crate) trait Engine: Send + Sync {
     }
     /// Keeps large bytes under their hash, before the commit that uses them.
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal>;
+    /// Opens an upload: large bytes that come a piece at a time, kept under their hash at its end.
+    fn begin_blob_upload(&self, upload_id: Id, now_ms: u64) -> Result<(), Refusal>;
+    /// Takes the next piece of an upload, which must begin at `offset`; gives the offset after it.
+    fn append_blob_upload(
+        &self,
+        upload_id: Id,
+        offset: u64,
+        chunk: &[u8],
+        now_ms: u64,
+    ) -> Result<u64, Refusal>;
+    /// Where the upload stands; `None` when it is not open.
+    fn blob_upload_offset(&self, upload_id: Id) -> Option<u64>;
+    /// Ends the upload and keeps its bytes as [`Engine::stage_blob`] does, unless they are kept already.
+    fn finish_blob_upload(&self, upload_id: Id) -> Result<BlobUploadFinished, Refusal>;
+    /// Ends the upload and drops its bytes; false when it is not open.
+    fn cancel_blob_upload(&self, upload_id: Id) -> Result<bool, Refusal>;
+    /// Cancels each upload nobody asked for in the last `ttl_ms`, and gives how many.
+    fn sweep_blob_uploads(&self, now_ms: u64, ttl_ms: u64) -> Result<usize, Refusal>;
+    /// Cancels every upload: the store closes.
+    fn cancel_all_blob_uploads(&self);
     fn has_blob(&self, hash: &BlobHash) -> bool;
     fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal>;
     fn blob_len(&self, hash: &BlobHash) -> Result<Option<u64>, Refusal> {
@@ -660,13 +682,15 @@ impl Seam {
 /// It passes the same steps as the engines on disk, so the door works the same over all three.
 pub(crate) struct MemoryEngine {
     blobs: Mutex<BTreeMap<BlobHash, Vec<u8>>>,
+    /// The uploads open now, each with its bytes so far.
+    uploads: Mutex<BTreeMap<Id, (UploadProgress, Vec<u8>)>>,
     log_bytes: AtomicU64,
     seam: Seam,
 }
 
 impl MemoryEngine {
     pub fn new() -> MemoryEngine {
-        MemoryEngine { blobs: Mutex::new(BTreeMap::new()), log_bytes: AtomicU64::new(0), seam: Seam::new(None) }
+        MemoryEngine { blobs: Mutex::new(BTreeMap::new()), uploads: Mutex::default(), log_bytes: AtomicU64::new(0), seam: Seam::new(None) }
     }
 }
 
@@ -702,6 +726,42 @@ impl Engine for MemoryEngine {
         self.seam.alive()?;
         hold(&self.blobs).insert(*hash, plain.to_vec());
         Ok(())
+    }
+    fn begin_blob_upload(&self, upload_id: Id, now_ms: u64) -> Result<(), Refusal> {
+        self.seam.alive()?;
+        let mut uploads = hold(&self.uploads);
+        if uploads.contains_key(&upload_id) {
+            return Err(upload_already_open());
+        }
+        uploads.insert(upload_id, (UploadProgress::new(now_ms), Vec::new()));
+        Ok(())
+    }
+    fn append_blob_upload(&self, upload_id: Id, offset: u64, chunk: &[u8], now_ms: u64) -> Result<u64, Refusal> {
+        self.seam.alive()?;
+        let mut uploads = hold(&self.uploads);
+        let (progress, bytes) = uploads.get_mut(&upload_id).ok_or_else(no_such_upload)?;
+        progress.check_offset(offset)?;
+        bytes.extend_from_slice(chunk);
+        Ok(progress.take(chunk, now_ms))
+    }
+    fn blob_upload_offset(&self, upload_id: Id) -> Option<u64> {
+        hold(&self.uploads).get(&upload_id).map(|(progress, _)| progress.offset())
+    }
+    fn finish_blob_upload(&self, upload_id: Id) -> Result<BlobUploadFinished, Refusal> {
+        self.seam.alive()?;
+        let (progress, bytes) = hold(&self.uploads).remove(&upload_id).ok_or_else(no_such_upload)?;
+        let done = progress.finish();
+        hold(&self.blobs).entry(done.hash).or_insert(bytes);
+        Ok(done)
+    }
+    fn cancel_blob_upload(&self, upload_id: Id) -> Result<bool, Refusal> {
+        Ok(hold(&self.uploads).remove(&upload_id).is_some())
+    }
+    fn sweep_blob_uploads(&self, now_ms: u64, ttl_ms: u64) -> Result<usize, Refusal> {
+        Ok(hold(&self.uploads).extract_if(.., |_, (progress, _)| progress.expired(now_ms, ttl_ms)).count())
+    }
+    fn cancel_all_blob_uploads(&self) {
+        hold(&self.uploads).clear();
     }
     fn has_blob(&self, hash: &BlobHash) -> bool {
         hold(&self.blobs).contains_key(hash)

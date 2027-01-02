@@ -63,6 +63,7 @@ fn keep(lab: &mut Lab, at: Place, who: Who, file: Option<Id>, bytes: &[u8]) -> F
         bytes: bytes.to_vec(),
         fork_from: None,
         made_from: None,
+        bytes_b64: None,
     };
     pin(lab.done_at(at, who, pack_artifacts::verbs::UPLOAD, &upload))
 }

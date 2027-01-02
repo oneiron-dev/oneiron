@@ -6,7 +6,11 @@ use super::access::{
     Access, AdmittedSeat, CanonicalUrl, Configured, Denied, RESOURCE_METADATA_WELL_KNOWN,
     bind_seat, trim_ows, verify_token,
 };
-use super::{JsonError, Request, Response, ResponseBody, WireResponse, parse_json_unique};
+use super::media::{UploadRequest, UploadRoute, route_upload};
+use super::post::{BodyFraming, BodyStream};
+use super::{
+    JsonError, Request, Response, ResponseBody, WireRequest, WireResponse, parse_json_unique,
+};
 use crate::{PROTOCOL_VERSIONS, Server};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -35,7 +39,7 @@ pub(super) fn handle_configured(
     access: &mut dyn Access,
     mode: Mode,
 ) -> Response {
-    let wire = handle_configured_wire(host, request, now, access, mode);
+    let wire = handle_configured_wire(host, request.into(), now, access, mode);
     let body = match wire.body {
         ResponseBody::Text(text) => text,
         ResponseBody::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -50,7 +54,7 @@ pub(super) fn handle_configured(
 /// Handle one already-framed HTTP request preserving raw binary payloads for binary media routes.
 pub(super) fn handle_configured_wire(
     host: &Configured<'_>,
-    request: Request<'_>,
+    request: WireRequest<'_>,
     now: u64,
     access: &mut dyn Access,
     mode: Mode,
@@ -61,19 +65,63 @@ pub(super) fn handle_configured_wire(
     }
 }
 
+/// Handle one binary upload whose head alone was read: `request` carries no body, and `body` reads
+/// it from the connection once the caller is admitted.
+pub(super) fn handle_configured_upload(
+    host: &Configured<'_>,
+    request: WireRequest<'_>,
+    body: &mut BodyStream<'_>,
+    now: u64,
+    access: &mut dyn Access,
+) -> WireResponse {
+    route_upload_head(host, request, body, now, access)
+        .unwrap_or_else(|denied| denied_response(Some(host), denied).into())
+}
+
+fn route_upload_head(
+    host: &Configured<'_>,
+    request: WireRequest<'_>,
+    body: &mut BodyStream<'_>,
+    now: u64,
+    access: &mut dyn Access,
+) -> Result<WireResponse, Denied> {
+    // A body of unknown length comes with no `Content-Length` to compare it with.
+    let headers = parse_headers(request.headers, body.declared_len().unwrap_or(0))?;
+    let (path, query) = parse_target(request.target)?;
+    let route = UploadRoute::of(path).ok_or(Denied::NotFound)?;
+    check_place(host, &host.endpoint, &headers)?;
+    let upload = UploadRequest::new(route, request, query, &headers);
+    route_upload(host, &upload, body, now, access)
+}
+
 fn route_wire(
     host: &Configured<'_>,
-    request: Request<'_>,
+    request: WireRequest<'_>,
     now: u64,
     access: &mut dyn Access,
     mode: Mode,
 ) -> Result<WireResponse, Denied> {
-    let headers = parse_headers(request.headers, request.body.len())?;
+    let body_len = request.body.len() as u64;
+    let headers = parse_headers(request.headers, body_len)?;
     let (path, query) = parse_target(request.target)?;
     if let Some(blob_hex) = super::media::strip_media_artifact_path(path) {
         check_place(host, &host.endpoint, &headers)?;
         return super::media::route_media(host, request, blob_hex, query, &headers, now, access);
     }
+    if let Some(route) = UploadRoute::of(path) {
+        check_place(host, &host.endpoint, &headers)?;
+        let upload = UploadRequest::new(route, request, query, &headers);
+        let mut at_end = |_: &mut [u8]| Ok(0);
+        let framing = BodyFraming::Fixed(body_len);
+        let mut body = BodyStream::new(request.body, framing, body_len, &mut at_end);
+        return route_upload(host, &upload, &mut body, now, access);
+    }
+    let request = Request {
+        method: request.method,
+        target: request.target,
+        headers: request.headers,
+        body: std::str::from_utf8(request.body).map_err(|_| Denied::BadRequest)?,
+    };
     if !headers.accept.is_empty() && !accepts_json(&headers.accept) {
         return Err(Denied::NotAcceptable);
     }
@@ -499,8 +547,8 @@ pub(super) struct Headers<'a> {
     host: &'a str,
     origin: Option<&'a str>,
     pub(super) authorization: Option<&'a str>,
-    content_type: Option<&'a str>,
-    content_encoding: Option<&'a str>,
+    pub(super) content_type: Option<&'a str>,
+    pub(super) content_encoding: Option<&'a str>,
     protocol_version: Option<&'a str>,
     mcp_method: Option<&'a str>,
     mcp_name: Option<String>,
@@ -509,7 +557,7 @@ pub(super) struct Headers<'a> {
     pub(super) if_none_match: Vec<&'a str>,
 }
 
-fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: usize) -> Result<Headers<'a>, Denied> {
+fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: u64) -> Result<Headers<'a>, Denied> {
     let mut host = None;
     let mut origin = None;
     let mut authorization = None;
@@ -795,12 +843,12 @@ pub(super) fn valid_header_value(value: &str) -> bool {
         .all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
 }
 
-pub(super) fn parse_content_length(raw: &str) -> Option<usize> {
+pub(super) fn parse_content_length(raw: &str) -> Option<u64> {
     let trimmed = trim_ows(raw);
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    trimmed.parse::<usize>().ok()
+    trimmed.parse::<u64>().ok()
 }
 
 fn parse_target(target: &str) -> Result<(&str, Option<&str>), Denied> {
@@ -992,6 +1040,7 @@ pub(super) fn denied_response(host: Option<&Configured<'_>>, denied: Denied) -> 
         Denied::MethodNotAllowed(allowed) => (405, "method_not_allowed", None, Some(allowed)),
         Denied::NotAcceptable => (406, "not_acceptable", None, None),
         Denied::RequestTimeout => (408, "request_timeout", None, None),
+        Denied::Conflict => (409, "conflict", None, None),
         Denied::LengthRequired => (411, "length_required", None, None),
         Denied::PayloadTooLarge => (413, "payload_too_large", None, None),
         Denied::UnsupportedMediaType => (415, "unsupported_media_type", None, None),

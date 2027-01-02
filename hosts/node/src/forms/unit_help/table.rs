@@ -107,6 +107,11 @@ pub static UNITS: &[FormUnits] = &[
         "artifacts.form.tree_read_asked",
         &[("from", BYTES), ("len", BYTES)],
     ),
+    ("artifacts.form.upload_chunk", &[("expected_bytes", BYTES)]),
+    (
+        "artifacts.form.upload_chunked",
+        &[("uploaded.bytes", BYTES)],
+    ),
     ("artifacts.form.uploaded", &[("bytes", BYTES)]),
     (
         "artifacts.form.versions",

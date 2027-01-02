@@ -25,7 +25,8 @@ use crate::engine::{
     image_piece, read_lock, write_lock,
 };
 use crate::files::{BlobFiles, StoreFiles, WriterLock, check_format_stamp, check_stamp_text, io};
-use crate::{BlobHash, BlobRangeOutcome, ByteRange, words};
+use crate::{BlobHash, BlobRangeOutcome, BlobUploadFinished, ByteRange, words};
+use core_base::Id;
 use core_base::register::Refusal;
 use core_secret::FileKey;
 use heed::types::Bytes;
@@ -445,6 +446,40 @@ impl Engine for LmdbEngine {
         self.seam.alive()?;
         // As in the journal: a failed write of large bytes whose files could not be removed stops the store.
         self.blobs.stage(hash, plain).inspect_err(|e| if e.word != crate::files::STAGING_NOT_WRITTEN { self.seam.stop() })
+    }
+
+    fn begin_blob_upload(&self, upload_id: Id, now_ms: u64) -> Result<(), Refusal> {
+        self.seam.alive()?;
+        self.blobs.begin_upload(upload_id, now_ms)
+    }
+
+    fn append_blob_upload(&self, upload_id: Id, offset: u64, chunk: &[u8], now_ms: u64) -> Result<u64, Refusal> {
+        self.seam.alive()?;
+        self.blobs.append_upload(upload_id, offset, chunk, now_ms)
+    }
+
+    fn blob_upload_offset(&self, upload_id: Id) -> Option<u64> {
+        self.blobs.upload_offset(upload_id)
+    }
+
+    fn finish_blob_upload(&self, upload_id: Id) -> Result<BlobUploadFinished, Refusal> {
+        self.seam.alive()?;
+        // As `stage_blob`: a file under its hash that may be there in part stops the store.
+        self.blobs
+            .finish_upload(upload_id, |_| Ok(false))
+            .inspect_err(|e| if e.word != crate::files::STAGING_NOT_WRITTEN { self.seam.stop() })
+    }
+
+    fn cancel_blob_upload(&self, upload_id: Id) -> Result<bool, Refusal> {
+        self.blobs.cancel_upload(upload_id)
+    }
+
+    fn sweep_blob_uploads(&self, now_ms: u64, ttl_ms: u64) -> Result<usize, Refusal> {
+        self.blobs.sweep_expired_uploads(now_ms, ttl_ms)
+    }
+
+    fn cancel_all_blob_uploads(&self) {
+        self.blobs.cancel_all_uploads();
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {

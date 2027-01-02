@@ -196,6 +196,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::THREAD_BRIEF, form::THREAD_NAMED, form::BRIEFING),
         // An upload that says what it was made from asks the kind's filler whether that version stands.
         work(verbs::UPLOAD, form::UPLOAD, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::VERSIONS),
+        // The same over several calls: each call is one piece, and the one that finishes writes one version.
+        work(verbs::UPLOAD_CHUNK, form::UPLOAD_CHUNK, form::UPLOAD_CHUNKED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::VERSIONS),
         // A new file at the call's place, from a version its caller is shown at any place. It asks no filler: a plain file.
         work(verbs::COPY, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)),
         work(verbs::EXPORT, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::FILE),
@@ -316,6 +318,7 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::REVIEW_BATCH_SETTLE,
         verbs::REVIEW_BATCH_DELIVER,
         verbs::UPLOAD,
+        verbs::UPLOAD_CHUNK,
         verbs::COPY,
         verbs::EXPORT,
         verbs::VERSION_ARCHIVE,

@@ -1925,6 +1925,27 @@ impl JournalEngine {
             .any(|name| self.files.exists(&name.on_disk()).unwrap_or(false))
     }
 
+    /// Fallible variant of [`Self::has_large_copy_in_folder`] for staging/finish: propagates stat
+    /// I/O errors instead of swallowing them as `false`.
+    pub(super) fn has_large_copy_in_folder_checked(
+        &self,
+        hash: &BlobHash,
+    ) -> Result<bool, Refusal> {
+        let Some(entry) = self.large_entry(hash) else {
+            return Ok(false);
+        };
+        for name in entry.copies.iter().filter_map(|copy| copy.file) {
+            if self
+                .files
+                .exists(&name.on_disk())
+                .map_err(|e| crate::files::io("check a file", e))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The hashes of the large files the list names.
     pub(super) fn large_listed(&self) -> Vec<BlobHash> {
         let head = hold(&self.head);

@@ -222,15 +222,100 @@ fn large_artifact_uploads_reach_the_gate_once_with_the_original_bytes() {
     }
 }
 
+/// Base64 stays the form's string, however large and whatever card holds it. A card that is no byte handle, and a
+/// field of the same name in another verb, are left as the program wrote them.
+#[test]
+fn large_base64_reaches_the_form_as_text() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let (result, calls) = ran(
+        r#"const bytes = new Uint8Array(1_200_000);
+        for (let i = 0;
+            i < 256; i++) bytes[i] = i * 7;
+        for (let at = 256;
+            at < bytes.length; at *= 2) bytes.copyWithin(at, 0, at);
+        const card = await toBase64(bytes);
+        const text = "AP+A".repeat(1 << 19);
+        const file = Object.freeze({name:"file.bin", bytes_b64:text});
+        await pages.create(file);
+        await oneiron.artifacts.upload({name:"card", bytes_b64:card});
+        await oneiron.artifacts.upload_chunk({offset:0, bytes_b64:text});
+        let decodedOffset = 0;
+        for await (const part of chunks(card, {bytes:800_000})) {
+            await oneiron.artifacts.upload_chunk({offset:decodedOffset, bytes_b64:part});
+            decodedOffset += (part.bytes / 4) * 3;
+        }
+        await oneiron.artifacts.upload_chunk({bytes_b64:"AP+A", finish:true});
+        await oneiron.artifacts.upload_chunk({bytes_b64:null, cancel:true});
+        await oneiron.example.keep({bytes_b64:{handle:"row"}});
+        finish(file.bytes_b64 === text);"#,
+        |_, _| json!(null),
+    );
+    assert_eq!(result, Ok(json!(true)));
+    let text = "AP+A".repeat(1 << 19);
+    let bytes: Vec<u8> = (0..1_200_000_u32).map(|i| (i * 7) as u8).collect();
+    let card = STANDARD.encode(bytes);
+    let sent = |n: usize| calls[n].1["bytes_b64"].as_str().unwrap();
+    assert!(calls[0].0 == "artifacts.upload" && sent(0) == text);
+    assert!(calls[1].0 == "artifacts.upload" && sent(1) == card);
+    assert!(calls[2].0 == "artifacts.upload_chunk" && sent(2) == text);
+    assert!(calls[3].0 == "artifacts.upload_chunk" && sent(3) == &card[..800_000]);
+    assert!(calls[4].0 == "artifacts.upload_chunk" && sent(4) == &card[800_000..]);
+    assert_eq!(calls[4].1["offset"], 600_000);
+    assert_eq!(calls[5].1, json!({"bytes_b64": "AP+A", "finish": true}));
+    assert_eq!(calls[6].1, json!({"bytes_b64": null, "cancel": true}));
+    assert_eq!(calls[7].1, json!({"bytes_b64": {"handle": "row"}}));
+    assert_eq!(calls.len(), 8);
+}
+
+#[test]
+fn large_upload_chunks_reach_the_gate_with_the_original_bytes() {
+    let (result, calls) = ran(
+        r#"const bytes = new Uint8Array(1_200_000);
+        for (let i = 0;
+            i < 256; i++) bytes[i] = i * 7;
+        for (let at = 256;
+            at < bytes.length; at *= 2) bytes.copyWithin(at, 0, at);
+        const send = (offset, bytes) => oneiron.artifacts.upload_chunk({offset, bytes});
+        await send(0, bytes);
+        await send(1, Array.from(bytes.subarray(0, 200 << 10)));
+        await send(2, new Array(bytes.length).fill(247));
+        for await (const part of chunks(await store(bytes), {bytes:700_000}))
+            await send(part.start, part);
+        finish(true);"#,
+        |_, _| json!(null),
+    );
+    assert_eq!(result, Ok(json!(true)));
+    let bytes: Vec<u8> = (0..1_200_000_u32).map(|i| (i * 7) as u8).collect();
+    let (first, second) = bytes.split_at(700_000);
+    let expected = [
+        (0, &bytes[..]),
+        (1, &bytes[..200 << 10]),
+        (2, &[247; 1_200_000]),
+        (0, first),
+        (700_000, second),
+    ];
+    assert_eq!(calls.len(), expected.len());
+    for ((verb, args), (offset, bytes)) in calls.iter().zip(expected) {
+        assert_eq!(verb, "artifacts.upload_chunk");
+        assert_eq!(args["offset"], offset);
+        let sent = args["bytes"].as_array().unwrap();
+        assert!(sent.len() == bytes.len() && sent.iter().zip(bytes).all(|(n, b)| n == b));
+    }
+}
+
 #[test]
 fn streaming_a_byte_array_never_truncates_invalid_entries() {
-    let js = guest(
-        r#"const bytes = new Array(318492).fill(0);
-        bytes[123] = 256;
-        await pages.create({bytes});"#,
-    );
-    let text = trapped(js, None);
-    assert!(text.contains("0..255"), "{text}");
+    for entry in ["256", "-1", "1.5", "'5'", "null", "undefined", "NaN"] {
+        let js = guest(&format!(
+            "const bytes = new Array(318492).fill(0);
+            bytes[123] = {entry};
+            await pages.create({{bytes}});"
+        ));
+        let text = trapped(js, None);
+        assert!(text.contains("bytes[123]"), "{entry}: {text}");
+        assert!(text.contains("0..255"), "{entry}: {text}");
+    }
 }
 
 #[test]
@@ -363,8 +448,9 @@ fn cm3_fenced_js_deep_recursion_is_catchable_and_traps_always_have_text() {
         b"InternalError: stack overflow"
     );
 
-    let text = trapped(guest(&" ".repeat((1 << 20) + 1)), None);
+    let text = trapped(guest(&" ".repeat((4 << 20) + 1)), None);
     assert!(text.contains("oversize guest source"), "{text}");
+    assert!(text.contains("4 MiB limit"), "{text}");
     let expired = guest("for (;;) {}");
     let text = core_pack_api::runner::with_run_deadline(0, || trapped(expired, None));
     assert!(text.contains("deadline"), "{text}");

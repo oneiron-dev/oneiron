@@ -2,9 +2,10 @@
 //! single-POST server (`mcp-loopback-post-at-one-address`): serves static protected-resource
 //! metadata on `GET` at its standard address, enforces per-request admission and transport rules
 //! on `POST` at the configured endpoint (serving both `2026-07-28` and old-style `initialize`
-//! clients), and wraps only host-supplied loopback TCP listeners with per-request
-//! `talk.lead.defaults` (`mcp.http_*`) limits. No automatic bind, login service, token minting,
-//! session id, SSE stream, or credential caching lives here.
+//! clients), takes binary artifact uploads at `/media/v1/artifacts` and `/media/v1/uploads`, and
+//! wraps only host-supplied loopback TCP listeners with per-request `talk.lead.defaults`
+//! (`mcp.http_*`) limits. No automatic bind, login service, token minting, session id, SSE stream,
+//! or credential caching lives here.
 
 mod access;
 pub mod books;
@@ -14,8 +15,9 @@ mod routes;
 
 pub use access::{Access, Resource, Seat, Token};
 pub use media::{
-    DEFAULT_MEDIA_CACHE_VERSION, MEDIA_ARTIFACTS_PREFIX, MediaError, MediaFormat, MediaRequest,
-    MediaResolver, MediaVariant, ResolvedMedia, canonical_etag, canonical_etag_parts,
+    DEFAULT_MEDIA_CACHE_VERSION, MAX_MEDIA_UPLOAD_BYTES, MEDIA_ARTIFACTS_PREFIX,
+    MEDIA_ARTIFACTS_UPLOAD_PATH, MEDIA_UPLOADS_PATH, MEDIA_UPLOADS_PREFIX, MediaError, MediaFormat,
+    MediaRequest, MediaResolver, MediaVariant, ResolvedMedia, canonical_etag, canonical_etag_parts,
     canonical_etag_parts_versioned,
 };
 pub use post::{
@@ -36,6 +38,26 @@ pub struct Request<'a> {
     pub target: &'a str,
     pub headers: &'a [(&'a str, &'a str)],
     pub body: &'a str,
+}
+
+/// One incoming HTTP request whose body is raw bytes: what a binary upload route is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WireRequest<'a> {
+    pub method: &'a str,
+    pub target: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub body: &'a [u8],
+}
+
+impl<'a> From<Request<'a>> for WireRequest<'a> {
+    fn from(request: Request<'a>) -> Self {
+        Self {
+            method: request.method,
+            target: request.target,
+            headers: request.headers,
+            body: request.body.as_bytes(),
+        }
+    }
 }
 
 /// One outgoing HTTP response: status code, wire headers, and text body.
@@ -109,6 +131,18 @@ pub fn handle(
 pub fn handle_wire(
     host: &Resource,
     request: Request<'_>,
+    now: u64,
+    access: &mut dyn Access,
+) -> WireResponse {
+    handle_wire_bytes(host, request.into(), now, access)
+}
+
+/// Like [`handle_wire`], for a request whose body need not be UTF-8: the binary upload routes
+/// (`POST /media/v1/artifacts`, `POST /media/v1/uploads`, `PATCH /media/v1/uploads/<id>`) take its
+/// bytes as they are. Every other route refuses a body that is not UTF-8.
+pub fn handle_wire_bytes(
+    host: &Resource,
+    request: WireRequest<'_>,
     now: u64,
     access: &mut dyn Access,
 ) -> WireResponse {

@@ -20,6 +20,8 @@ core-rows = { workspace = true }
 core-secret = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The SHA-256 of an upload, counted as its bytes come: core-secret's release, already in the lock.
+sha2 = { version = "=0.11.0", default-features = false }
 # Records and pages are compressed before they are sealed (`store.compression`): the crate that `host-node`
 # already links, and its dictionary builder (C sources of the same crate, no crate more): a file of many
 # compressed pages trains one dictionary from its own pages.

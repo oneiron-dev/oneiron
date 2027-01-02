@@ -148,3 +148,30 @@ fn japanese_hint_overrides_a_loaded_chinese_dictionary() {
         }
     }
 }
+
+#[test]
+fn the_class_of_an_ascii_char_is_the_one_its_script_gives() {
+    use unicode_script::{Script, UnicodeScript};
+    for c in (0..128u8).map(char::from) {
+        let expected = match c.script() {
+            Script::Latin => ScriptClass::Latin,
+            Script::Common => ScriptClass::Common,
+            other => panic!("{c:?} is of the script {other:?}"),
+        };
+        assert_eq!(ScriptClass::from_char(c), expected, "{c:?}");
+    }
+}
+
+#[test]
+fn ascii_casefold_crlf_remap_matches_grapheme_boundaries_at_every_byte() {
+    use leaf_analyzer::analyzer::manifest::NormalizationPolicy;
+    use leaf_analyzer::analyzer::normalize::normalize_with_offset_map;
+    let policy = NormalizationPolicy::default();
+    let norm = normalize_with_offset_map("AB\r\nCD", &policy);
+    assert_eq!(norm.as_str(), "ab\r\ncd");
+    // Byte 3 lies inside the single CRLF grapheme [2, 4): remap rounds down to 2, remap_end rounds up to 4.
+    assert_eq!((norm.remap(3), norm.remap_end(3)), (2, 4));
+    for off in [0u32, 1, 2, 4, 5, 6] {
+        assert_eq!((norm.remap(off), norm.remap_end(off)), (off, off));
+    }
+}

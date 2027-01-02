@@ -9,9 +9,10 @@
 use crate::{Carriage, Gate, Handed, MachineId, Pass, ReceiveReport, Run, Times, frame};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_gate::receive::{AskSender, Outgoing};
+use core_gate::receive::{AskSender, HeldByPeer, JudgedBy, Outgoing, RetentionMark};
 use core_replica::path::Port;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Give a newly met peer a short first turn even on a modest copy. A large
@@ -32,6 +33,9 @@ pub(super) const PATIENCE: usize = 6;
 /// The longest such wait, in first waits ([`crate::Carriage::longest_pause_ms`]). They double each time a pass begins
 /// again, until one is applied: a path that is slow for a lot is then given the time it takes.
 const LONGEST_LOT_WAIT: u64 = 60;
+
+/// A hand-over whose end is not in is taken to go on for so long after its newest unit came.
+const STILL_COMES: Duration = Duration::from_secs(5);
 
 /// The changes of a few commits: at most this many rows cross, each way, also in a turn that yields to a
 /// line at the door, and also before the word for the hand-over before them. Half a lot:
@@ -118,6 +122,8 @@ impl Flight {
 pub(super) struct Sending {
     plan: Outgoing,
     sent: usize,
+    /// The turn before this one sent the first slice of the pass, and it was a short one.
+    starts: bool,
     began: Instant,
     flight: Flight,
     /// The other machine refused units of this pass, which is in `Handed::flying` only once all of it left.
@@ -141,13 +147,15 @@ impl Sending {
     ) -> Option<Vec<Vec<u8>>> {
         let mut units = Vec::new();
         for _ in 0..LOOKS_A_LOT {
-            let before = self.plan.cursor();
+            let before = self.plan.place();
             let more = self.plan.next_lot(gate, now, most - units.len(), room)?;
             let bytes: usize = more.iter().map(Vec::len).sum();
             if bytes > room && !units.is_empty() {
                 // The first unit of a look is given whatever its size. This one begins the next lot: it is looked
                 // up again there and not kept till then, because its row may be erased meanwhile.
-                self.plan = gate.outgoing_from_cursor(peer, now, before?).ok()?;
+                let mut again = gate.outgoing_from_cursor(peer, now, before?).ok()?;
+                again.go_on_from(&mut self.plan);
+                self.plan = again;
                 break;
             }
             room = room.saturating_sub(bytes);
@@ -166,6 +174,12 @@ pub(super) struct Part {
     pub(super) at: u64,
     began: Instant,
     wants: Id,
+    /// What a cut's units were judged by.
+    by: Option<Arc<JudgedBy>>,
+    /// Whether this pass is a full scan, a feed delta, or a `Beyond` upgrade.
+    kind: crate::PassKind,
+    /// Receiver [`RetentionMark`] required for this pass when `Beyond` skipped held rows.
+    beyond_requires: Option<RetentionMark>,
     pub(super) left_out: usize,
     pub(super) finished: bool,
     pub(super) units: Vec<Vec<u8>>,
@@ -214,7 +228,13 @@ impl Handed {
         };
         self.sent = Some(end.at);
         self.again_at = now.authority.0.saturating_add(self.again_ms);
-        self.flying.insert(end.at, (Some(end.wants), end.owes()));
+        let flown = crate::Flown {
+            wants: Some(end.wants),
+            owes: end.owes(),
+            by: end.by,
+            kind: end.kind,
+        };
+        self.flying.insert(end.at, flown);
         while self.flying.len() > crate::FLYING_KEPT {
             self.flying.pop_first();
         }
@@ -222,14 +242,59 @@ impl Handed {
 
     /// Only a word for a finished send can advance the base. In particular,
     /// an answer arriving during a retry makes the rest of that retry moot.
-    pub(super) fn accept_applied(&mut self, at: u64) -> bool {
+    ///
+    /// R2-01 retention continuity invariant:
+    /// - `Full`: establishes `(applied_by, applied_retained)` only when clean and the receiver
+    ///   confirmed a consistent `RetentionMark` across the entire pass.
+    /// - `Changes`: NEVER establishes a new baseline when `applied_retained` is absent (e.g. after
+    ///   relink), and NEVER replaces `applied_retained` with a different mark; any mismatch clears
+    ///   `applied_by` / `applied_retained` so future upgrades run a full pass.
+    /// - `Beyond(req)`: advances `applied_by` only when clean and the receiver confirmed `Some(req)`.
+    pub(super) fn accept_applied(&mut self, at: u64, retained: Option<RetentionMark>) -> bool {
         if self.applied >= Some(at) {
             return false;
         }
-        let Some(&(wants, owes)) = self.flying.get(&at) else {
+        let Some(flown) = self.flying.remove(&at) else {
             return false;
         };
-        (self.applied, self.applied_wants, self.applied_owes) = (Some(at), wants, owes);
+        self.applied = Some(at);
+        (self.applied_wants, self.applied_owes) = (flown.wants, flown.owes);
+        let clean = flown.owes.is_none();
+        match flown.kind {
+            crate::PassKind::Full => {
+                if clean
+                    && flown.by.is_some()
+                    && let Some(mark) = retained
+                {
+                    self.applied_by = flown.by;
+                    self.applied_retained = Some(mark);
+                } else {
+                    self.applied_by = None;
+                    self.applied_retained = None;
+                }
+            }
+            crate::PassKind::Changes => {
+                if clean
+                    && self.applied_retained.is_some()
+                    && retained == self.applied_retained
+                    && flown.by.is_some()
+                {
+                    self.applied_by = flown.by;
+                } else {
+                    self.applied_by = None;
+                    self.applied_retained = None;
+                }
+            }
+            crate::PassKind::Beyond(required) => {
+                if clean && flown.by.is_some() && retained == Some(required) {
+                    self.applied_by = flown.by;
+                    self.applied_retained = Some(required);
+                } else {
+                    self.applied_by = None;
+                    self.applied_retained = None;
+                }
+            }
+        }
         self.flying.retain(|commit, _| *commit > at);
         self.clear_start(at);
         if self
@@ -264,10 +329,30 @@ impl Handed {
         if let Some(lot) = self.sending.as_mut().filter(|lot| lot.plan.commit() == at) {
             lot.refused = true;
         }
-        if let Some((_, owes)) = self.flying.get_mut(&at) {
-            *owes = Some(crate::REFUSED_OWES);
+        if let Some(flown) = self.flying.get_mut(&at) {
+            flown.owes = Some(crate::REFUSED_OWES);
         } else if self.applied == Some(at) {
             self.applied_owes = Some(crate::REFUSED_OWES);
+        }
+    }
+
+    /// Receiver reported its [`RetentionMark`] no longer matches a `Beyond` handover (e.g. after a
+    /// local RP-7 eviction): clear cached held state and retry immediately with a full pass.
+    pub(super) fn beyond_stale(&mut self, at: u64) {
+        self.applied_by = None;
+        self.applied_retained = None;
+        self.flying.remove(&at);
+        self.flying.values_mut().for_each(|flown| flown.by = None);
+        if self
+            .sending
+            .as_ref()
+            .is_some_and(|lot| lot.plan.commit() == at)
+        {
+            self.sending = None;
+        }
+        if self.sent == Some(at) {
+            self.sent = None;
+            self.again_at = 0;
         }
     }
 
@@ -292,6 +377,26 @@ impl Handed {
         self.applied = Some(part.at);
         self.applied_wants = Some(part.wants);
         self.applied_owes = part.owes();
+        match part.kind {
+            crate::PassKind::Full => {
+                // An unacknowledged empty Full pass receives no receiver RetentionMark; never
+                // carry forward an earlier baseline mark.
+                self.applied_by = None;
+                self.applied_retained = None;
+            }
+            crate::PassKind::Changes => {
+                if self.applied_retained.is_some() && part.owes().is_none() {
+                    self.applied_by.clone_from(&part.by);
+                } else {
+                    self.applied_by = None;
+                    self.applied_retained = None;
+                }
+            }
+            crate::PassKind::Beyond(_) => {
+                self.applied_by = None;
+                self.applied_retained = None;
+            }
+        }
         self.flying.retain(|at, _| *at > part.at);
         self.retry_at = 0;
         if part.left_out == 0 {
@@ -316,6 +421,10 @@ impl Handed {
         self.pause_ms = 0;
         self.retry_at = 0;
         self.slow = 0;
+        // An older copy may link again behind the same key: what it holds of the hand-over before is not built on.
+        self.applied_by = None;
+        self.applied_retained = None;
+        self.flying.values_mut().for_each(|flown| flown.by = None);
         self.relinked = true;
     }
 
@@ -363,7 +472,7 @@ impl Handed {
     pub(super) fn starting(&self) -> bool {
         self.sending
             .as_ref()
-            .is_some_and(|s| s.sent > 0 && s.sent <= FIRST && s.next_try() == 0)
+            .is_some_and(|s| s.starts && s.next_try() == 0)
     }
 
     fn note_pass(&self, peer: MachineId, pass: Pass, passes: &mut Vec<(MachineId, Pass)>) {
@@ -381,10 +490,19 @@ impl Handed {
     fn plan(&mut self, gate: &Gate, peer: MachineId, now: Times) -> Option<Outgoing> {
         let base = self.applied.zip(self.applied_wants);
         let owes = self.applied_owes;
+        let held =
+            self.applied_by
+                .clone()
+                .zip(self.applied_retained)
+                .map(|(judged_by, retained)| HeldByPeer {
+                    judged_by,
+                    retained,
+                });
         let start = self
             .announcing(gate.seq())
             .then_some(|at| self.start(peer, at));
-        gate.outgoing_with_start(peer, now, base, owes, start).ok()
+        gate.outgoing_beyond(peer, now, base, owes, held.as_ref(), start)
+            .ok()
     }
 
     /// Begins the next pass at the last applied base.
@@ -422,11 +540,18 @@ impl Handed {
         if !all.units.is_empty() && self.announcing(gate.seq()) {
             self.start(peer, gate.seq());
         }
+        let kind = match &all.pass {
+            Pass::Full { .. } => crate::PassKind::Full,
+            Pass::Changes { .. } => crate::PassKind::Changes,
+        };
         self.note_pass(peer, all.pass, passes);
         Part {
             at: gate.seq(),
             began,
             wants: all.wants,
+            by: None,
+            kind,
+            beyond_requires: None,
             left_out: all.left_out,
             finished: true,
             units: all.units,
@@ -464,6 +589,7 @@ impl Handed {
                 Sending {
                     plan,
                     sent: 0,
+                    starts: false,
                     began,
                     flight: Flight::new(wait_ms),
                     refused: false,
@@ -483,16 +609,26 @@ impl Handed {
             self.sending = Some(Sending {
                 plan,
                 sent: 0,
+                starts: false,
                 began,
                 refused: false,
                 ..lot
             });
             return None;
         };
+        let beyond_requires = lot.plan.beyond_requires();
+        let kind = match (beyond_requires, lot.plan.pass()) {
+            (Some(req), _) => crate::PassKind::Beyond(req),
+            (None, Pass::Full { .. }) => crate::PassKind::Full,
+            (None, Pass::Changes { .. }) => crate::PassKind::Changes,
+        };
         let part = Part {
             at: lot.plan.commit(),
             began: lot.began,
             wants: lot.plan.wants(),
+            by: Some(lot.plan.judged_by().clone()),
+            kind,
+            beyond_requires,
             left_out: lot.plan.left_out(),
             finished: lot.plan.finished(),
             units,
@@ -502,6 +638,8 @@ impl Handed {
         // A pass that left in one slice is a hand-over like any other: its word is waited for in `Handed::sent`.
         if !part.finished || part.offset > 0 {
             lot.sent += part.units.len();
+            // A pass that looks at many rows and sends few is not starting for all of its turns.
+            lot.starts = part.offset == 0 && (1..=FIRST).contains(&lot.sent);
             if part.has_frames() {
                 lot.flight.leaves((part.at, lot.sent), moment);
             }
@@ -513,11 +651,12 @@ impl Handed {
 
 impl Part {
     pub(super) fn empty_pass(&self) -> bool {
-        self.finished && self.offset == 0 && self.units.is_empty()
+        self.beyond_requires.is_none() && self.finished && self.offset == 0 && self.units.is_empty()
     }
 
     pub(super) fn starts_lot(&self) -> bool {
-        self.offset == 0 && !self.units.is_empty()
+        self.offset == 0
+            && (!self.units.is_empty() || (self.finished && self.beyond_requires.is_some()))
     }
 
     /// Why the other machine is owed the whole vault again once it applied this pass, when it is.
@@ -530,25 +669,39 @@ impl Part {
     }
 
     pub(super) fn has_frames(&self) -> bool {
-        !self.units.is_empty() || (self.offset > 0 && self.finished)
+        !self.units.is_empty()
+            || (self.offset > 0 && self.finished)
+            || (self.offset == 0 && self.finished && self.beyond_requires.is_some())
     }
 
     fn frames(&self) -> Vec<Vec<u8>> {
+        if !self.has_frames() {
+            return Vec::new();
+        }
+        let beyond = (self.offset == 0)
+            .then_some(self.beyond_requires)
+            .flatten()
+            .map(|mark| frame::beyond(self.at, mark));
         if self.offset == 0 {
-            if self.units.is_empty() {
+            if self.units.is_empty() && beyond.is_none() {
                 return Vec::new();
             }
             if self.finished {
-                return std::iter::once(frame::commit(frame::AT, self.at))
+                return beyond
+                    .into_iter()
+                    .chain(std::iter::once(frame::commit(frame::AT, self.at)))
                     .chain(self.units.iter().map(|unit| frame::of(frame::UNIT, unit)))
                     .collect();
             }
         }
-        let mut frames: Vec<_> = self
-            .units
-            .iter()
-            .enumerate()
-            .map(|(i, unit)| numbered(frame::PART, self.at, self.offset + i, unit))
+        let mut frames: Vec<_> = beyond
+            .into_iter()
+            .chain(
+                self.units
+                    .iter()
+                    .enumerate()
+                    .map(|(i, unit)| numbered(frame::PART, self.at, self.offset + i, unit)),
+            )
             .collect();
         if self.finished {
             frames.push(numbered(
@@ -596,7 +749,7 @@ pub(super) fn few_of(arrived: Vec<Message>) -> (Vec<Message>, Vec<Message>) {
     for (from, message) in &arrived {
         *units.entry(*from).or_default() += match message.first() {
             _ if is_word(message) => 0,
-            Some(&frame::AT) => 0,
+            Some(&(frame::AT | frame::BEYOND)) => 0,
             Some(&(frame::PART | frame::END | frame::ASK | frame::PIECE)) => FEW + 1,
             _ => 1,
         };
@@ -610,7 +763,7 @@ pub(super) fn few_of(arrived: Vec<Message>) -> (Vec<Message>, Vec<Message>) {
 pub(super) fn is_word(message: &[u8]) -> bool {
     matches!(
         message.first(),
-        Some(&(frame::APPLIED | frame::LOT_APPLIED | frame::REFUSED))
+        Some(&(frame::APPLIED | frame::LOT_APPLIED | frame::REFUSED | frame::BEYOND_STALE))
     )
 }
 
@@ -679,17 +832,28 @@ pub(super) fn is_piece(message: &[u8]) -> bool {
 /// How far the hand-over that each machine sends in lots came. What came of it in a turn is a run of that turn, so no
 /// unit is kept here for the next.
 #[derive(Default)]
-pub(super) struct Incoming(BTreeMap<MachineId, Cut>);
+pub(super) struct Incoming {
+    cuts: BTreeMap<MachineId, Cut>,
+    /// Pending `BEYOND(at, mark)` frame awaiting the immediately following `AT(at)` or `PART(at, 0)`.
+    pending_beyond: BTreeMap<MachineId, (u64, RetentionMark)>,
+}
 
 #[derive(Default)]
 struct Cut {
     at: u64,
     received: usize,
     units: Vec<Vec<u8>>,
+    /// When its newest unit came.
+    came_at: Option<Instant>,
     /// Its end is in.
     finished: bool,
     /// The Gate took or knew a unit of it, or refused one for good.
     handled: bool,
+    /// Required receiver [`RetentionMark`] when this split cut is a `Beyond` handover.
+    beyond: Option<RetentionMark>,
+    /// Receiver [`RetentionMark`] sampled when the first lot of this split pass started.
+    /// Latched as `Some(None)` if any read fault or mid-pass eviction/replacement occurs.
+    start_mark: Option<Option<RetentionMark>>,
 }
 
 impl Cut {
@@ -699,13 +863,38 @@ impl Cut {
             at: Some(self.at),
             units: std::mem::take(&mut self.units),
             split: true,
+            beyond: self.beyond,
+            start_mark: None,
         }
     }
 }
 
 impl Incoming {
+    /// True while more of a hand-over is on its way: its end is not in, and something of it came a moment ago.
+    pub(super) fn goes_on_now(&self) -> bool {
+        let lately = |cut: &Cut| cut.came_at.is_some_and(|at| at.elapsed() < STILL_COMES);
+        self.cuts.values().any(|cut| !cut.finished && lately(cut))
+    }
+
+    pub(super) fn note_beyond(&mut self, from: MachineId, at: u64, mark: RetentionMark) {
+        self.pending_beyond.insert(from, (at, mark));
+    }
+
+    pub(super) fn take_beyond(&mut self, from: MachineId, at: u64) -> Option<RetentionMark> {
+        let matched = self
+            .pending_beyond
+            .get(&from)
+            .is_some_and(|(commit, _)| *commit == at);
+        if matched {
+            self.pending_beyond.remove(&from).map(|(_, mark)| mark)
+        } else {
+            self.pending_beyond.remove(&from);
+            None
+        }
+    }
+
     pub(super) fn discard(&mut self, from: MachineId) {
-        self.0.remove(&from);
+        self.cuts.remove(&from);
     }
 
     pub(super) fn push(&mut self, from: MachineId, rest: &[u8]) {
@@ -714,25 +903,28 @@ impl Incoming {
             return;
         };
         if offset == 0 {
+            let beyond = self.take_beyond(from, at);
             let cut = Cut {
                 at,
+                beyond,
                 ..Cut::default()
             };
-            self.0.insert(from, cut);
+            self.cuts.insert(from, cut);
         }
-        if let Some(cut) = self.0.get_mut(&from)
+        if let Some(cut) = self.cuts.get_mut(&from)
             && !cut.finished
             && (cut.at, cut.received) == (at, offset)
         {
             cut.units.push(unit.to_vec());
             cut.received += 1;
+            cut.came_at = Some(Instant::now());
         } else {
             self.discard(from);
         }
     }
 
     pub(super) fn end(&mut self, from: MachineId, rest: &[u8]) -> Option<Run> {
-        let cut = self.0.get_mut(&from)?;
+        let cut = self.cuts.get_mut(&from)?;
         if !cut.finished
             && matches!(position(rest), Some((at, total, [])) if (at, total) == (cut.at, cut.received))
         {
@@ -745,12 +937,15 @@ impl Incoming {
 
     /// The lots that came of the hand-overs whose end is not in: one run a machine.
     pub(super) fn lots(&mut self) -> Vec<Run> {
-        let came = self.0.iter_mut().filter(|(_, cut)| !cut.units.is_empty());
+        let came = self
+            .cuts
+            .iter_mut()
+            .filter(|(_, cut)| !cut.units.is_empty());
         came.map(|(from, cut)| cut.lot(*from)).collect()
     }
 
     fn cut_of(&self, run: &Run) -> Option<&Cut> {
-        let cut = self.0.get(&run.from)?;
+        let cut = self.cuts.get(&run.from)?;
         (run.split && run.at == Some(cut.at)).then_some(cut)
     }
 
@@ -762,7 +957,7 @@ impl Incoming {
 
     /// Whether the Gate handled a unit of the hand-over that `run` is of by now; `handled` says it of the run alone.
     pub(super) fn handled(&mut self, run: &Run, handled: bool) -> bool {
-        match self.0.get_mut(&run.from) {
+        match self.cuts.get_mut(&run.from) {
             Some(cut) if run.split && run.at == Some(cut.at) => {
                 cut.handled |= handled;
                 cut.handled
@@ -773,6 +968,7 @@ impl Incoming {
 
     /// The word its sender is owed for `run` once no row of its hand-over waits here. A lot is named by its end, so
     /// this speaks for every lot that came.
+    #[cfg(test)]
     pub(super) fn word(&self, run: &Run) -> Option<Vec<u8>> {
         let at = run.at?;
         if run.split {
@@ -782,6 +978,73 @@ impl Incoming {
             }
         }
         Some(frame::commit(frame::APPLIED, at))
+    }
+
+    /// Records the receiver's initial [`RetentionMark`] when the first lot of a split handover
+    /// enters `take_in` (R2-01 split-pass continuity).
+    pub(super) fn note_start_mark(&mut self, run: &Run, mark: Option<RetentionMark>) {
+        if let Some(cut) = self.cuts.get_mut(&run.from)
+            && run.split
+            && run.at == Some(cut.at)
+            && cut.start_mark.is_none()
+        {
+            cut.start_mark = Some(mark);
+        }
+    }
+
+    /// Checks whether the receiver's [`RetentionMark`] remained valid and identical from the start
+    /// of this handover (first lot for split passes, first entry for unsplit/waiting runs) through
+    /// `mark_after`. Returns `Some(m)` only when continuity held with zero faults or evictions.
+    pub(super) fn observe_mark(
+        &mut self,
+        run: &Run,
+        mark_before: Option<RetentionMark>,
+        mark_after: Option<RetentionMark>,
+    ) -> Option<RetentionMark> {
+        let consistent = mark_before.filter(|m| mark_after == Some(*m));
+        if let Some(cut) = self.cuts.get_mut(&run.from)
+            && run.split
+            && run.at == Some(cut.at)
+        {
+            let expected = cut.start_mark.flatten();
+            let still_ok = expected.filter(|m| consistent == Some(*m));
+            if still_ok.is_none() {
+                cut.start_mark = Some(None);
+            }
+            return still_ok;
+        }
+        consistent
+    }
+
+    /// Final or intermediate words owed to the sender (R2-04 bidirectional compatibility):
+    /// - Intermediate split lot: `[LOT_APPLIED(at, received)]`
+    /// - Finished with continuous retention mark `Some(mark)`: `[49-byte APPLIED(at, mark), 8-byte APPLIED(at)]`
+    ///   (M3 senders consume the 49-byte frame and ignore the duplicate 8-byte ack; legacy senders
+    ///   silently ignore the 49-byte frame under `frame::APPLIED` and advance on the 8-byte ack!)
+    /// - Finished without verified retention mark (`None`): `[8-byte APPLIED(at)]` only.
+    pub(super) fn words_retained(
+        &self,
+        run: &Run,
+        retained: Option<RetentionMark>,
+    ) -> Vec<Vec<u8>> {
+        let Some(at) = run.at else {
+            return Vec::new();
+        };
+        if run.split {
+            let Some(cut) = self.cut_of(run) else {
+                return Vec::new();
+            };
+            if !cut.finished {
+                return vec![numbered(frame::LOT_APPLIED, at, cut.received, &[])];
+            }
+        }
+        match retained {
+            Some(mark) => vec![
+                frame::applied_retained(at, mark),
+                frame::commit(frame::APPLIED, at),
+            ],
+            None => vec![frame::commit(frame::APPLIED, at)],
+        }
     }
 }
 
@@ -835,6 +1098,7 @@ mod tests {
             let mut pass = Sending {
                 plan: gate.outgoing(peer, now, None, None).unwrap(),
                 sent: 0,
+                starts: false,
                 began: Instant::now(),
                 flight: Flight::new(1),
                 refused: false,
@@ -943,7 +1207,7 @@ mod tests {
                     };
                     prop_assert_eq!(incoming.word(&run), Some(word));
                 }
-                prop_assert!(incoming.0.values().all(|cut| cut.units.is_empty()));
+                prop_assert!(incoming.cuts.values().all(|cut| cut.units.is_empty()));
                 prop_assert!(!carried || sent == 0 || given == (cut, sent));
                 if ends {
                     (cut, sent, carried) = (cut + 1, 0, true);
@@ -952,5 +1216,210 @@ mod tests {
             Ok(())
         });
         held.unwrap();
+    }
+    fn sample_judged() -> (MachineId, Times, Arc<JudgedBy>) {
+        let mut owner = proofs_host::Vault::open(Default::default());
+        let mut copy = owner.pair_a_second_machine();
+        owner.give_a_full_copy(&mut copy);
+        let peer = MachineId(copy.host().gate().machine());
+        let now = owner.machine.opening().clock.now();
+        let judged = owner
+            .host()
+            .gate()
+            .outgoing(peer, now, None, None)
+            .unwrap()
+            .judged_by()
+            .clone();
+        (peer, now, judged)
+    }
+
+    #[test]
+    fn r2_01_delta_never_replaces_retention_mark_and_split_eviction_clears_mark() {
+        use core_base::fingerprint::{Id, Purpose};
+
+        let p = Purpose::new("test.r2_01");
+        let (peer, now, judged) = sample_judged();
+        let m0 = RetentionMark {
+            boot: Id::of(p, &[b"boot-a"]),
+            evictions: 0,
+        };
+        let m1 = RetentionMark {
+            boot: Id::of(p, &[b"boot-a"]),
+            evictions: 1,
+        };
+        let wants = Id::of(p, &[b"wants-follow"]);
+        let carriage = crate::Carriage::default();
+        let make_part = |at: u64, kind: crate::PassKind| Part {
+            at,
+            began: Instant::now(),
+            wants,
+            by: Some(judged.clone()),
+            kind,
+            beyond_requires: match kind {
+                crate::PassKind::Beyond(req) => Some(req),
+                _ => None,
+            },
+            left_out: 0,
+            finished: true,
+            units: vec![vec![1]],
+            offset: 0,
+            refused: false,
+        };
+
+        // 1) Full pass establishes baseline (boot-a, 0).
+        let mut h = Handed::default();
+        h.note_sent(
+            make_part(10, crate::PassKind::Full),
+            Ack::Current,
+            now,
+            carriage,
+        );
+        assert!(h.accept_applied(10, Some(m0)));
+        assert_eq!(h.applied_retained, Some(m0));
+        assert!(h.applied_by.is_some());
+
+        // 2) Ordinary Changes delta after receiver eviction reports (boot-a, 1):
+        //    MUST clear applied_by/applied_retained rather than replacing m0 with m1!
+        h.note_sent(
+            make_part(11, crate::PassKind::Changes),
+            Ack::Current,
+            now,
+            carriage,
+        );
+        assert!(h.accept_applied(11, Some(m1)));
+        assert_eq!(
+            h.applied_retained, None,
+            "delta must never overwrite baseline with new mark"
+        );
+        assert!(h.applied_by.is_none());
+
+        // 3) After loss of baseline (e.g. relink), a Changes delta MUST NOT establish a new baseline.
+        h.note_sent(
+            make_part(12, crate::PassKind::Changes),
+            Ack::Current,
+            now,
+            carriage,
+        );
+        assert!(h.accept_applied(12, Some(m1)));
+        assert_eq!(
+            h.applied_retained, None,
+            "delta must never create baseline without Full"
+        );
+        assert!(h.applied_by.is_none());
+
+        // 4) Split pass with mid-pass eviction: receiver samples m0 on Lot 1, m1 on Final Lot ->
+        //    observe_mark returns None, so receiver emits ONLY plain 8-byte APPLIED (no mark).
+        let mut inc = Incoming::default();
+        inc.push(peer, &numbered(frame::PART, 20, 0, b"u0")[1..]);
+        let lot1 = inc.lots().pop().unwrap();
+        inc.note_start_mark(&lot1, Some(m0));
+        assert_eq!(inc.observe_mark(&lot1, Some(m0), Some(m0)), Some(m0));
+        inc.push(peer, &numbered(frame::PART, 20, 1, b"u1")[1..]);
+        let lot2 = inc
+            .end(peer, &numbered(frame::END, 20, 2, &[])[1..])
+            .unwrap();
+        inc.note_start_mark(&lot2, Some(m1));
+        assert_eq!(inc.observe_mark(&lot2, Some(m1), Some(m1)), None);
+        let words = inc.words_retained(&lot2, None);
+        assert_eq!(words, vec![frame::commit(frame::APPLIED, 20)]);
+    }
+
+    #[test]
+    fn r2_04_bidirectional_applied_compatibility_with_legacy_peers() {
+        use core_base::fingerprint::{Id, Purpose};
+
+        let p = Purpose::new("test.r2_04");
+        let (peer, now, judged) = sample_judged();
+        let mark = RetentionMark {
+            boot: Id::of(p, &[b"boot-compat"]),
+            evictions: 3,
+        };
+        let run = Run {
+            from: peer,
+            at: Some(42),
+            units: vec![b"u".to_vec()],
+            split: false,
+            beyond: None,
+            start_mark: Some(Some(mark)),
+        };
+        let inc = Incoming::default();
+        let words = inc.words_retained(&run, Some(mark));
+        assert_eq!(words.len(), 2, "M3 emits [49-byte APPLIED, 8-byte APPLIED]");
+        assert_eq!(words[0][0], frame::APPLIED);
+        assert_eq!(words[1][0], frame::APPLIED);
+
+        // Legacy sender parses only exact 8-byte APPLIED via frame::commit_of:
+        // Frame 0 (49 bytes) -> None (silently ignored under frame::APPLIED); Frame 1 -> Some(42)!
+        assert_eq!(frame::commit_of(&words[0][1..]), None);
+        assert_eq!(frame::commit_of(&words[1][1..]), Some(42));
+
+        // M3 sender parses Frame 0 -> Some((42, Some(mark))), then ignores duplicate Frame 1!
+        let mut h = Handed::default();
+        h.note_sent(
+            Part {
+                at: 42,
+                began: Instant::now(),
+                wants: Id::of(p, &[b"w"]),
+                by: Some(judged),
+                kind: crate::PassKind::Full,
+                beyond_requires: None,
+                left_out: 0,
+                finished: true,
+                units: vec![vec![1]],
+                offset: 0,
+                refused: false,
+            },
+            Ack::Current,
+            now,
+            crate::Carriage::default(),
+        );
+        let (c0, r0) = frame::applied_of(&words[0][1..]).unwrap();
+        assert!(h.accept_applied(c0, r0));
+        assert_eq!(h.applied, Some(42));
+        assert_eq!(h.applied_retained, Some(mark));
+        let (c1, r1) = frame::applied_of(&words[1][1..]).unwrap();
+        assert!(
+            !h.accept_applied(c1, r1),
+            "trailing 8-byte ack must be a no-op"
+        );
+        assert_eq!(h.applied_retained, Some(mark));
+    }
+
+    #[test]
+    fn r2_05_unfinished_empty_beyond_slice_sends_no_frames_and_consumes_no_flight() {
+        use core_base::fingerprint::{Id, Purpose};
+
+        let p = Purpose::new("test.r2_05");
+        let mark = RetentionMark {
+            boot: Id::of(p, &[b"boot-empty-slice"]),
+            evictions: 0,
+        };
+        let unfinished_empty = Part {
+            at: 7,
+            began: Instant::now(),
+            wants: Id::of(p, &[b"w"]),
+            by: None,
+            kind: crate::PassKind::Beyond(mark),
+            beyond_requires: Some(mark),
+            left_out: 0,
+            finished: false,
+            units: Vec::new(),
+            offset: 0,
+            refused: false,
+        };
+        assert!(!unfinished_empty.has_frames());
+        assert!(!unfinished_empty.starts_lot());
+        assert!(unfinished_empty.frames().is_empty());
+
+        let finished_empty = Part {
+            finished: true,
+            ..unfinished_empty
+        };
+        assert!(finished_empty.has_frames());
+        assert!(finished_empty.starts_lot());
+        let frames = finished_empty.frames();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0][0], frame::BEYOND);
+        assert_eq!(frames[1][0], frame::AT);
     }
 }

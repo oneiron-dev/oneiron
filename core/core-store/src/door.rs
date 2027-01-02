@@ -20,7 +20,10 @@ use crate::state::over::{BlobRows, BlobUses, Indexed, Lower, Markers};
 use crate::state::{Cursor, Filed, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
 use crate::constraints::Relaxed;
-use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, WholeView, words};
+use crate::{
+    BlobHash, BlobUploadFinished, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View,
+    WholeView, words,
+};
 use core_rows::store::RowIndex;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
@@ -161,6 +164,7 @@ impl Drop for WriteHandle {
     fn drop(&mut self) {
         let _ = self.drain_waiting();
         let _ = self.finish_beside();
+        self.inner.engine.cancel_all_blob_uploads();
     }
 }
 
@@ -2648,6 +2652,45 @@ impl WriteHandle {
         let hash = self.write_staged(bytes)?;
         self.open_stagings.entry(hash).or_default().until_taken_back += 1;
         Ok(hash)
+    }
+
+    /// Opens an upload under `upload_id`: large bytes that come a piece at a time, for a file too long to be handed
+    /// over whole. Nothing of it is kept until [`Self::finish_blob_upload_until_taken_back`]; an upload still open
+    /// when the store closes is dropped. `now_ms` is read by [`Self::sweep_blob_uploads`] alone.
+    pub fn begin_blob_upload(&mut self, upload_id: Id, now_ms: u64) -> Result<(), Refusal> {
+        self.inner.engine.begin_blob_upload(upload_id, now_ms)
+    }
+
+    /// Takes the next piece of an upload, of any length, and gives the offset after it. `offset` is where the piece
+    /// begins: when the upload stands elsewhere the piece is refused ([`words::STAGING_NOT_WRITTEN`]) and nothing
+    /// changes. An empty piece only says the upload is still wanted. A write the disk refuses ends the upload.
+    pub fn append_blob_upload(&mut self, upload_id: Id, offset: u64, chunk: &[u8], now_ms: u64) -> Result<u64, Refusal> {
+        self.inner.engine.append_blob_upload(upload_id, offset, chunk, now_ms)
+    }
+
+    /// Where the upload stands: the offset its next piece begins at. `None` when it is not open.
+    pub fn blob_upload_offset(&self, upload_id: Id) -> Option<u64> {
+        self.inner.engine.blob_upload_offset(upload_id)
+    }
+
+    /// Ends an upload and keeps its bytes as [`Self::stage_blob_until_taken_back`] keeps a staging, with one hold
+    /// that [`Self::unstage_blob`] gives back. A refusal ends the upload too, unless the store had stopped before.
+    pub fn finish_blob_upload_until_taken_back(&mut self, upload_id: Id) -> Result<BlobUploadFinished, Refusal> {
+        // A stopped store answers no retry as kept: its last write of these bytes may not be durable.
+        self.inner.engine.seam().alive()?;
+        let done = self.inner.engine.finish_blob_upload(upload_id)?;
+        self.open_stagings.entry(done.hash).or_default().until_taken_back += 1;
+        Ok(done)
+    }
+
+    /// Ends an upload and drops its bytes. False when it is not open.
+    pub fn cancel_blob_upload(&mut self, upload_id: Id) -> Result<bool, Refusal> {
+        self.inner.engine.cancel_blob_upload(upload_id)
+    }
+
+    /// Cancels every upload that took no piece in the `ttl_ms` before `now_ms`, and gives how many.
+    pub fn sweep_blob_uploads(&mut self, now_ms: u64, ttl_ms: u64) -> Result<usize, Refusal> {
+        self.inner.engine.sweep_blob_uploads(now_ms, ttl_ms)
     }
 
     /// The bytes of a staging this handle holds open (staged by [`Self::stage_blob`] or

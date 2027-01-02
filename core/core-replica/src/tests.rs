@@ -705,9 +705,15 @@ fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased()
     assert!(!fresh.iter().any(|u| matches!(u, Unit::Row(r) if r.key == memo_key)), "never sent what was erased");
     assert!(fresh.iter().any(|u| matches!(u, Unit::EraseMark(m) if m.marked() == Some(memo_key.clone()))));
 
+    assert_eq!(local_eviction_epoch(&b.view()), Some(0));
     let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &fresh, &unsent).unwrap();
     b.handle.apply(taken.into_change(&b.stamp(70))).unwrap();
     let view = b.view();
+    assert_eq!(
+        local_eviction_epoch(&view),
+        Some(1),
+        "take_replacement dropping rows must atomically bump local_eviction_epoch (R2-02)"
+    );
     assert!(view.get(&memo_key).is_none(), "the erased row is gone from the copy that was behind");
     assert!(core_memory::mark_of(&view, &memo_key).is_some(), "and its mark is held");
     assert_eq!(view.get(&note_key("n1")).unwrap().read::<String>().unwrap(), "n1 on b, later than a's", "a write that provably wins is carried over");

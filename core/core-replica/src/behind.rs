@@ -5,7 +5,7 @@
 
 use crate::bytes::{BytesHere, bind};
 use crate::copies::copy_state;
-use crate::holding::{Carriage, follows_of, vault_wide};
+use crate::holding::{Carriage, Follows, follows_of, vault_wide};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{
@@ -160,9 +160,13 @@ impl Wants<'_> {
 }
 
 fn wants_of<'a>(snapshot: &dyn WholeView, peer: &'a PeerWants) -> Wants<'a> {
-    let mut said = (peer.level != Level::FullCopy)
+    let said = (peer.level != Level::FullCopy)
         .then(|| follows_of(snapshot, peer.machine))
         .flatten();
+    wants_as_said(peer, said)
+}
+
+fn wants_as_said(peer: &PeerWants, mut said: Option<Follows>) -> Wants<'_> {
     let opened = said
         .as_mut()
         .map(|f| std::mem::take(&mut f.opened))
@@ -399,6 +403,23 @@ pub fn keys_for_rows(
     keys_for_rows_with(snapshot, peer, &mut want, catalogue_table, changed)
 }
 
+/// [`keys_for_rows`] by the wants `peer` and `said` of an earlier hand-over, whatever the peer says now.
+pub fn keys_for_rows_as(
+    snapshot: &dyn WholeView,
+    machines: &MachinePart,
+    peer: &PeerWants,
+    said: Option<&Follows>,
+    catalogue_table: Option<&Name>,
+    changed: &BTreeSet<RowKey>,
+) -> (Vec<RowKey>, usize) {
+    if !sends_to(snapshot, machines, peer) {
+        return (Vec::new(), 0);
+    }
+    let said = said.filter(|_| peer.level != Level::FullCopy).cloned();
+    let mut want = Some(wants_as_said(peer, said));
+    keys_for_rows_with(snapshot, peer, &mut want, catalogue_table, changed)
+}
+
 fn keys_for_rows_with<'a>(
     snapshot: &dyn WholeView,
     peer: &'a PeerWants,
@@ -516,6 +537,23 @@ impl<'a> RowJudge<'a> {
         }
     }
 
+    /// The judgement of an earlier hand-over: by the wants `peer` and `said` of then, whatever the peer says now.
+    pub fn as_it_was(
+        snapshot: &dyn WholeView,
+        machines: &MachinePart,
+        peer: &'a PeerWants,
+        said: Option<&Follows>,
+        catalogue_table: Option<&'a Name>,
+    ) -> Self {
+        let said = said.filter(|_| peer.level != Level::FullCopy).cloned();
+        Self {
+            peer,
+            want: wants_as_said(peer, said),
+            catalogue_table,
+            sends: sends_to(snapshot, machines, peer),
+        }
+    }
+
     /// Judges one already-fetched `(key, row)` pair on `snapshot`.
     pub fn unit_for_row(&self, snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> Option<Unit> {
         if !self.sends {
@@ -584,7 +622,22 @@ fn units_at_keys_with(
 /// this copy's state against it. A hand-over of [`units_for_rows`] since a commit is what the full pass would add
 /// only while this mark is the one of that commit; when it moved, the sender passes over the whole vault again.
 pub fn wants_mark(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> Id {
-    let said = follows_of(snapshot, peer.machine);
+    wants_mark_as(
+        snapshot,
+        machines,
+        peer,
+        follows_of(snapshot, peer.machine).as_ref(),
+    )
+}
+
+/// [`wants_mark`] of a peer that wants `peer` and said it follows `said`, on `snapshot`. When it is still the mark of
+/// an earlier hand-over with the wants of then, nothing but the wants moved since.
+pub fn wants_mark_as(
+    snapshot: &dyn WholeView,
+    machines: &MachinePart,
+    peer: &PeerWants,
+    said: Option<&Follows>,
+) -> Id {
     let state = peer_copy(snapshot, peer.machine).state;
     let text = format!(
         "{peer:?}|{said:?}|{}|{state:?}",
@@ -3078,23 +3131,94 @@ fn replacement_taken(
             }
         }
     }
+    let dropped_any =
+        !removed.is_empty() || !removed_with_holders.is_empty() || !unindexed.is_empty();
+    let batch = bump_local_eviction_epoch_if(snapshot, dropped_any, batch.and(removals));
     Ok(Taken {
         outcome: Outcome::Applied,
         carried,
-        batch: batch.and(removals),
+        batch,
         then: Vec::new(),
     })
 }
 
+const LOCAL_EVICTION_EPOCH_KEY: &[u8] = b"local_eviction_epoch";
+
+fn local_eviction_epoch_key() -> RowKey {
+    RowKey::new(
+        crate::copies::rows::TABLE_COPY_STATE,
+        LOCAL_EVICTION_EPOCH_KEY,
+    )
+}
+
+/// Monotonic local-only counter incremented atomically by [`eviction`] (RP-7) and
+/// [`take_replacement`] whenever this copy drops or replaces previously held local rows without a
+/// travelling delete mark. Lives in `TABLE_COPY_STATE` (`stays_on_one_machine`,
+/// `OverLive::NotImaged`), so it never replicates or enters holding digests.
+///
+/// Returns `None` if reading the snapshot faulted (`view.fault().is_some()`) or the stored row is
+/// corrupt/undecodable (R2-03), so callers NEVER mistake a read failure for initial epoch `0`.
+fn decode_local_eviction_epoch(row: &Row) -> Option<u64> {
+    let (epoch, rest) = postcard::take_from_bytes::<u64>(&row.body).ok()?;
+    rest.is_empty().then_some(epoch)
+}
+
+pub fn local_eviction_epoch(view: &dyn View) -> Option<u64> {
+    if view.fault().is_some() {
+        return None;
+    }
+    let row = view.get(&local_eviction_epoch_key());
+    if view.fault().is_some() {
+        return None;
+    }
+    match row {
+        Some(row) => decode_local_eviction_epoch(&row),
+        None => Some(0),
+    }
+}
+
+/// When `changed` is true, atomically increments [`local_eviction_epoch`] in `batch`.
+/// If the snapshot has already faulted or the existing row is undecodable, leaves the row
+/// untouched so `local_eviction_epoch` continues returning `None` rather than resetting to `1`.
+fn bump_local_eviction_epoch_if(view: &dyn View, changed: bool, batch: Batch) -> Batch {
+    if !changed || view.fault().is_some() {
+        return batch;
+    }
+    let key = local_eviction_epoch_key();
+    let row = view.get(&key);
+    if view.fault().is_some() {
+        return batch;
+    }
+    let (expected, next) = match row {
+        Some(row) => {
+            let Some(current) = decode_local_eviction_epoch(&row) else {
+                return batch;
+            };
+            (Expected::Version(row.version()), current.saturating_add(1))
+        }
+        None => (Expected::Absent, 1),
+    };
+    batch.expect(key.clone(), expected).put(Draft::of(
+        key,
+        crate::copies::rows::KIND_COPY_STATE,
+        crate::copies::rows::copies_place(),
+        &next,
+    ))
+}
+
 /// Drops a local copy of rows (an eviction, a change of level): the rows, their lineage and their
 /// index entries go here, under ONE index upkeep, and no mark is written, so nothing of it travels
-/// as a delete (RP-7).
+/// as a delete (RP-7). When at least one row is removed, bumps [`local_eviction_epoch`] so a peer
+/// cannot rely on a pre-eviction `Beyond` handover assumption.
 pub fn eviction(view: &dyn View, keys: &[RowKey]) -> Batch {
     let mut removal = Removal::new(view);
-    for key in keys.iter().filter(|k| view.get(k).is_some()) {
-        removal.remove_including_versions(key);
-    }
-    removal.finish()
+    let batch = {
+        for key in keys.iter().filter(|k| view.get(k).is_some()) {
+            removal.remove_including_versions(key);
+        }
+        removal.finish()
+    };
+    bump_local_eviction_epoch_if(view, keys.iter().any(|k| view.get(k).is_some()), batch)
 }
 
 #[cfg(test)]
@@ -3345,6 +3469,54 @@ mod tests {
                 .unwrap_err()
                 .word,
             words::NOT_HOME
+        );
+    }
+    #[test]
+    fn r2_03_local_eviction_epoch_returns_none_on_fault_or_corrupt_row() {
+        use core_base::register::Refusal;
+        use core_rows::store::{Row, RowKey, View};
+
+        struct FaultingView;
+        impl View for FaultingView {
+            fn get(&self, _key: &RowKey) -> Option<Row> {
+                None
+            }
+            fn scan(
+                &self,
+                _table: &core_base::register::Name,
+                _prefix: &[u8],
+            ) -> Vec<(Vec<u8>, Row)> {
+                Vec::new()
+            }
+            fn seq(&self) -> u64 {
+                1
+            }
+            fn fault(&self) -> Option<Refusal> {
+                Some(Refusal::new(
+                    core_store::words::DAMAGED,
+                    "simulated unreadable page",
+                ))
+            }
+        }
+        assert_eq!(local_eviction_epoch(&FaultingView), None);
+
+        // Corrupt/non-u64 payload in local_eviction_epoch must return None (never Some(0)),
+        // and bump_local_eviction_epoch_if must NOT overwrite it with 1.
+        let mut copy = Copy::new("corrupt", false, false);
+        let key = local_eviction_epoch_key();
+        let bad = Batch::new().put(Draft::of(
+            key.clone(),
+            crate::copies::rows::KIND_COPY_STATE,
+            crate::copies::rows::copies_place(),
+            &"not-a-valid-u64-epoch-payload".to_string(),
+        ));
+        copy.write(1, bad);
+        let snap = copy.view();
+        assert_eq!(local_eviction_epoch(&snap), None);
+        let noop = bump_local_eviction_epoch_if(&snap, true, Batch::new());
+        assert!(
+            noop.is_empty(),
+            "must not overwrite corrupt epoch row with 1"
         );
     }
 }

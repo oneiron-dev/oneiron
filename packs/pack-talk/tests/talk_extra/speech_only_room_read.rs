@@ -96,6 +96,7 @@ fn silent_with_file(lab: &mut Lab) -> Posted {
         bytes: b"notes".to_vec(),
         fork_from: None,
         made_from: None,
+        bytes_b64: None,
     };
     let file: Uploaded = lab.done(None, pack_artifacts::verbs::UPLOAD, &upload);
     let silent: PostInput = of_json(json!({

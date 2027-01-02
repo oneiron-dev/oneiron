@@ -296,15 +296,27 @@ pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
     follow_switches(gate, pass, &jobs);
     let items = core_schedule::due(&gate.store.snapshot(), pass.now(), &this_copy(gate));
     say_no_home_in_force(gate, pass, &jobs);
-    for item in &items {
+    let slice_ends = gate.due_slice.map(|slice| std::time::Instant::now() + slice);
+    let goes_on = gate.due_goes_on.take();
+    let first = goes_on.and_then(|key| items.iter().position(|item| item.key == key)).unwrap_or(0);
+    // Those before it had their turn in the ticks before and are looked at again in the next.
+    pass.report.more |= first > 0;
+    let mut fired = false;
+    for item in &items[first..] {
         let Some(job) = jobs.get(&item.key.job).cloned() else { continue };
         // A firing before this one may have disarmed this row (a settled ask disarms its other waits).
         if gate.store.snapshot().get(&item.key.row_key()).is_none() {
             continue;
         }
+        if fired && slice_ends.is_some_and(|end| std::time::Instant::now() >= end) {
+            pass.report.more = true;
+            gate.due_goes_on = Some(item.key.clone());
+            break;
+        }
         if !pass.take() {
             break;
         }
+        fired = true;
         fire_one(gate, pass, item, &job);
         if pass.stopped {
             return;

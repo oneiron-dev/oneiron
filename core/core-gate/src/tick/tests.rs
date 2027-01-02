@@ -876,6 +876,26 @@ fn the_budget_stops_the_tick_and_says_more() {
     assert_eq!(firings(&g), vec![(0, 1)]);
 }
 
+/// Beside a hand-over (`Gate::slice_what_is_due`): each tick fires one thing at least even when its slice is over at once,
+/// goes on behind it in the next, and says that more is left until all had their turn.
+#[test]
+fn beside_a_hand_over_a_tick_fires_one_thing_at_least_and_goes_on_behind_it() {
+    let mut g = gate();
+    let copy = own(&g);
+    for subject in [b"1", b"2", b"3"] {
+        arm_trial(&mut g, TRIAL_JOB, Some(Id::of(P, &[subject])), copy);
+    }
+    let fired = |g: &Gate| -> u32 { firings(g).iter().map(|(_, times)| times).sum() };
+    g.slice_what_is_due(Some(std::time::Duration::ZERO));
+    for n in 1..=3 {
+        let report = tick_with(&mut g, times(9 + n), TickBudget::default(), TRIAL_JOBS);
+        quiet(&report);
+        assert_eq!(u64::from(fired(&g)), n);
+        assert_eq!(report.more, n < 3);
+    }
+    assert!(g.due_goes_on.is_none());
+}
+
 #[test]
 fn a_stop_asked_of_a_try_this_process_holds_is_confirmed_and_its_marker_cleared() {
     let mut g = gate();

@@ -993,10 +993,13 @@ fn fold_places(
         chosen.insert(*id, ops.get(id)?);
     }
     let depth = depths(chosen.iter())?;
-    // Made when an operation first hangs on a character of no operation placed before it: most texts have none.
+    // Made when an operation first hangs on a character of no operation placed before it: most texts have none. It holds
+    // only the characters of the base an operation hangs on, not them all.
     let base_places = LazyCell::new(|| {
+        let hung_on: HashSet<CharId> = chosen.values().filter_map(|op| op.after).collect();
         base.iter()
             .map(|(place, _)| *place)
+            .filter(|place| hung_on.contains(place))
             .collect::<HashSet<CharId>>()
     });
     // In causal order, so an anchor is placed before every run that hangs on it.

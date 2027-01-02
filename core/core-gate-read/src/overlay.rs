@@ -6,23 +6,20 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::Moment;
 use core_rows::store::{
-    Batch, Op, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey, StagedEntry, StagedView, Stamp,
-    View, Want, is_search_index_table,
+    Batch, LaidIndex, Op, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey, StagedEntry, StagedView,
+    Stamp, View, Want, is_search_index_table,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose of the id of no one that stamps an overlay's rows.
 pub const PURPOSE_OVERLAY: Purpose = Purpose::new("gate.open_overlay");
 
-type FiledIndexKeys = BTreeSet<(Vec<u8>, Vec<u8>)>;
-
 #[derive(Clone)]
 pub struct Overlay<'a> {
     base: &'a dyn View,
     rows: BTreeMap<RowKey, Option<Row>>,
-    /// The index kept for the rows laid over the view too ([`Overlay::keeping`]), and what it files: a key of the
-    /// index, then the key of a row.
-    kept: Option<(RowIndex, FiledIndexKeys)>,
+    /// The index kept for the rows laid over the view too ([`Overlay::keeping`]).
+    kept: Option<LaidIndex>,
 }
 
 impl<'a> Overlay<'a> {
@@ -37,7 +34,7 @@ impl<'a> Overlay<'a> {
     /// The same, with an index of the base kept for the rows laid over it too. Each is filed once, as it comes: a
     /// commit that asks the index for every row it puts does not read all of them again each time.
     pub fn keeping(index: RowIndex, base: &'a dyn View) -> Overlay<'a> {
-        let kept = Some((index, BTreeSet::new()));
+        let kept = Some(LaidIndex::new(index));
         Overlay {
             kept,
             ..Overlay::new(base)
@@ -46,11 +43,8 @@ impl<'a> Overlay<'a> {
 
     /// Lays one row over the view, or takes it away.
     fn set(&mut self, key: RowKey, row: Option<Row>) {
-        if let Some((index, filed)) = &mut self.kept
-            && index.table == key.table
-        {
-            let under = row.as_ref().map(index.keys).unwrap_or_default();
-            filed.extend(under.into_iter().map(|under| (under, key.key.clone())));
+        if let Some(kept) = &mut self.kept {
+            kept.file(&key, row.as_ref());
         }
         self.rows.insert(key, row);
     }
@@ -361,18 +355,7 @@ impl View for Overlay<'_> {
     /// Of the one index kept here ([`Overlay::keeping`]): what the base files under the key and what was filed as it was
     /// laid, each row as it stands in this view.
     fn indexed(&self, index: &RowIndex, under: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
-        let kept = self.kept.as_ref();
-        let (_, filed) = kept.filter(|(kept, _)| kept.name == index.name)?;
-        let base = self.base.indexed(index, under)?.into_iter();
-        let laid = filed.range((under.to_vec(), Vec::new())..);
-        let laid = laid.take_while(|(at, _)| at == under);
-        let laid = laid.map(|(_, key)| key.clone());
-        let keys: BTreeSet<Vec<u8>> = base.map(|(key, _)| key).chain(laid).collect();
-        let stands = |key: Vec<u8>| {
-            let row = self.get(&RowKey::new(index.table.clone(), key.as_slice()))?;
-            (index.keys)(&row).contains(under).then_some((key, row))
-        };
-        Some(keys.into_iter().filter_map(stands).collect())
+        self.kept.as_ref()?.indexed(self, self.base, index, under)
     }
 }
 

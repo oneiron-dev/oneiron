@@ -119,6 +119,13 @@ impl Gate {
     pub fn yield_to_door(&mut self, door: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
         self.door_waiting = door;
     }
+
+    /// While a hand-over to or from another machine is under way the next lot of it waits for the end of this tick. The
+    /// tick then fires what is due for `slice` at most, and one thing at least; the next tick goes on with the one
+    /// after it (`more` says so), so that nothing due waits behind another for ever. `None`: the budget alone bounds it.
+    pub fn slice_what_is_due(&mut self, slice: Option<std::time::Duration>) {
+        self.due_slice = slice;
+    }
 }
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge).
@@ -375,6 +382,8 @@ pub(crate) fn recheck_grants(gate: &mut Gate, times: Times) -> Vec<Refusal> {
 opened! {
 pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob], stop_after: Option<&'static [u8]>) -> TickReport {
     let mut report = TickReport::default();
+    // Before the end row is asked: a vault that serves nothing more keeps no bytes of an upload either.
+    crate::commit::sweep_blob_uploads(gate, times.recording.0);
     // Vault's end row first (VA4): a vault that is deleted, gone or erased, or whose end row does not
     // read, runs no step of ordinary background work; the report says why. While an end waits or
     // is held the vault still serves, so the end's own due row fires.

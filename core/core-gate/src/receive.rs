@@ -8,7 +8,9 @@
 //! match its own answer. Rooted copies rebuild grant rows locally (VA-9).
 
 pub(crate) mod handed;
-pub use send::{Handing, Outgoing, OutgoingCursor, OutgoingView, Pass};
+pub use send::{
+    Handing, HeldByPeer, JudgedBy, Outgoing, OutgoingCursor, OutgoingView, Pass, RetentionMark,
+};
 mod model_ids;
 mod pending;
 pub(crate) mod send;
@@ -1736,6 +1738,12 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
         report.refused.push(Refusal::new(core_replica::words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives"));
         return;
     }
+    // The tables are built again before a unit that reads them is judged (step 2, 4.5 step 5). A catalogue row reads
+    // none of them: its digest, the install acts' pins, the sender's standing and the row held here judge it. So the
+    // catalogue rows of one hand-over land in one commit with one build of the tables, not one build for each pack.
+    if !matches!(unit, Unit::Catalogue(_)) && run.as_ref().is_some_and(|r| r.thens.contains(&Then::RebuildTables)) {
+        flush(gate, run, cx, report, ask);
+    }
     // At most twice: a unit that would carry a row onto a key an earlier unit's batch writes
     // commits the run first and is judged again on the store as it then is.
     for _ in 0..2 {
@@ -1773,7 +1781,6 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
             staged.into_iter().partition(|g| taken.carried.iter().any(|op| matches!(op, Op::UseBlobFor { hash, .. } if hash == g)));
         unstage_each(gate, &unbound);
         r.staged.extend(bound);
-        let rebuild = taken.then.contains(&Then::RebuildTables);
         lay_with_index(r, unit, taken);
         // CK23 where the erase of a person ARRIVES: Check-in's rows of that person here (asks, mode rows, the sudo
         // row that stays on this machine, erase entries) go in the same commit, as on the machine that ran the body.
@@ -1792,10 +1799,6 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
             }
         }
         report.taken += 1;
-        if rebuild {
-            // The tables are built again before the next unit is judged (step 2, 4.5 step 5).
-            flush(gate, run, cx, report, ask);
-        }
         return;
     }
 }

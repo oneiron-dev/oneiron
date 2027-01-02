@@ -17,8 +17,13 @@ use oxc_span::{GetSpan, LabeledSpan, SourceType};
 use oxc_transformer::{TransformOptions, Transformer};
 use serde::{Deserialize, Serialize};
 
-/// Inclusive at both the caller's input and the runner's code boundary.
+/// The most bytes of the caller's own program, as written and as prepared. Inclusive.
 pub const MAX_PREPARED_BYTES: usize = 1 << 20;
+/// Room for what is generated around the program: the bindings of the caller's verbs, `help` and the wrapper. It is
+/// never taken from the program's own allowance.
+pub const MAX_SURFACE_OVERHEAD_BYTES: usize = 3 << 20;
+/// The most bytes of the whole guest source handed to the runner. Inclusive.
+pub const MAX_RUNNABLE_BYTES: usize = MAX_PREPARED_BYTES + MAX_SURFACE_OVERHEAD_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -215,6 +215,7 @@ fn lens_kind_port_fails_closed_for_unshown_or_wrong_kind_artifact() {
             bytes: serde_json::to_vec(&lens).unwrap(),
             fork_from: None,
             made_from: None,
+            bytes_b64: None,
         },
         home(),
     );

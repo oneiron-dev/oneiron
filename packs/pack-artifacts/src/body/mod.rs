@@ -330,6 +330,8 @@ impl CompiledBody for ArtifactsBody {
             act.units(decode(args, "the version asked")?)
         } else if name == &verbs::UPLOAD {
             act.upload(decode(args, "the upload")?)
+        } else if name == &verbs::UPLOAD_CHUNK {
+            act.upload_chunk(decode(args, "the piece of an upload")?)
         } else if name == &verbs::COPY {
             act.copy(decode(args, "the version asked")?)
         } else if name == &verbs::EXPORT {

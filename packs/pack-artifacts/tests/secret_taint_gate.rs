@@ -76,6 +76,7 @@ fn upload(v: &mut Vault, file: Option<Id>, text: &str) -> (RowKey, Uploaded) {
             bytes: text.as_bytes().to_vec(),
             fork_from: None,
             made_from: None,
+            bytes_b64: None,
         },
         home(),
     );

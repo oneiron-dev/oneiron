@@ -22,6 +22,7 @@ fn upload(v: &mut Vault, place: Place, bytes: &[u8]) -> RowKey {
         bytes: bytes.to_vec(),
         fork_from: None,
         made_from: None,
+        bytes_b64: None,
     };
     let uploaded: Uploaded = v.owner(verbs::UPLOAD, &args, place);
     file_key(uploaded.file)
@@ -377,6 +378,7 @@ fn artifacts_read_media_ref_eliminates_json_byte_arrays_and_enforces_gate_visibi
             bytes: png.clone(),
             fork_from: None,
             made_from: None,
+            bytes_b64: None,
         },
         place,
     );

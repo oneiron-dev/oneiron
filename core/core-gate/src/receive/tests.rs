@@ -139,7 +139,7 @@ pub(super) fn signed_acts(a: &Gate, drafts: Vec<(Name, Vec<u8>)>, at: u64) -> Ve
     sign_chain(a, chain, t(at))
 }
 
-fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at: u64) -> Vec<SignedAct> {
+pub(super) fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at: u64) -> Vec<SignedAct> {
     let out = signed_acts(a, drafts, at);
     let mut p = o.plan(&format!("acts {at}"), batch);
     p.acts = out.clone();
@@ -158,7 +158,7 @@ fn give(holder: Holder, power: Name, reach: Reach) -> (Name, Vec<u8>) {
 }
 
 // TRIAL[gate-j3-4]: `machine.set_residence` writes a row of a `sync: vault` key that stays on one machine and `setting.set` refuses another machine's slot, so no verb gives a paired machine its level as a signed act; the test signs Setting's act with A's key.
-fn residence(a: &Gate, m: MachineId, level: ResidenceLevel) -> (Name, Vec<u8>) {
+pub(super) fn residence(a: &Gate, m: MachineId, level: ResidenceLevel) -> (Name, Vec<u8>) {
     let place = SettingPlace::Machine(m.0);
     let seen = a.folded.setting.heads(&SlotId {
         key: KEY_RESIDENCE,
@@ -190,7 +190,7 @@ pub(super) struct Fixture {
     pub(super) o: Owner,
     pub(super) a: Gate,
     pub(super) b: Gate,
-    c: Gate,
+    pub(super) c: Gate,
 }
 
 pub(super) fn fixture(b_knows_pack: bool, b_reach: Reach) -> Fixture {
@@ -533,7 +533,7 @@ fn follow_worlds_places_gate_sync_and_grant_check() {
 }
 
 /// `replica.say_follows` on `g`, for itself (`Gate::say_follows`; TRIAL[gate-j7b-1]).
-fn say_follows(g: &mut Gate, worlds: std::collections::BTreeSet<Id>, at: u64) -> Result<(), Name> {
+pub(super) fn say_follows(g: &mut Gate, worlds: std::collections::BTreeSet<Id>, at: u64) -> Result<(), Name> {
     let args = crate::core_body::part_b::replica::SayFollowsArgs { worlds, ..Default::default() };
     g.say_follows(args, t(at)).map(|_| ()).map_err(|r| r.word)
 }
@@ -608,6 +608,42 @@ fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() 
         raw(&f.b, &proved_key).is_none(),
         "stale proved_catalogue/<pack> must be removed on fresh Unit::Catalogue arrival"
     );
+}
+
+/// The catalogue rows of one hand-over land in one commit, and the tables are built again once behind them: each pack
+/// is in force before the next unit is judged, as with one build for each row.
+#[test]
+fn the_catalogue_rows_of_one_hand_over_land_in_one_commit_with_their_packs_in_force() {
+    let mut f = fixture(true, Reach::Vault);
+    sync(&mut f.a, &mut f.b, 32);
+    let packs = ["extra_one", "extra_two", "extra_three"].map(Name::new);
+    let mut pins = Vec::new();
+    for (n, pack) in (0..).zip(&packs) {
+        let decl =
+            core_pack_api::Declaration::new(pack.clone(), core_pack_api::Version::new(1, 0, 0));
+        let (_, batch) =
+            core_pack::install_given(&f.a.store.snapshot(), &decl, false, log::log_place())
+                .unwrap();
+        let install = bytes(&core_pack::InstallAct { pin: decl.pin() });
+        acts(&mut f.a, &f.o, vec![(core_pack::ACT_INSTALL, install)], batch, 35 + n);
+        pins.push(decl.pin());
+    }
+    let note = put_note(&mut f.a, &f.o, "n1", "w1", "a row behind the packs", 40);
+    let units = f.a.units_for(me(&f.b), t(41));
+    let report = f.b.receive(me(&f.a), units, t(42));
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let keys: Vec<_> = packs.iter().map(core_pack::row_key).collect();
+    let landed: Vec<_> = report
+        .receipts
+        .iter()
+        .filter(|r| keys.iter().any(|k| r.changed.contains(k)))
+        .collect();
+    assert_eq!(landed.len(), 1, "one commit for the rows of the catalogue");
+    assert!(keys.iter().all(|k| landed[0].changed.contains(k) && raw(&f.b, k) == raw(&f.a, k)));
+    assert!(pins.iter().all(|pin| f.b.tables.pins.contains(pin)), "each pack is in the tables");
+    let in_force = f.b.folded.active_in_force_pins();
+    assert!(pins.iter().all(|pin| in_force.get(&pin.name) == Some(pin)), "and in force");
+    assert_eq!(raw(&f.b, &note), raw(&f.a, &note), "the row behind them landed");
 }
 
 #[test]

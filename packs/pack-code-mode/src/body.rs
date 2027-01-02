@@ -993,6 +993,33 @@ fn help_answer(cx: &ActContext, core: &dyn CoreCalls, listed: &ImportAnswer) -> 
     }
 }
 
+/// The guest source of a prepared program behind its caller surface, and the lines before the program. The program is
+/// charged against its own limit alone: how many verbs its caller may use takes nothing from it.
+fn runnable_js(prelude: &str, source: &str) -> Result<(String, u32), Refusal> {
+    if source.len() > typed_prepare::MAX_PREPARED_BYTES {
+        return Err(Refusal::new(
+            words::SCRIPT_REFUSED,
+            "the prepared program exceeds the 1 MiB source limit; shorten the program or fetch large data at run time and pass a store() handle",
+        ));
+    }
+    // `var` makes the count visible in the fence's catch block. The last
+    // preamble line opens the program's own scope, where it can shadow any binding.
+    let mut runnable = format!("{HELP_JS}{prelude}\n");
+    let preamble_lines = runnable.lines().count() as u32 + 1;
+    runnable.push_str(&format!(
+        "var __codeModePreamble = {preamble_lines}; await (async () => {{\n"
+    ));
+    runnable.push_str(source);
+    runnable.push_str("\n})();\n");
+    if runnable.len() > typed_prepare::MAX_RUNNABLE_BYTES {
+        return Err(Refusal::new(
+            words::SCRIPT_REFUSED,
+            "the program with its generated caller surface exceeds the 4 MiB guest source limit",
+        ));
+    }
+    Ok((runnable, preamble_lines))
+}
+
 fn stage_guest(
     cx: &ActContext,
     core: &dyn CoreCalls,
@@ -1078,21 +1105,8 @@ fn stage_guest(
             let declarations_dts = declarations_dts.map(|verbs| HELP_DTS.to_owned() + &verbs);
             imports.push(runner::HELP);
             let help = listed.as_ref().map(|listed| help_answer(cx, core, listed));
-            // `var` makes the count visible in the fence's catch block. The last
-            // preamble line opens the program's own scope, where it can shadow any binding.
-            let mut runnable = format!("{HELP_JS}{prelude}\n");
-            preamble_lines = runnable.lines().count() as u32 + 1;
-            runnable.push_str(&format!(
-                "var __codeModePreamble = {preamble_lines}; await (async () => {{\n"
-            ));
-            runnable.push_str(&source);
-            runnable.push_str("\n})();\n");
-            if runnable.len() > typed_prepare::MAX_PREPARED_BYTES {
-                return Err(Refusal::new(
-                    words::SCRIPT_REFUSED,
-                    "the program with its caller surface exceeds the 1 MiB source limit; shorten the program or fetch large data at run time and pass a store() handle",
-                ));
-            }
+            let (runnable, lines) = runnable_js(&prelude, &source)?;
+            preamble_lines = lines;
             (
                 std::borrow::Cow::Owned(runnable.into_bytes()),
                 input.clone(),
@@ -1830,8 +1844,13 @@ impl CompiledBody for CodeModeBody {
 mod tests {
     use super::*;
     use core_pack_api::base::fingerprint::Purpose;
-    use core_pack_api::rows::scope::Axis;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::scope::{Axis, Moment, ScopeValue};
+    use core_pack_api::rows::store::BlobHash;
+    use core_pack_api::{PlaceFrom, PortAnswer, SettingsInForce};
     use proptest::prelude::*;
+    use std::cell::RefCell;
 
     fn id(n: u64) -> Id {
         Id::of(Purpose::new("codemode.frame_at"), &[&n.to_le_bytes()])
@@ -1864,5 +1883,164 @@ mod tests {
             };
             prop_assert_eq!(handed, expected);
         }
+    }
+
+    /// A core that answers the caller's catalogue and keeps the guest source it is handed.
+    struct Staging {
+        listing: Vec<u8>,
+        staged: RefCell<Vec<u8>>,
+    }
+
+    impl CoreCalls for Staging {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            unreachable!("a program's calls are its caller's: {verb}")
+        }
+        fn call_as_caller(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            assert_eq!(verb.as_str(), "pack.list_verbs");
+            InnerCall::Done(self.listing.clone())
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+        fn call_port(
+            &self,
+            call: &PortCall,
+            _: &[u8],
+            _: Option<&core_pack_api::BoundEnvelope>,
+        ) -> PortAnswer {
+            unreachable!("staging calls no port: {}", call.port)
+        }
+        fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+            *self.staged.borrow_mut() = bytes.to_vec();
+            Ok(BlobHash::of(bytes))
+        }
+        fn read_blob(
+            &self,
+            _: &dyn View,
+            _: &RowKey,
+            _: &BlobHash,
+            _: ByteRange,
+        ) -> Result<Vec<u8>, Refusal> {
+            unreachable!("staging reads no bytes")
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!("staging reads no memory")
+        }
+    }
+
+    /// `pack.list_verbs` of `count` granted verbs, each below namespaces of its own.
+    fn listing(count: usize) -> Vec<u8> {
+        let verbs: Vec<_> = (0..count)
+            .map(|n| {
+                let name = format!(
+                    "pack{:02}.verb{n:04}.history.attachments.by_reader.in_place.with_notes.read_page",
+                    n % 40
+                );
+                let name = Name::parse(&name).unwrap();
+                let form = Name::new("pack.form");
+                (
+                    (name.clone(), Name::new("pack"), form.clone(), form),
+                    (false, name, Vec::<Name>::new(), false, true),
+                    (None::<()>, None::<()>, None::<Name>, false),
+                    PlaceFrom::Call,
+                )
+            })
+            .collect();
+        forms::encode(&verbs)
+    }
+
+    /// What `code` is staged as for a caller of `verbs` verbs.
+    fn staged(verbs: usize, code: &str) -> Result<Vec<u8>, Refusal> {
+        let core = Staging {
+            listing: listing(verbs),
+            staged: RefCell::default(),
+        };
+        let actor = Holder::person(id(1));
+        let place = Place::whole_world(id(2));
+        let cx = ActContext {
+            actor,
+            for_whom: actor,
+            place,
+            settings: SettingsInForce::new(),
+            at: Moment(1),
+            act: id(3),
+            scope: ScopeValue::nothing(actor.id, Moment(1)),
+        };
+        let run = id(4);
+        let stored = StoredRun {
+            run,
+            key: record_key(RecordId(run)),
+            place,
+            starter: actor.id,
+            code: code.to_owned(),
+            language: ProgramLanguage::JavaScript,
+            ids: IdView::Whole,
+            vault_own: false,
+            imports: Vec::new(),
+            framed: Vec::new(),
+            guest_input: GuestInput {
+                input: Vec::new(),
+                frozen_unix_ms: 0,
+                seed: [0; 32],
+            },
+        };
+        match stage_guest(&cx, &core, &stored, Attempt::Execute, None)? {
+            StagedGuest::Ready(..) => Ok(core.staged.into_inner()),
+            StagedGuest::Held(_) => unreachable!("the catalogue is not held"),
+        }
+    }
+
+    /// A program of `len` bytes or some more, written as the preparation writes it.
+    fn program(len: usize) -> String {
+        let mut code = String::with_capacity(len + 128);
+        while code.len() < len {
+            let n = code.len();
+            code.push_str(&format!("const row{n} = \"{}\";\n", "text ".repeat(20)));
+        }
+        code + "finish(\"ok\");\n"
+    }
+
+    #[test]
+    fn a_large_catalogue_takes_nothing_from_the_programs_allowance() {
+        const VERBS: usize = 880;
+        let surface = staged(VERBS, "").unwrap().len();
+        assert!((450 << 10..600 << 10).contains(&surface), "{surface}");
+        for len in [600 << 10, 750 << 10] {
+            let code = program(len);
+            assert!(code.len() <= typed_prepare::MAX_PREPARED_BYTES);
+            let guest = staged(VERBS, &code).unwrap();
+            assert!(guest.len() > typed_prepare::MAX_PREPARED_BYTES);
+            let guest = String::from_utf8(guest).unwrap();
+            assert!(guest.contains(&code), "the whole program is staged");
+            assert!(guest.contains("pack39.verb0879.history.attachments"));
+        }
+    }
+
+    #[test]
+    fn a_program_past_its_own_limit_is_refused_however_few_verbs_there_are() {
+        let limit = typed_prepare::MAX_PREPARED_BYTES;
+        for verbs in [0, 880] {
+            let why = staged(verbs, &" ".repeat(limit + 1)).expect_err("refused");
+            assert_eq!(why.word, words::SCRIPT_REFUSED);
+            assert!(why.why.contains("1 MiB"), "{}", why.why);
+        }
+        let prelude = "x".repeat(typed_prepare::MAX_SURFACE_OVERHEAD_BYTES - 1024);
+        assert!(runnable_js(&prelude, &" ".repeat(limit)).is_ok());
+        let why = runnable_js("", &" ".repeat(limit + 1)).expect_err("refused");
+        assert_eq!(why.word, words::SCRIPT_REFUSED);
+        assert!(why.why.contains("1 MiB"), "{}", why.why);
+    }
+
+    #[test]
+    fn a_guest_past_the_combined_limit_is_refused_however_short_its_program_is() {
+        let why = staged(8_000, "finish(\"ok\");").expect_err("refused");
+        assert_eq!(why.word, words::SCRIPT_REFUSED);
+        assert!(why.why.contains("4 MiB"), "{}", why.why);
+
+        let limit = typed_prepare::MAX_RUNNABLE_BYTES;
+        let around = runnable_js("", "").unwrap().0.len();
+        let whole = runnable_js(&"x".repeat(limit - around), "").unwrap().0;
+        assert_eq!(whole.len(), limit);
+        assert!(runnable_js(&"x".repeat(limit - around + 1), "").is_err());
     }
 }

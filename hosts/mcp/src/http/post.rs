@@ -7,13 +7,20 @@
 //! [`DEFAULT_HTTP_IO_TIMEOUT`] (5 seconds). It validates strict HTTP/1.1 framing, delegates every
 //! request through `mcp-http-protected-resource` (`routes` + `access`), closes after one response,
 //! and never dispatches a pipelined second request or retries a lost reply.
+//!
+//! A binary upload (`POST /media/v1/artifacts`, `POST /media/v1/uploads`,
+//! `PATCH /media/v1/uploads/<id>`) is admitted by its head alone: books, token, seat and grant are
+//! judged before one byte of its body is read. Its body is then read through [`BodyStream`] a piece
+//! at a time, within [`MAX_MEDIA_UPLOAD_BYTES`] in place of `mcp.http_body_bytes`, and the I/O
+//! timeout bounds each wait for more bytes, not the whole transfer.
 
 use super::access::{Access, Configured, Denied, Resource, trim_ows};
+use super::media::{MAX_MEDIA_UPLOAD_BYTES, MEDIA_UPLOADS_PATH, UploadRoute};
 use super::routes::{
-    Mode, denied_response, handle_configured_wire, is_tchar, parse_content_length,
-    valid_header_name, valid_header_value,
+    Mode, denied_response, handle_configured_upload, handle_configured_wire, is_tchar,
+    parse_content_length, valid_header_name, valid_header_value,
 };
-use super::{Request, WireResponse};
+use super::{WireRequest, WireResponse};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read, Write};
@@ -26,6 +33,10 @@ const ACCEPT_POLL_MS: u64 = 5;
 const STOP_POLL: Duration = Duration::from_millis(20);
 const READ_CHUNK_BYTES: usize = 8_192;
 const MAX_CHUNK_LINE_BYTES: usize = 128;
+
+/// How long the unread rest of a refused upload is taken and dropped once its answer is sent. A close
+/// with unread bytes resets the connection, and a caller still sending could lose the answer.
+const UNREAD_BODY_LINGER: Duration = Duration::from_secs(1);
 
 /// Default read/write I/O bound enforced when `talk.lead.defaults` leaves `mcp.http_io_ms` unset.
 /// Loopback HTTP requests complete in milliseconds, so 5 seconds gives ample headroom for local
@@ -290,7 +301,8 @@ impl LoopbackServer {
 }
 
 /// Serve one already-accepted loopback TCP stream using per-request [`Limits`] and fresh
-/// [`Resource`] and clock closures evaluated AFTER the HTTP request is read (e.g., from
+/// [`Resource`] and clock closures evaluated AFTER the HTTP request is read (for a binary upload:
+/// after its head, before its body; e.g., from
 /// `<keys>/mcp-books.json` and the current system clock). Verifies both local and peer loopback
 /// addresses, enforces `limits.io_timeout()` or [`DEFAULT_HTTP_IO_TIMEOUT`] when unset, fails
 /// closed with HTTP 500 when either limits or resource fail validation, serves at most one
@@ -323,8 +335,8 @@ pub fn serve_verified_stream(
 
 /// Like [`serve_verified_stream`], backed by [`super::books::BooksAccess`]: loads
 /// `<keys>/mcp-books.json` freshly from disk **exactly once** AFTER reading the complete HTTP
-/// request, derives the [`Resource`] from that snapshot, and seeds `access` for that single
-/// request only (eliminating 2 redundant disk reads + JSON parses + validations per request
+/// request (for a binary upload: its complete head), derives the [`Resource`] from that snapshot,
+/// and seeds `access` for that single request only (eliminating 2 redundant disk reads + JSON parses + validations per request
 /// while preserving zero cross-request credential/revocation caching).
 pub fn serve_verified_books_stream(
     configured: SocketAddr,
@@ -390,7 +402,23 @@ fn handle_stream_with_resource<'a>(
     };
     let io_timeout = limits.io_timeout().unwrap_or(DEFAULT_HTTP_IO_TIMEOUT);
     let deadline = Some(Instant::now() + io_timeout);
-    let response = match read_http_request(&mut stream, limits, deadline, stop) {
+    let outcome = match read_request_head(&mut stream, limits, deadline, stop) {
+        Ok(head) if UploadRoute::reads_body(&head.method, &head.target) => {
+            serve_upload_stream(
+                configured_addr,
+                load_resource,
+                stream,
+                head,
+                io_timeout,
+                now,
+                stop,
+            );
+            return;
+        }
+        Ok(head) => read_request_body(&mut stream, head, limits, deadline, stop),
+        Err(outcome) => outcome,
+    };
+    let response = match outcome {
         WireOutcome::Closed => {
             close_stream(stream);
             return;
@@ -425,12 +453,8 @@ fn handle_stream_with_resource<'a>(
                 return;
             };
             let request_now = now();
-            let header_refs: Vec<(&str, &str)> = owned
-                .headers
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            let req = Request {
+            let header_refs = header_refs(&owned.headers);
+            let req = WireRequest {
                 method: &owned.method,
                 target: &owned.target,
                 headers: &header_refs,
@@ -443,6 +467,71 @@ fn handle_stream_with_resource<'a>(
     // interpreted as permission to retry dispatch.
     let _ = write_http_wire_response(&mut stream, &response, deadline, Some(io_timeout), stop);
     close_stream(stream);
+}
+
+/// Serve one binary upload whose head was read: admit it, then read its body as the route asks for
+/// it. Always closes the stream.
+fn serve_upload_stream<'a>(
+    configured_addr: SocketAddr,
+    load_resource: impl FnOnce() -> Result<(Cow<'a, Resource>, &'a mut dyn Access), ()>,
+    mut stream: TcpStream,
+    head: RequestHead,
+    io_timeout: Duration,
+    now: impl FnOnce() -> u64,
+    stop: Option<&AtomicBool>,
+) {
+    // Each read has the whole timeout: a long upload goes on while bytes come.
+    let mut fill = |dst: &mut [u8]| {
+        read_stream_once(&mut stream, dst, Some(Instant::now() + io_timeout), stop)
+    };
+    let mut body = BodyStream::new(
+        &head.leftover,
+        head.framing,
+        MAX_MEDIA_UPLOAD_BYTES,
+        &mut fill,
+    );
+    let response = match load_resource() {
+        Err(()) => WireResponse::from(denied_response(None, Denied::InternalError)),
+        Ok((resource, access)) => {
+            match Configured::parse_strict_loopback(&resource, configured_addr) {
+                Err(_) => WireResponse::from(denied_response(None, Denied::InternalError)),
+                Ok(configured) => {
+                    let request = WireRequest {
+                        method: &head.method,
+                        target: &head.target,
+                        headers: &header_refs(&head.headers),
+                        body: &[],
+                    };
+                    handle_configured_upload(&configured, request, &mut body, now(), access)
+                }
+            }
+        }
+    };
+    let (is_closed, is_complete) = (body.is_closed(), body.is_complete());
+    if !is_closed {
+        let sent = write_http_wire_response(&mut stream, &response, None, Some(io_timeout), stop);
+        if sent.is_ok() && !is_complete {
+            drop_unread_body(&mut stream, io_timeout.min(UNREAD_BODY_LINGER), stop);
+        }
+    }
+    close_stream(stream);
+}
+
+/// Take and drop what the peer still sends, until it ends or `longest` is over.
+fn drop_unread_body(stream: &mut TcpStream, longest: Duration, stop: Option<&AtomicBool>) {
+    if stream.shutdown(Shutdown::Write).is_err() {
+        return;
+    }
+    let deadline = Some(Instant::now() + longest);
+    let mut dropped = [0u8; READ_CHUNK_BYTES];
+    while matches!(read_stream_once(stream, &mut dropped, deadline, stop), Ok(n) if n > 0) {}
+}
+
+fn header_refs(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect()
 }
 
 fn peer_allowed(
@@ -482,8 +571,17 @@ fn invalid_input(msg: impl Into<String>) -> io::Error {
 /// Validated request-body framing returned by [`parse_wire_head`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BodyFraming {
-    Fixed(usize),
+    Fixed(u64),
     Chunked,
+}
+
+/// One request head, validated, and the bytes of the body that were read with it.
+struct RequestHead {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    framing: BodyFraming,
+    leftover: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -491,7 +589,7 @@ pub(super) struct OwnedRequest {
     pub(super) method: String,
     pub(super) target: String,
     pub(super) headers: Vec<(String, String)>,
-    pub(super) body: String,
+    pub(super) body: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -524,12 +622,12 @@ fn next_read_timeout(
     }
 }
 
-fn read_http_request(
+fn read_request_head(
     stream: &mut TcpStream,
     limits: Limits,
     deadline: Option<Instant>,
     stop: Option<&AtomicBool>,
-) -> WireOutcome {
+) -> Result<RequestHead, WireOutcome> {
     let max_head = limits.header_bytes();
     let mut buf = Vec::with_capacity(max_head.map_or(1_024, |m| m.min(1_024)));
     let mut chunk = [0u8; READ_CHUNK_BYTES];
@@ -538,57 +636,71 @@ fn read_http_request(
         if let Some(rel) = find_header_end(&buf[scan_from..]) {
             let end = scan_from + rel;
             if max_head.is_some_and(|max| end > max) {
-                return WireOutcome::Error(Denied::HeadersTooLarge);
+                return Err(WireOutcome::Error(Denied::HeadersTooLarge));
             }
             break end;
         }
         scan_from = buf.len().saturating_sub(3);
         if max_head.is_some_and(|max| buf.len() >= max) {
-            return WireOutcome::Error(Denied::HeadersTooLarge);
-        }
-        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
-            return WireOutcome::Closed;
-        }
-        let timeout = match next_read_timeout(deadline, stop) {
-            Ok(t) => t,
-            Err(denied) => return WireOutcome::Error(denied),
-        };
-        if stream.set_read_timeout(timeout).is_err() {
-            return WireOutcome::Closed;
+            return Err(WireOutcome::Error(Denied::HeadersTooLarge));
         }
         let cap = match max_head {
             Some(max) => (max - buf.len() + 1).min(chunk.len()),
             None => chunk.len(),
         };
-        match stream.read(&mut chunk[..cap]) {
-            Ok(0) => {
-                return if buf.is_empty() {
-                    WireOutcome::Closed
-                } else {
-                    WireOutcome::Error(Denied::BadRequest)
-                };
-            }
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    return WireOutcome::Error(Denied::RequestTimeout);
-                }
-                continue;
-            }
-            Err(_) => return WireOutcome::Closed,
+        match read_stream_once(stream, &mut chunk[..cap], deadline, stop)? {
+            0 if buf.is_empty() => return Err(WireOutcome::Closed),
+            0 => return Err(WireOutcome::Error(Denied::BadRequest)),
+            n => buf.extend_from_slice(&chunk[..n]),
         }
     };
 
-    let head = &buf[..head_end];
-    let (method, target, headers, framing) = match parse_wire_head(head, limits.body_bytes()) {
-        Ok(parsed) => parsed,
-        Err(denied) => return WireOutcome::Error(denied),
+    let leftover = buf.split_off(head_end);
+    let max_body_bytes = if head_names_an_upload(&buf) {
+        Some(MAX_MEDIA_UPLOAD_BYTES)
+    } else {
+        limits.body_bytes().map(|max| max as u64)
     };
+    let (method, target, headers, framing) =
+        parse_wire_head(&buf, max_body_bytes).map_err(WireOutcome::Error)?;
+    Ok(RequestHead {
+        method,
+        target,
+        headers,
+        framing,
+        leftover,
+    })
+}
 
-    let leftover = &buf[head_end..];
-    let body_bytes = match framing {
+/// Whether the request line names a route whose body is streamed. A line that is not well formed is
+/// refused by [`parse_wire_head`] whatever this says.
+fn head_names_an_upload(head: &[u8]) -> bool {
+    let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
+    let mut parts = line.split(|b| *b == b' ').map(std::str::from_utf8);
+    matches!((parts.next(), parts.next()), (Some(Ok(method)), Some(Ok(target)))
+        if UploadRoute::reads_body(method, target))
+}
+
+fn read_request_body(
+    stream: &mut TcpStream,
+    head: RequestHead,
+    limits: Limits,
+    deadline: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> WireOutcome {
+    let RequestHead {
+        method,
+        target,
+        headers,
+        framing,
+        leftover,
+    } = head;
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    let body = match framing {
         BodyFraming::Fixed(body_len) => {
+            let Ok(body_len) = usize::try_from(body_len) else {
+                return WireOutcome::Error(Denied::PayloadTooLarge);
+            };
             let take_initial = leftover.len().min(body_len);
             let mut body_bytes = Vec::with_capacity(body_len.min(READ_CHUNK_BYTES));
             body_bytes.extend_from_slice(&leftover[..take_initial]);
@@ -603,7 +715,7 @@ fn read_http_request(
             }
             body_bytes
         }
-        BodyFraming::Chunked => match decode_chunked_body(leftover, limits.body_bytes(), |dst| {
+        BodyFraming::Chunked => match decode_chunked_body(&leftover, limits.body_bytes(), |dst| {
             read_stream_once(stream, dst, deadline, stop)
         }) {
             Ok(bytes) => bytes,
@@ -611,10 +723,10 @@ fn read_http_request(
         },
     };
 
-    let body = match String::from_utf8(body_bytes) {
-        Ok(text) => text,
-        Err(_) => return WireOutcome::Error(Denied::BadRequest),
-    };
+    // An upload path answers a method or an id it does not serve, whatever bytes came with it.
+    if UploadRoute::of_target(&target).is_none() && std::str::from_utf8(&body).is_err() {
+        return WireOutcome::Error(Denied::BadRequest);
+    }
 
     WireOutcome::Request(OwnedRequest {
         method,
@@ -766,6 +878,118 @@ where
     }
 }
 
+/// Where more bytes of a request come from: how many it put at the start of the buffer, 0 at the
+/// end of the connection.
+pub(super) type Fill<'a> = &'a mut dyn FnMut(&mut [u8]) -> Result<usize, WireOutcome>;
+
+/// A request body read a piece at a time, so that an upload of gigabytes is never whole in memory.
+pub(super) struct BodyStream<'a> {
+    reader: ChunkReader<'a, Fill<'a>>,
+    framing: BodyFraming,
+    /// The bytes of this body ([`BodyFraming::Fixed`]) or of the chunk being read
+    /// ([`BodyFraming::Chunked`]) that are not read yet.
+    remaining: u64,
+    /// The most bytes a chunked body may still announce.
+    allowance: u64,
+    is_complete: bool,
+    is_closed: bool,
+}
+
+impl<'a> BodyStream<'a> {
+    pub(super) fn new(
+        leftover: &'a [u8],
+        framing: BodyFraming,
+        max_bytes: u64,
+        fill: Fill<'a>,
+    ) -> Self {
+        let remaining = match framing {
+            BodyFraming::Fixed(len) => len,
+            BodyFraming::Chunked => 0,
+        };
+        Self {
+            reader: ChunkReader::new(leftover, fill),
+            framing,
+            remaining,
+            allowance: max_bytes,
+            is_complete: framing == BodyFraming::Fixed(0),
+            is_closed: false,
+        }
+    }
+
+    /// The length of the whole body, when its head gave it.
+    pub(super) fn declared_len(&self) -> Option<u64> {
+        match self.framing {
+            BodyFraming::Fixed(len) => Some(len),
+            BodyFraming::Chunked => None,
+        }
+    }
+
+    /// Whether the whole body was read, with the end of its framing.
+    pub(super) fn is_complete(&self) -> bool {
+        self.is_complete
+    }
+
+    /// Whether the connection was lost or the server stops: nobody is left to answer.
+    pub(super) fn is_closed(&self) -> bool {
+        self.is_closed
+    }
+
+    /// Put the next bytes of the body in `piece`, in place of what it held: `max_bytes` of them, or
+    /// fewer when the body ends with them. A chunked body that ends with a full piece is known to
+    /// be complete only after one more read, which gives an empty piece.
+    pub(super) fn read_piece(
+        &mut self,
+        piece: &mut Vec<u8>,
+        max_bytes: usize,
+    ) -> Result<(), Denied> {
+        piece.clear();
+        self.fill_piece(piece, max_bytes)
+            .map_err(|outcome| match outcome {
+                WireOutcome::Error(denied) => denied,
+                WireOutcome::Closed | WireOutcome::Request(_) => {
+                    self.is_closed = true;
+                    Denied::BadRequest
+                }
+            })
+    }
+
+    fn fill_piece(&mut self, piece: &mut Vec<u8>, max_bytes: usize) -> Result<(), WireOutcome> {
+        while !self.is_complete && piece.len() < max_bytes {
+            if self.remaining == 0 {
+                self.start_chunk()?;
+                continue;
+            }
+            let room = max_bytes - piece.len();
+            let take = usize::try_from(self.remaining).map_or(room, |left| left.min(room));
+            self.reader.read_exact_into(piece, take)?;
+            self.remaining -= take as u64;
+            if self.remaining == 0 {
+                match self.framing {
+                    BodyFraming::Fixed(_) => self.is_complete = true,
+                    BodyFraming::Chunked => self.reader.read_crlf()?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn start_chunk(&mut self) -> Result<(), WireOutcome> {
+        let mut line = [0u8; MAX_CHUNK_LINE_BYTES];
+        let line_len = self.reader.read_chunk_size_line(&mut line)?;
+        let size = parse_chunk_size_line(&line[..line_len]).map_err(WireOutcome::Error)? as u64;
+        if size == 0 {
+            // No trailer section is taken, as in `decode_chunked_body`.
+            self.reader.read_crlf()?;
+            self.is_complete = true;
+            return Ok(());
+        }
+        let left = self.allowance.checked_sub(size);
+        self.allowance = left.ok_or(WireOutcome::Error(Denied::PayloadTooLarge))?;
+        self.remaining = size;
+        Ok(())
+    }
+}
+
 /// Decode a strict, bounded RFC 9112 §7.1 `Transfer-Encoding: chunked` body from `leftover` plus
 /// additional reads supplied by `fill`. Enforces `max_body_bytes` before reading or allocating any
 /// chunk payload and rejects non-empty trailer sections after the terminating `0` chunk.
@@ -843,7 +1067,7 @@ fn valid_chunk_extensions(mut rest: &[u8]) -> bool {
     true
 }
 
-fn skip_ows(mut bytes: &[u8]) -> &[u8] {
+pub(super) fn skip_ows(mut bytes: &[u8]) -> &[u8] {
     while let Some((&b, rest)) = bytes.split_first() {
         if b == b' ' || b == b'\t' {
             bytes = rest;
@@ -854,7 +1078,7 @@ fn skip_ows(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-fn take_token(bytes: &[u8]) -> Option<&[u8]> {
+pub(super) fn take_token(bytes: &[u8]) -> Option<&[u8]> {
     let end = bytes
         .iter()
         .position(|&b| !is_tchar(b))
@@ -862,7 +1086,7 @@ fn take_token(bytes: &[u8]) -> Option<&[u8]> {
     (end > 0).then(|| &bytes[end..])
 }
 
-fn take_quoted_string(bytes: &[u8]) -> Option<&[u8]> {
+pub(super) fn take_quoted_string(bytes: &[u8]) -> Option<&[u8]> {
     let mut rest = bytes.strip_prefix(b"\"")?;
     loop {
         rest = match rest {
@@ -879,7 +1103,7 @@ fn take_quoted_string(bytes: &[u8]) -> Option<&[u8]> {
 /// before reading any body bytes.
 pub(super) fn parse_wire_head(
     head: &[u8],
-    max_body_bytes: Option<usize>,
+    max_body_bytes: Option<u64>,
 ) -> Result<(String, String, Vec<(String, String)>, BodyFraming), Denied> {
     let raw = head.strip_suffix(b"\r\n\r\n").ok_or(Denied::BadRequest)?;
     if raw.contains(&0) {
@@ -912,7 +1136,7 @@ pub(super) fn parse_wire_head(
     }
 
     let mut headers = Vec::new();
-    let mut content_length: Option<usize> = None;
+    let mut content_length: Option<u64> = None;
     let mut transfer_encoding: Option<&str> = None;
     let mut has_expect = false;
     for line in lines {
@@ -951,6 +1175,7 @@ pub(super) fn parse_wire_head(
 
     let framing = resolve_body_framing(
         method,
+        target,
         transfer_encoding,
         content_length,
         has_expect,
@@ -962,10 +1187,11 @@ pub(super) fn parse_wire_head(
 
 fn resolve_body_framing(
     method: &str,
+    target: &str,
     transfer_encoding: Option<&str>,
-    content_length: Option<usize>,
+    content_length: Option<u64>,
     has_expect: bool,
-    max_body_bytes: Option<usize>,
+    max_body_bytes: Option<u64>,
 ) -> Result<BodyFraming, Denied> {
     if transfer_encoding.is_some() && content_length.is_some() {
         return Err(Denied::BadRequest);
@@ -982,13 +1208,20 @@ fn resolve_body_framing(
     }
     let body_len = match content_length {
         Some(len) => len,
-        None if method == "POST" => return Err(Denied::LengthRequired),
+        // An upload may be opened with no body at all.
+        None if method == "POST" && path_of(target) != MEDIA_UPLOADS_PATH => {
+            return Err(Denied::LengthRequired);
+        }
         None => 0,
     };
     if max_body_bytes.is_some_and(|max| body_len > max) {
         return Err(Denied::PayloadTooLarge);
     }
     Ok(BodyFraming::Fixed(body_len))
+}
+
+fn path_of(target: &str) -> &str {
+    target.split_once('?').map_or(target, |(path, _)| path)
 }
 
 fn is_http_version_syntax(version: &str) -> bool {
@@ -1002,6 +1235,7 @@ fn is_http_version_syntax(version: &str) -> bool {
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
         202 => "Accepted",
         304 => "Not Modified",
         400 => "Bad Request",
@@ -1011,6 +1245,7 @@ fn reason_phrase(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
         408 => "Request Timeout",
+        409 => "Conflict",
         411 => "Length Required",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",

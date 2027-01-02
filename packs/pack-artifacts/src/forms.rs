@@ -64,6 +64,8 @@ pub mod names {
     pub const THREADS: Name = Name::new("artifacts.form.threads");
     pub const UPLOAD: Name = Name::new("artifacts.form.upload");
     pub const UPLOADED: Name = Name::new("artifacts.form.uploaded");
+    pub const UPLOAD_CHUNK: Name = Name::new("artifacts.form.upload_chunk");
+    pub const UPLOAD_CHUNKED: Name = Name::new("artifacts.form.upload_chunked");
     pub const FILE_VERSION: Name = Name::new("artifacts.form.file_version");
     pub const COMMENT_ASKED: Name = Name::new("artifacts.form.comment_asked");
     pub const COMMENTED: Name = Name::new("artifacts.form.commented");
@@ -386,17 +388,25 @@ pub struct PresenceRead {
 }
 
 /// `artifacts.upload`: a new file (`file` none) or a new version of one. Bytes equal to the head's are no new
-/// version: the head answers.
+/// version: the head answers. The bytes come in `bytes` or in `bytes_b64`, never in both; neither is an empty file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Upload {
     pub file: Option<Id>,
     pub name: String,
     pub media_type: String,
+    #[serde(default)]
     pub bytes: Vec<u8>,
     /// The version this one was made against when that is not the head (a fork); none: the head.
     pub fork_from: Option<u64>,
     /// What it was made from, for a copy of another artifact's version (a sealed file, a render).
     pub made_from: Option<VersionAsked>,
+    /// The bytes as standard base64. Omitted on the original wire, as [`ReadAsked::encoding`] is.
+    #[serde(default)]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub bytes_b64: Option<String>,
 }
 
 /// What `artifacts.upload`, `artifacts.copy` and `artifacts.export` answer.
@@ -408,6 +418,62 @@ pub struct Uploaded {
     pub bytes: u64,
     /// False when the bytes were the head's own and no version was written.
     pub new_version: bool,
+}
+
+/// `artifacts.upload_chunk`: one piece of an upload that comes over several calls. With no `upload_id` the call opens
+/// an upload (at `offset` 0); with one it goes on with it, for the same caller at the same place. What the file is
+/// (`file`, `name`, `media_type`, `fork_from`, `made_from`, as in [`Upload`]) and the two digests are read by the call
+/// that says `finish`; that call writes ONE version of the whole.
+// Every field is on the postcard wire, `bytes_b64` too: a field left out before others would shift them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadChunk {
+    #[serde(default)]
+    pub upload_id: Option<Id>,
+    /// Where this piece begins: exactly where the upload stands.
+    #[serde(default)]
+    pub offset: u64,
+    /// The piece, here or in `bytes_b64`, never in both. An empty piece keeps the upload open.
+    #[serde(default)]
+    pub bytes: Vec<u8>,
+    #[serde(default)]
+    pub bytes_b64: Option<String>,
+    /// This piece is the last: keep the whole as a version.
+    #[serde(default)]
+    pub finish: bool,
+    /// Drop the upload and its bytes. The call carries no piece.
+    #[serde(default)]
+    pub cancel: bool,
+    #[serde(default)]
+    pub file: Option<Id>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub fork_from: Option<u64>,
+    #[serde(default)]
+    pub made_from: Option<VersionAsked>,
+    /// The digest the whole must have: 64 hex digits of either case.
+    #[serde(default)]
+    pub expected_blake3: Option<String>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    /// The length of the whole: no piece may pass it, and the last must reach it.
+    #[serde(default)]
+    pub expected_bytes: Option<u64>,
+}
+
+/// What `artifacts.upload_chunk` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadChunked {
+    pub upload_id: Id,
+    /// Where the next piece begins; after `finish` the length of the whole, after `cancel` 0.
+    pub offset: u64,
+    /// The upload is over: finished or cancelled.
+    pub done: bool,
+    pub cancelled: bool,
+    /// What the finished upload was kept as.
+    pub uploaded: Option<Uploaded>,
 }
 
 /// `artifacts.version.archive` and `artifacts.version.restore`, and what they answer.
@@ -970,6 +1036,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Vec<ThreadSeen>>(names::THREADS);
     w.form::<Upload>(names::UPLOAD);
     w.form::<Uploaded>(names::UPLOADED);
+    w.form::<UploadChunk>(names::UPLOAD_CHUNK);
+    w.form::<UploadChunked>(names::UPLOAD_CHUNKED);
     w.form::<FileVersion>(names::FILE_VERSION);
     w.form::<CommentAsked>(names::COMMENT_ASKED);
     w.form::<Commented>(names::COMMENTED);

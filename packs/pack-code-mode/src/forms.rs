@@ -57,11 +57,12 @@ pub enum CodeSource {
 /// input frame it wrote (`core_pack_api::ActInput`), handed to the Gate unread; every other import's bytes are its
 /// args, whatever they look like.
 ///
-/// JavaScript and TypeScript: prepared source (including the caller surface) and UTF-8 input each
-/// have a 1 MiB limit. For larger files, fetch or generate data in the program. `artifacts.upload`
-/// and `pages.create` stream large `Uint8Array` and byte array fields automatically. For base64,
-/// pass `bytes: await fromBase64(text)` or `bytes: await fromBase64(await store(text))` directly;
-/// do not turn the returned handle back into an array. Stored and decoded handles share 32 MiB per run.
+/// JavaScript and TypeScript: the program, as written and as prepared, and the UTF-8 input each have
+/// a 1 MiB limit. The generated caller surface is not charged to the program. For larger files, fetch
+/// or generate data in the program. `artifacts.upload`, `artifacts.upload_chunk` and `pages.create`
+/// stream a large `bytes` (`Uint8Array`, byte array) or `bytes_b64` (base64 text) automatically, and
+/// take the card of `store`, `toBase64`, `fromBase64` or `chunks` in its place; do not turn a returned
+/// handle back into an array. Stored, encoded and decoded handles share 32 MiB per run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Execute {
     pub code: String,

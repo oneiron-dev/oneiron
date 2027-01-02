@@ -37,7 +37,7 @@ pub fn vault() -> Vault {
 }
 
 pub fn text_file(file: Option<Id>, text: &str) -> Upload {
-    Upload { file, name: "notes.txt".into(), media_type: "text/plain".into(), bytes: text.as_bytes().to_vec(), fork_from: None, made_from: None }
+    Upload { file, name: "notes.txt".into(), media_type: "text/plain".into(), bytes: text.as_bytes().to_vec(), fork_from: None, made_from: None, bytes_b64: None }
 }
 
 /// The Owner uploads a text and answers the file's key and what the upload said.

@@ -83,7 +83,7 @@ mod versions_beside_hold_tests;
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
 pub use behind::{
-    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, is_content, row_unit_for_peer, row_unit_if_admitted, take_replacement, take_replacement_with, units_for_peer, units_for_peer_counted, units_for_rows, wants_mark,
+    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, is_content, local_eviction_epoch, row_unit_for_peer, row_unit_if_admitted, take_replacement, take_replacement_with, units_for_peer, units_for_peer_counted, units_for_rows, wants_mark, wants_mark_as,
 };
 #[allow(deprecated)]
 pub use holding::erase_progress;

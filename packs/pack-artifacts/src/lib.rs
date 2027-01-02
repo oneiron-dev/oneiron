@@ -75,6 +75,8 @@ pub mod verbs {
     pub const UNITS: Name = Name::new("artifacts.units");
     pub const THREADS: Name = Name::new("artifacts.threads");
     pub const UPLOAD: Name = Name::new("artifacts.upload");
+    /// One piece of an upload that comes over several calls: it opens, goes on, finishes as ONE version, or cancels.
+    pub const UPLOAD_CHUNK: Name = Name::new("artifacts.upload_chunk");
     /// Keeps a new file at the call's place from one version of a file the caller is shown at any place.
     // CHOICE[turn-file-names]: the row that asked for it gives no name; this one stands in until one is ruled.
     pub const COPY: Name = Name::new("artifacts.copy");

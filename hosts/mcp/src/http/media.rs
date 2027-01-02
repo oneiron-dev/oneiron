@@ -8,10 +8,19 @@
 //!   explicit query overrides (`variant`, `format`, `w`, `h`, `q`, `artifact`, `version`), strong
 //!   immutable `ETag`, `If-None-Match` -> `304 Not Modified`, `Vary: Accept, Authorization`,
 //!   `X-Content-Type-Options: nosniff`, and `Cache-Control: private, max-age=31536000, immutable`.
+//!
+//! Binary uploads (`POST /media/v1/artifacts`, `/media/v1/uploads`) are in [`uploads`].
+
+mod uploads;
+
+pub use uploads::{
+    MAX_MEDIA_UPLOAD_BYTES, MEDIA_ARTIFACTS_UPLOAD_PATH, MEDIA_UPLOADS_PATH, MEDIA_UPLOADS_PREFIX,
+};
+pub(super) use uploads::{UploadRequest, UploadRoute, route_upload};
 
 use super::access::{Access, AdmittedSeat, Configured, Denied, bind_seat, trim_ows, verify_token};
 use super::routes::{Headers, parse_bearer, parse_quality};
-use super::{Request, ResponseBody, WireResponse};
+use super::{ResponseBody, WireRequest, WireResponse};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -289,7 +298,7 @@ struct AuthorizedArtifact {
 /// Route and serve `GET` / `HEAD /media/v1/artifacts/<blob_hash_hex>`.
 pub(super) fn route_media(
     host: &Configured<'_>,
-    request: Request<'_>,
+    request: WireRequest<'_>,
     blob_hex: &str,
     query: Option<&str>,
     headers: &Headers<'_>,

@@ -824,6 +824,8 @@ enum BlobLayout {
 pub(crate) struct BlobFiles {
     files: Arc<dyn StoreFiles>,
     key: Arc<FileKey>,
+    /// The uploads open now ([`blob_uploads`]).
+    uploads: Mutex<BTreeMap<core_base::Id, blob_uploads::BlobUploadSession>>,
 }
 
 impl BlobFiles {
@@ -832,7 +834,7 @@ impl BlobFiles {
         if writes {
             files.make_folder(BLOB_FOLDER).map_err(|e| io("make the folder of large bytes", e))?;
         }
-        Ok(BlobFiles { files, key })
+        Ok(BlobFiles { files, key, uploads: Mutex::default() })
     }
 
     fn name(hash: &BlobHash) -> String {
@@ -888,9 +890,30 @@ impl BlobFiles {
                 )
             })?
         };
+        if self.has_checked(hash)? {
+            return Ok(());
+        }
         let name = Self::name(hash);
-        write_whole(self.files.as_ref(), BLOB_FOLDER, &hash.to_hex(), &sealed).map_err(|failed| {
-            match self.files.remove(&format!("{name}.tmp")).and_then(|()| self.files.remove(&name)) {
+        let tmp = format!("{name}.tmp");
+        let mut renamed = false;
+        let wrote = self
+            .files
+            .write_new(&tmp, &sealed)
+            .map_err(|e| io("write a file", e))
+            .and_then(|()| {
+                self.files.rename(&tmp, &name).map_err(|e| io("rename a file", e))?;
+                renamed = true;
+                self.files
+                    .flush_folder(BLOB_FOLDER)
+                    .map_err(|e| io("flush the store's folder", e))
+            });
+        wrote.map_err(|failed| {
+            let clean = if renamed {
+                self.files.remove(&tmp).and_then(|()| self.files.remove(&name))
+            } else {
+                self.files.remove(&tmp)
+            };
+            match clean {
                 Ok(()) => Refusal::new(STAGING_NOT_WRITTEN, format!("large bytes could not be staged on the disk ({}); nothing of them is kept", failed.why)),
                 Err(_) => failed,
             }
@@ -899,6 +922,14 @@ impl BlobFiles {
 
     pub fn has(&self, hash: &BlobHash) -> bool {
         self.files.exists(&Self::name(hash)).unwrap_or(false)
+    }
+
+    /// Checked existence probe for staging: propagates non-NotFound I/O errors so a failed stat
+    /// never fools finish/stage into overwriting or unlinking an already-committed blob file.
+    pub fn has_checked(&self, hash: &BlobHash) -> Result<bool, Refusal> {
+        self.files
+            .exists(&Self::name(hash))
+            .map_err(|e| io("check a file", e))
     }
 
     /// The bytes of the sealed file of `hash` on the disk; `None` when it is not there.
@@ -1082,6 +1113,8 @@ impl BlobFiles {
         self.files.flush_folder(BLOB_FOLDER).map_err(|e| io("flush the folder of large bytes", e))
     }
 }
+
+pub(crate) mod blob_uploads;
 
 const VAULT_VOLUME_MARKER: &str = ".volume-id";
 const BUILD_VOLUME_MARKER: &str = ".oneiron-volume-id";
@@ -1343,6 +1376,8 @@ impl Drop for WorkspaceJournal {
     }
 }
 
+#[cfg(test)]
+mod blob_upload_tests;
 #[cfg(test)]
 mod chunked_blob_tests;
 

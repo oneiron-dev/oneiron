@@ -257,6 +257,12 @@ pub struct Gate {
     /// that is handed it stops its background work at the next piece (after the markers, which a read may depend on)
     /// and says `more`: the door answers first, and the work goes on in the next turn. Memory of this open Gate only.
     pub(crate) door_waiting: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// How long a tick may fire what is due while a hand-over waits for it (`Gate::slice_what_is_due`), and the due row
+    /// the next tick begins at when one was cut short. Memory of this open Gate only.
+    pub(crate) due_slice: Option<std::time::Duration>,
+    pub(crate) due_goes_on: Option<core_schedule::DueKey>,
+    /// When the step that arms what hears last ran (`tick::hear::arm_hearing`). Memory of this open Gate only.
+    pub(crate) hearing_ran_at: Option<std::time::Instant>,
     /// Where the mover's walk over the things that have large files stands (`tick::tiers`, objective 52): the page
     /// it goes on with, and when its next round begins. Memory of this open Gate only.
     pub(crate) tier_walk: tick::tiers::Walk,
@@ -264,6 +270,10 @@ pub struct Gate {
     /// in the order they were staged: an act's end removes the ones it holds that no row uses (`call::go_on`).
     /// Memory of this open Gate only; a part a stop left is removed by the Store's next open.
     pub(crate) staged_parts: Vec<core_rows::store::BlobHash>,
+    /// The uploads of large bytes open now (`CoreCalls::begin_blob_upload`), which go on from act to act: whose each
+    /// is, and what its scan found so far. Memory of this open Gate only; the Store drops them when it closes.
+    pub(crate) blob_uploads:
+        std::collections::BTreeMap<core_base::fingerprint::Id, call::nested::ActiveBlobUpload>,
     /// The host's source of bytes no one can foresee, kept from `open`: an act's random bytes are drawn from it
     /// (`call::nested::GateCalls::act_random`; needs HEALTH-RANDOM, ESIGN-LINK).
     pub(crate) fresh: Arc<dyn open::FreshSource>,
@@ -508,6 +518,7 @@ impl Gate {
             quoted_call: None,
             asked_at: None,
             staged_parts: Vec::new(),
+            blob_uploads: Default::default(),
             told_held: Default::default(),
             parked_seals_owed: true,
             standing_access: Default::default(),
@@ -519,6 +530,9 @@ impl Gate {
             in_erase_sweep: false,
             feed_held: Default::default(),
             door_waiting: None,
+            due_slice: None,
+            due_goes_on: None,
+            hearing_ran_at: None,
             tier_walk: Default::default(),
             came_in: Default::default(),
             came_in_from,

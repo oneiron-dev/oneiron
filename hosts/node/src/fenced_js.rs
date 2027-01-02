@@ -38,6 +38,11 @@ wasmtime::component::bindgen!({
 
 /// The component of `components/code-run-quickjs`, pinned and compiled by this crate's `build.rs`.
 const NATIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/code-run.cwasm"));
+/// The most bytes of source a guest is loaded from: `typed_prepare::MAX_RUNNABLE_BYTES` of the pack `code-mode`, a
+/// program of 1 MiB behind the generated bindings of its caller's verbs.
+const MAX_GUEST_SOURCE_BYTES: usize = 4 << 20;
+/// The same with what this fence adds: [`SDK`], [`HELPERS`] and the recursion guards.
+const MAX_PREPARED_GUEST_SOURCE_BYTES: usize = 6 << 20;
 /// The component heads the text of an uncaught error with a line of its own: this, then a position.
 const SAID: &str = "oneiron-guest-error/1 ";
 
@@ -265,14 +270,16 @@ const __sites = new WeakMap();
 const __streamAt = 64 << 10;
 const __uploadBytes = values => {
     if (values instanceof Uint8Array) return values;
-    const size = values.length;
-    const bytes = new Uint8Array(size);
-    let i = 0;
-    while (i < size) {
-        const n = values[i];
-        if ((n & 255) !== n) throw new RangeError(`bytes[${i}] must be an integer in 0..255`);
-        bytes[i++] = n;
+    // Check by iteration and copy natively: one loop over the indices for both
+    // burns a third more fuel, more than a step has for 1.3 million entries.
+    for (const n of values) {
+        if ((n & 255) !== n) {
+            const i = values.findIndex(n => (n & 255) !== n);
+            throw new RangeError(`bytes[${i}] must be an integer in 0..255`);
+        }
     }
+    const bytes = new Uint8Array(values.length);
+    bytes.set(values);
     return bytes;
 };
 const __callVerb = async function(verb, args, view) {
@@ -280,10 +287,22 @@ const __callVerb = async function(verb, args, view) {
     const site = new Error();
     const resolvedView = view === "model" || view === "whole" ? view : __defaultView;
     try {
-        if (verb === "artifacts.upload" || verb === "artifacts.revise") {
+        const upload = verb === "artifacts.upload" || verb === "artifacts.upload_chunk";
+        if (upload || verb === "artifacts.revise") {
             const bytes = args?.bytes;
             if ((bytes instanceof Uint8Array || Array.isArray(bytes)) && bytes.length >= __streamAt) {
                 args = {...args, bytes: await store(__uploadBytes(bytes))};
+            }
+        }
+        // Base64 is text in the form: a card of it (toBase64, store, chunks)
+        // must expand to a string, not to an array of its bytes.
+        if (upload) {
+            const text = args?.bytes_b64;
+            const large = typeof text === "string" && text.length >= __streamAt;
+            const card = large ? await store(text) : text;
+            const handle = card?.handle ?? card?.ref;
+            if (typeof handle === "string" && handle.startsWith("bytes:")) {
+                args = {...args, bytes_b64: {handle, utf8: true}};
             }
         }
         // Revisions carry text, not byte arrays. Keep the form's string type
@@ -424,16 +443,17 @@ fn sdk(source: &str) -> String {
     format!("const __defaultView = \"{view}\";{helpers}{SDK}")
 }
 
-fn check_message(part: &str, size: usize) -> anyhow::Result<()> {
+fn check_size(part: &str, size: usize, limit: usize) -> anyhow::Result<()> {
     anyhow::ensure!(
-        size <= MESSAGE,
-        "oversize {part} ({size} bytes, 1 MiB limit); fetch large data at run time and pass a store() or fromBase64() handle"
+        size <= limit,
+        "oversize {part} ({size} bytes, {} MiB limit); fetch large data at run time and pass a store() or fromBase64() handle",
+        limit >> 20
     );
     Ok(())
 }
 
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
-    check_message("guest source", code.len())?;
+    check_size("guest source", code.len(), MAX_GUEST_SOURCE_BYTES)?;
     let source = std::str::from_utf8(code)?;
     let mut syntax = None;
     let handler = core_gate::call::sandboxed_input(input)
@@ -481,8 +501,12 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
         };
         (js, input)
     };
-    check_message("prepared guest source", code.len())?;
-    check_message("guest input", args.len())?;
+    check_size(
+        "prepared guest source",
+        code.len(),
+        MAX_PREPARED_GUEST_SOURCE_BYTES,
+    )?;
+    check_size("guest input", args.len(), MESSAGE)?;
     Ok(Request {
         body: serde_json::to_string(&(code, std::str::from_utf8(args)?))?,
         syntax,
@@ -870,6 +894,128 @@ mod tests {
     use core_pack_api::runner::{RunValues, with_run_values};
 
     const BUDGET: u64 = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+
+    /// The bindings of `count` verbs, as `caller_surface` of the pack `code-mode` writes them.
+    fn caller_surface(count: usize) -> String {
+        let mut js = String::new();
+        for n in 0..count {
+            let mut path = format!("verb{n:04}");
+            js.push_str(&format!("const {path} = "));
+            let inner = [
+                "history",
+                "attachments",
+                "by_reader",
+                "in_place",
+                "with_their_notes",
+                "read_page",
+            ];
+            for (depth, name) in inner.iter().enumerate() {
+                let indent = "  ".repeat(depth + 1);
+                js.push_str(&format!(
+                    "Object.freeze({{ __proto__: null,\n{indent}[\"{name}\"]: "
+                ));
+                path = format!("{path}.{name}");
+            }
+            js.push_str(&format!(
+                "async (input) => globalThis.__callVerb(\"{path}\", input)"
+            ));
+            for depth in (0..inner.len()).rev() {
+                js.push_str(&format!(",\n{}}})", "  ".repeat(depth)));
+            }
+            js.push_str(";\n");
+        }
+        js
+    }
+
+    /// A program of `len` bytes or some more, each row of it `row`, that sums its rows and calls one verb.
+    fn long_program(len: usize, row: &str) -> (String, usize) {
+        let mut code = String::from("let total = 0;\n");
+        let mut rows = 0;
+        while code.len() < len {
+            code.push_str(&format!("total += \"{row}\".length;\n"));
+            rows += 1;
+        }
+        code.push_str(
+            "finish([total, await verb0879.history.attachments.by_reader.in_place\
+             .with_their_notes.read_page({total})]);",
+        );
+        (code, rows * row.encode_utf16().count())
+    }
+
+    /// The program as the pack `code-mode` hands it over, behind the bindings of 880 verbs, run as an act runs it.
+    fn runs_behind_a_large_surface(program: &str, total: usize) {
+        let surface = caller_surface(880);
+        let code = format!(
+            "{surface}\nvar __codeModePreamble = {}; await (async () => {{\n{program}\n}})();\n",
+            surface.lines().count() + 2
+        );
+        assert!(
+            (450 << 10..600 << 10).contains(&surface.len()),
+            "{}",
+            surface.len()
+        );
+        assert!(code.len() > MESSAGE && code.len() <= MAX_GUEST_SOURCE_BYTES);
+        let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
+        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+        let values = RunValues {
+            unix_ms: 1_700_000_000_000,
+            seed: [1; 32],
+        };
+        let mut guest =
+            with_run_values(values, || fence.load(code.as_bytes(), b"", &mut fuel)).unwrap();
+        let asked = guest.step(None, &mut fuel);
+        let GuestStep::Import { import, args } = asked else {
+            panic!("{asked:?}: {:?}", guest.trap_text());
+        };
+        assert_eq!(
+            import.as_str(),
+            "verb0879.history.attachments.by_reader.in_place.with_their_notes.read_page"
+        );
+        assert_eq!(args, format!(r#"{{"total":{total}}}"#).into_bytes());
+        let output = b"\"kept\"".to_vec();
+        let ended = guest.step(Some(ImportAnswer::Answered { output }), &mut fuel);
+        assert!(
+            matches!(&ended, GuestStep::Done { output } if *output == format!(r#"[{total},"kept"]"#).into_bytes()),
+            "{ended:?}: {:?}",
+            guest.trap_text()
+        );
+    }
+
+    #[test]
+    fn a_guest_source_past_one_message_runs_to_its_end() {
+        for len in [600 << 10, MESSAGE - 1024] {
+            let (program, total) = long_program(len, &"text ".repeat(20));
+            runs_behind_a_large_surface(&program, total);
+        }
+        // One character outside Latin-1 makes the whole source two bytes a character in the guest.
+        let (program, total) = long_program(600 << 10, &"heron \u{96ea}".repeat(12));
+        runs_behind_a_large_surface(&program, total);
+    }
+
+    #[test]
+    fn each_part_of_a_request_has_its_own_limit() {
+        let said = |code: &str, input: &[u8]| match request(code.as_bytes(), input) {
+            Ok(_) => String::new(),
+            Err(e) => e.to_string(),
+        };
+        let spaces = |len| " ".repeat(len);
+        assert_eq!(said(&spaces(MAX_GUEST_SOURCE_BYTES), b""), "");
+        let why = said(&spaces(MAX_GUEST_SOURCE_BYTES + 1), b"");
+        assert!(
+            why.starts_with("oversize guest source (4194305 bytes, 4 MiB limit)"),
+            "{why}"
+        );
+        // The recursion guards make this one many times longer.
+        let why = said(&"(() => f());\n".repeat(60_000), b"");
+        assert!(why.starts_with("oversize prepared guest source ("), "{why}");
+        assert!(why.contains("6 MiB limit"), "{why}");
+        assert_eq!(said("", &vec![b'x'; MESSAGE]), "");
+        let why = said("", &vec![b'x'; MESSAGE + 1]);
+        assert!(
+            why.starts_with("oversize guest input (1048577 bytes, 1 MiB limit)"),
+            "{why}"
+        );
+    }
 
     fn run(source: &str, input: &str, limit: u64) -> (GuestStep, Option<String>, u64) {
         let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));

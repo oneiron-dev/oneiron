@@ -36,6 +36,9 @@ const FEED_PAGE: usize = 256;
 /// The most entries a stretch that has room reads on to past a full page ([`stretch`]).
 const FEED_READ_ON: usize = FEED_PAGE * 16;
 
+/// On a machine that is not the home, the least time between two runs of the step while a hand-over is under way.
+const REST_IN_A_HANDOVER: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The reader of the Store's feed that is the pack's place in it on this machine.
 pub(crate) fn reader(pack: &Name) -> Vec<u8> {
     [b"gate.hears.".as_slice(), pack.as_str().as_bytes()].concat()
@@ -116,9 +119,8 @@ pub(crate) fn untold_marks_of_an_erase(gate: &Gate, batch: &Batch, times: crate:
 /// the Gate's own entries (each commit's receipt and its signature) stand between them. That is a BOUND: past
 /// [`FEED_READ_ON`] entries, and wherever the job's own bound or a tick falls, a stretch ends between two commits
 /// that belong together, and the entry that hears is told the second in a later stretch. The arming step and the
-/// firing read the same stretch.
-fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<Stretch, Refusal> {
-    let mut limit = FEED_PAGE;
+/// firing read the same stretch: both begin with a page of `limit` = [`FEED_PAGE`] on the home.
+fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, mut limit: usize) -> Result<Stretch, Refusal> {
     loop {
         let found = stretch_within(gate, pass, pack, job, limit)?;
         if !found.room || limit >= FEED_READ_ON {
@@ -254,7 +256,19 @@ fn stretch_within(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, limi
 
 /// The step: for each pack in force that hears, arm its job when a change waits, or move this machine's cursor
 /// over a page that holds nothing to tell.
+///
+/// A machine that is not the home arms nothing: the step only moves its cursors, a commit for each pack. While a
+/// hand-over is under way (`Gate::slice_what_is_due`) every tick finds rows that just came, and the next lot waits
+/// for those commits: there the cursors move once in [`REST_IN_A_HANDOVER`], and at the first tick after it.
 pub(super) fn arm_hearing(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let rests = gate.due_slice.is_some()
+        && gate
+            .hearing_ran_at
+            .is_some_and(|at| at.elapsed() < REST_IN_A_HANDOVER);
+    if rests && !super::due::home_in_force(gate, &gate.store.snapshot()) {
+        return;
+    }
+    gate.hearing_ran_at = Some(std::time::Instant::now());
     let jobs = super::due::jobs_here(gate, pass.core_jobs);
     let hearing: Vec<(Name, JobDecl)> = jobs.iter().filter(|d| d.what.hears() && gate.tables.hears.contains_key(&d.owner)).map(|d| (d.owner.clone(), d.what.clone())).collect();
     for (pack, job) in hearing {
@@ -268,13 +282,22 @@ pub(super) fn arm_hearing(gate: &mut Gate, pass: &mut Pass<'_>) {
 }
 
 fn arm_one(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<(), Refusal> {
-    // A page with nothing to tell is passed and the next one read, as far as the tick's budget goes.
-    while arm_from_one_page(gate, pass, pack, job)? && pass.take() {}
+    // A page with nothing to tell is passed and the next one read, as far as the tick's budget goes. Each page passed is
+    // a commit: a machine that is not the home, which a hand-over gives thousands of entries at a time, goes on with
+    // longer ones. The home does not: the firing reads from the cursor again, a page of [`FEED_PAGE`] first, and has to
+    // find in it the change the job was armed for.
+    let mut limit = FEED_PAGE;
+    while arm_from_one_page(gate, pass, pack, job, limit)? && pass.take() {
+        if !super::due::home_in_force(gate, &gate.store.snapshot()) {
+            limit = FEED_READ_ON;
+        }
+    }
     Ok(())
 }
 
-/// One page of the pack's feed. True when the page held nothing to tell, the cursor moved past it and more waits.
-fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<bool, Refusal> {
+/// One page of the pack's feed, of `limit` entries or more. True when the page held nothing to tell, the cursor moved
+/// past it and more waits.
+fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl, limit: usize) -> Result<bool, Refusal> {
     let reader = reader(pack);
     // The place of an earlier install that was removed is no place: the pack starts as one that never heard.
     if let Some(left) = gate.store.cursor(&reader).filter(|cursor| cursor.at == heard::DROPPED) {
@@ -283,7 +306,7 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
         pass.landed(land(gate, c, pass.times)?);
         return Ok(false);
     }
-    let found = match stretch(gate, pass, pack, job) {
+    let found = match stretch(gate, pass, pack, job, limit) {
         Ok(found) => found,
         // A pack that hears for the first time on this machine starts here.
         Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader, first_place(gate, pack)).map(|()| false),
@@ -393,7 +416,7 @@ pub(super) fn drop_removed(gate: &mut Gate, pass: &mut Pass<'_>) -> Result<(), R
 /// The firing of the job that hears, as an act. `None`: nothing waits to be told (the stretch landed before a
 /// stop, or what waited was told elsewhere), and the firing is done.
 pub(super) fn fire(gate: &mut Gate, pass: &mut Pass<'_>, _item: &DueItem, job: &JobDecl, pack: &Name, work: WorkId) -> Option<(CallAnswer, Vec<AskedToRead>)> {
-    let found = match stretch(gate, pass, pack, job) {
+    let found = match stretch(gate, pass, pack, job, FEED_PAGE) {
         Ok(found) if found.changes.is_empty() => return None,
         Ok(found) => found,
         Err(refusal) => return Some((CallAnswer::Refused { refusal, receipt: None }, Vec::new())),

@@ -1246,6 +1246,7 @@ dependencies = [
  "proofs-harness",
  "rustix",
  "serde",
+ "sha2 0.11.0",
  "tempfile",
  "zstd",
 ]

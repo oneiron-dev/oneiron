@@ -43,6 +43,9 @@ pub fn is_valid_legacy_owner_open_decl(decl: &KeyDecl) -> bool {
 ///   decodes under that pin hash (Off, Removed, Candidate, or NoPinInForce packs never participate).
 /// - On a log-only replay without catalogue rows, a rooted vault's signed `ACT_INSTALL` pins in
 ///   `folded_pins` matching `tables.pins` participate.
+///
+/// A pin of `tables.pins` is the hash of a declaration the tables were built of: a row that holds the bytes of that
+/// hash holds that declaration, and it is not decoded again here (each receive asks this for every pack).
 pub fn active_in_force_pins(
     view: &dyn View,
     tables: &Tables,
@@ -67,9 +70,13 @@ pub fn active_in_force_pins(
         let Some(pin) = row.pin_in_force() else {
             continue;
         };
-        if !tables.pins.contains(&pin) || row.declaration(&pin.hash).is_err() {
+        if !tables.pins.contains(&pin) || !row.holds(&pin.hash) {
             continue;
         }
+        debug_assert!(
+            row.declaration(&pin.hash).is_ok(),
+            "a pin of the tables names a declaration that reads"
+        );
         out.insert(name, pin);
     }
     if rooted {

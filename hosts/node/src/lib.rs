@@ -71,7 +71,7 @@ use core_gate::core_body::part_b::effects::OUTSIDE_USE;
 use core_gate::core_body::part_b::machine::REDEEM;
 use core_gate::effect::OutsidePort;
 use core_gate::open::{FreshSource, OpenArgs, RecoveryRoot, Start, StoreAt};
-use core_gate::receive::{Pass, ReceiveReport};
+use core_gate::receive::{JudgedBy, Pass, ReceiveReport, RetentionMark};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Ports, Times};
 use core_machine::MachineId;
@@ -263,6 +263,13 @@ mod frame {
     /// end of that lot, in the same form. Its Gate applied all of them, and the sender may hand it the next lot. The
     /// last lot has [`APPLIED`] for its word: the sender's progress moves on no other.
     pub const LOT_APPLIED: u8 = 8;
+    /// Before a `Beyond` hand-over: commit (u64) + receiver [`RetentionMark`] (`boot` [32] + `evictions` u64)
+    /// that must still hold on the receiver for skipped held rows to remain sound.
+    pub const BEYOND: u8 = 9;
+    /// The receiver's word that its [`RetentionMark`] no longer matches a `Beyond` hand-over's
+    /// precondition (e.g. after a local RP-7 eviction or reopen): sender clears `applied_by` and
+    /// immediately falls back to a full pass without advancing `applied`.
+    pub const BEYOND_STALE: u8 = 10;
 
     pub fn of(kind: u8, bytes: &[u8]) -> Vec<u8> {
         [&[kind][..], bytes].concat()
@@ -270,9 +277,46 @@ mod frame {
     pub fn commit(kind: u8, commit: u64) -> Vec<u8> {
         of(kind, &commit.to_le_bytes())
     }
-    /// The commit number of an [`AT`] or [`APPLIED`] frame (after its kind byte); `None` when it is not 8 bytes.
+    /// The commit number of an [`AT`], [`APPLIED`] (legacy), or [`BEYOND_STALE`] frame.
     pub fn commit_of(rest: &[u8]) -> Option<u64> {
         rest.try_into().ok().map(u64::from_le_bytes)
+    }
+    fn encode_commit_mark(kind: u8, commit: u64, mark: super::RetentionMark) -> Vec<u8> {
+        [
+            &[kind][..],
+            &commit.to_le_bytes(),
+            &mark.boot.to_stored(),
+            &mark.evictions.to_le_bytes(),
+        ]
+        .concat()
+    }
+    fn decode_commit_mark(rest: &[u8]) -> Option<(u64, super::RetentionMark)> {
+        let (commit, rest) = rest.split_first_chunk::<8>()?;
+        let (boot, evictions) = rest.split_first_chunk::<33>()?;
+        let evictions: [u8; 8] = evictions.try_into().ok()?;
+        Some((
+            u64::from_le_bytes(*commit),
+            super::RetentionMark {
+                boot: core_base::fingerprint::Id::from_stored(boot)?,
+                evictions: u64::from_le_bytes(evictions),
+            },
+        ))
+    }
+    pub fn applied_retained(commit: u64, mark: super::RetentionMark) -> Vec<u8> {
+        encode_commit_mark(APPLIED, commit, mark)
+    }
+    /// Parses either legacy 8-byte `APPLIED(commit)` (`retained = None`) or 48-byte `APPLIED(commit, RetentionMark)`.
+    pub fn applied_of(rest: &[u8]) -> Option<(u64, Option<super::RetentionMark>)> {
+        if rest.len() == 8 {
+            return commit_of(rest).map(|c| (c, None));
+        }
+        decode_commit_mark(rest).map(|(c, m)| (c, Some(m)))
+    }
+    pub fn beyond(commit: u64, mark: super::RetentionMark) -> Vec<u8> {
+        encode_commit_mark(BEYOND, commit, mark)
+    }
+    pub fn beyond_of(rest: &[u8]) -> Option<(u64, super::RetentionMark)> {
+        decode_commit_mark(rest)
     }
     pub fn refused(commit: u64, count: usize) -> Vec<u8> {
         let count = u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes();
@@ -670,6 +714,21 @@ fn heap_live() -> u64 {
     heap::live_and_peak().0
 }
 
+/// A hand-over whose word is not in yet ([`Handed::flying`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PassKind {
+    Full,
+    Changes,
+    Beyond(RetentionMark),
+}
+
+struct Flown {
+    wants: Option<core_base::fingerprint::Id>,
+    owes: Option<&'static str>,
+    by: Option<Arc<JudgedBy>>,
+    kind: PassKind,
+}
+
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
 /// on the other machine's own word alone: a path that took the units says only that they left.
 #[derive(Default)]
@@ -685,16 +744,22 @@ struct Handed {
     /// The mark of the other machine's wants at `applied` (`core_replica::wants_mark`): while it holds, the next
     /// hand-over is only what changed since `applied` (`Gate::units_since`).
     applied_wants: Option<core_base::fingerprint::Id>,
+    /// What the units of the hand-over at `applied` were judged by, when it left in lots: once only the wants moved,
+    /// the pass over the whole vault leaves out what the other machine holds from it.
+    applied_by: Option<Arc<JudgedBy>>,
+    /// Receiver's [`RetentionMark`] confirmed when it applied `applied`. Required alongside
+    /// `applied_by` before `outgoing_beyond` may skip held rows.
+    applied_retained: Option<RetentionMark>,
     /// What the other machine is owed beyond the rows changed since `applied`, and why: the hand-over it applied left
     /// rows out (their large bytes could not be read here) or it said it refused units of it ([`frame::REFUSED`]).
     /// While it stands, the next hand-over passes over the whole vault, until one is applied that owes nothing.
     applied_owes: Option<&'static str>,
     /// The hand-overs the path took whose word is not in yet, by the commit they were handed at (the newest is at
-    /// `sent`): the mark of the wants their units were judged by, and what each leaves owed and why. The other
+    /// `sent`): the mark of the wants their units were judged by, what each leaves owed and why, and the wants. The other
     /// machine's word for any of them moves `applied` there with these (each hand-over holds every row changed
     /// since `applied` when it left): under a stream of commits a newer one has left before the word for an older
     /// one is in. At most [`FLYING_KEPT`], the newest.
-    flying: BTreeMap<u64, (Option<core_base::fingerprint::Id>, Option<&'static str>)>,
+    flying: BTreeMap<u64, Flown>,
     /// The commit number this machine's units were last handed at and the path took them; none since the path last
     /// refused.
     sent: Option<u64>,
@@ -737,6 +802,10 @@ struct Run {
     at: Option<u64>,
     units: Vec<Vec<u8>>,
     split: bool,
+    beyond: Option<RetentionMark>,
+    /// Receiver's [`RetentionMark`] sampled when this run first entered `take_in` (survives
+    /// waiting-for-piece retries so mid-run evictions never produce a trusted retention mark).
+    start_mark: Option<Option<RetentionMark>>,
 }
 
 /// What one turn of the loop did.
@@ -1305,6 +1374,11 @@ impl Host {
         if let Some(home) = &self.home_embedder {
             home.follow(&mut self.gate);
         }
+        // A lot waits for the end of the tick, on both machines: beside a hand-over what is due goes in slices.
+        let hands_over = self.incoming.goes_on_now()
+            || self.handed.values().any(|handed| handed.sending.is_some());
+        self.gate
+            .slice_what_is_due(hands_over.then_some(HANDOVER_SLICE));
         let report = self.gate.tick(self.clock.now(), budget);
         if let Some(native) = &self.native {
             native.keep_receipts(&report.receipts);
@@ -1362,6 +1436,12 @@ impl Host {
             .into_iter()
             .chain(arrived)
             .map(|run| {
+                if run.split {
+                    // R3-01: Direct receive bypasses `take_in` retention-mark and wait tracking.
+                    // Discard the split cut so later nonzero offsets or `END` on a subsequent
+                    // `turn()` cannot certify an untracked prefix or skip unresolved waits.
+                    self.incoming.discard(run.from);
+                }
                 (
                     run.from,
                     self.gate.receive(run.from, run.units, self.clock.now()),
@@ -1387,6 +1467,10 @@ impl Host {
             .chain(arrived)
             .map(|run| {
                 let from = run.from;
+                if run.split {
+                    // R3-01: Direct receive bypasses `take_in` retention-mark and wait tracking.
+                    self.incoming.discard(from);
+                }
                 let report =
                     self.gate
                         .receive_asking(from, run.units, self.clock.now(), &mut |bytes| {
@@ -1447,27 +1531,46 @@ impl Host {
                 Some((&frame::END, rest)) => {
                     runs.extend(self.incoming.end(from, rest));
                 }
+                Some((&frame::BEYOND, rest)) => {
+                    if let Some((at, mark)) = frame::beyond_of(rest) {
+                        self.incoming.note_beyond(from, at, mark);
+                    }
+                }
                 Some((&frame::AT, at)) => {
                     self.incoming.discard(from);
+                    let at_commit = frame::commit_of(at);
+                    let beyond = at_commit.and_then(|c| self.incoming.take_beyond(from, c));
                     match runs.last_mut() {
                         Some(last) if !last.split && last.from == from => {
-                            last.at = frame::commit_of(at).or(last.at);
+                            last.at = at_commit.or(last.at);
+                            if beyond.is_some() {
+                                last.beyond = beyond;
+                            }
                         }
                         _ => runs.push(Run {
                             from,
-                            at: frame::commit_of(at),
+                            at: at_commit,
                             units: Vec::new(),
                             split: false,
+                            beyond,
+                            start_mark: None,
                         }),
                     }
                 }
-                Some((&frame::APPLIED, at)) => {
+                Some((&frame::APPLIED, rest)) => {
                     if let Some(handed) = self.handed.get_mut(&from)
-                        && let Some(at) = frame::commit_of(at)
-                        && handed.accept_applied(at)
+                        && let Some((at, retained)) = frame::applied_of(rest)
+                        && handed.accept_applied(at, retained)
                     {
                         self.gate.hold_feed_for(from, handed.applied, now.recording);
                         door::trace_commit("applied", from, at);
+                    }
+                }
+                Some((&frame::BEYOND_STALE, rest)) => {
+                    if let Some(handed) = self.handed.get_mut(&from)
+                        && let Some(at) = frame::commit_of(rest)
+                    {
+                        handed.beyond_stale(at);
                     }
                 }
                 Some((&frame::LOT_APPLIED, rest)) => {
@@ -1507,6 +1610,8 @@ impl Host {
                             at: None,
                             units: vec![unit],
                             split: false,
+                            beyond: None,
+                            start_mark: None,
                         }),
                     }
                 }
@@ -1645,15 +1750,50 @@ impl Host {
     }
 
     /// Hands `run` to the Gate. It is kept when rows of it wait for a piece; else its sender is owed the word for it.
-    fn take_in(&mut self, run: Run, now: Times) -> (MachineId, ReceiveReport) {
+    fn take_in(&mut self, mut run: Run, now: Times) -> (MachineId, ReceiveReport) {
         let from = run.from;
+        let mark_before = *run
+            .start_mark
+            .get_or_insert_with(|| self.gate.retention_mark());
+        self.incoming.note_start_mark(&run, mark_before);
+        if let Some(required) = run.beyond
+            && mark_before != Some(required)
+        {
+            self.incoming.discard(from);
+            self.waiting.remove(&from);
+            if let Some(at) = run.at {
+                let stale = frame::commit(frame::BEYOND_STALE, at);
+                let owed = self.owed.entry(from).or_default();
+                if !owed.contains(&stale) {
+                    owed.push(stale);
+                }
+            }
+            return (from, ReceiveReport::default());
+        }
         let (report, waits) = self.receive_run(&run, now);
+        let mark_after = self.gate.retention_mark();
+        if let Some(required) = run.beyond
+            && mark_after != Some(required)
+        {
+            self.incoming.discard(from);
+            self.waiting.remove(&from);
+            if let Some(at) = run.at {
+                let stale = frame::commit(frame::BEYOND_STALE, at);
+                let owed = self.owed.entry(from).or_default();
+                if !owed.contains(&stale) {
+                    owed.push(stale);
+                }
+            }
+            return (from, report);
+        }
         if !report.refused.is_empty() {
             eprintln!("{}", refusals_told(from, &report.refused));
         }
         let settled = report.refused.iter().filter(|r| is_settled(r)).count();
-        let handled = report.taken + report.known + settled > 0;
+        let handled = report.taken + report.known + settled > 0
+            || (run.beyond.is_some() && run.units.is_empty());
         let handled_by_now = self.incoming.handled(&run, handled);
+        let consistent_mark = self.incoming.observe_mark(&run, mark_before, mark_after);
         let mut words = Vec::new();
         // The units refused beside the ones taken are named to the sender before its word that the run is applied: the
         // sender owes them again (its hand-overs are only what changed since).
@@ -1663,13 +1803,26 @@ impl Host {
         {
             words.push(frame::refused(at, report.refused.len() - settled));
         }
+        if consistent_mark.is_none() {
+            run.start_mark = Some(None);
+        }
         match self.waiting.get_mut(&from) {
-            Some(before) if waits => before.units.extend(run.units),
+            Some(before) if waits => {
+                before.units.extend(run.units);
+                if before.beyond.is_none() {
+                    before.beyond = run.beyond;
+                }
+                if consistent_mark.is_none() || before.start_mark != run.start_mark {
+                    before.start_mark = Some(None);
+                }
+            }
             Some(_) => {}
             None if waits => {
                 self.waiting.insert(from, run);
             }
-            None if handled_by_now => words.extend(self.incoming.word(&run)),
+            None if handled_by_now => {
+                words.extend(self.incoming.words_retained(&run, consistent_mark));
+            }
             None => {}
         }
         let owed = self.owed.entry(from).or_default();
@@ -1795,7 +1948,8 @@ impl Host {
             // acknowledgement. Re-sending a backlog must wait for the deadline.
             let ack = handed.ack(now);
             let few = ack == handover::Ack::Waiting || carry == Carry::Few;
-            let due = handed.applied != Some(commit)
+            let due = self.met.contains(peer)
+                && handed.applied != Some(commit)
                 && (!few
                     || (handed.sent != Some(commit) && handed.owes_few(&self.gate, *peer, now)));
             let began = Instant::now();
@@ -1911,10 +2065,19 @@ impl Host {
         now: Times,
         carry: Carry,
     ) -> (Vec<MachineId>, Vec<(MachineId, Result<usize, Refusal>)>) {
-        let machines: Vec<MachineId> = self
-            .met
-            .iter()
-            .copied()
+        let mut candidates: BTreeSet<MachineId> = self.met.iter().copied().collect();
+        // R2-06: A reopened receiver rejecting a stale `Beyond` handover must still deliver
+        // `BEYOND_STALE` back to the sender before meeting it through a handled unit.
+        for (peer, owed) in &self.owed {
+            if owed
+                .iter()
+                .any(|f| matches!(f.first(), Some(&frame::BEYOND_STALE)))
+            {
+                candidates.insert(*peer);
+            }
+        }
+        let machines: Vec<MachineId> = candidates
+            .into_iter()
             .filter(|machine| *machine != me)
             .filter(|machine| carry == Carry::All || self.has_few_for(*machine, now))
             .collect();
@@ -1936,9 +2099,16 @@ impl Host {
     /// it was not handed. Never on a path that refused the last try or is slow. A commit that is not on the disk
     /// yet (a plain read's alone) is not asked for here: those reach the disk as one group, not one a turn.
     fn has_few_for(&self, peer: MachineId, now: Times) -> bool {
+        let has_stale = self.owed.get(&peer).is_some_and(|owed| {
+            owed.iter()
+                .any(|f| matches!(f.first(), Some(&frame::BEYOND_STALE)))
+        });
         let Some(handed) = self.handed.get(&peer) else {
-            return false;
+            return has_stale;
         };
+        if has_stale && handed.pause_ms == 0 {
+            return true;
+        }
         if handed.pause_ms > 0 || handed.is_slow() {
             return false;
         }
@@ -2251,6 +2421,8 @@ mod tests {
                 at: None,
                 units: vec![],
                 split: false,
+                beyond: None,
+                start_mark: None,
             },
         );
         assert_eq!(send(&mut host, other), None);
@@ -2379,6 +2551,16 @@ mod tests {
         }
         let through = (through as u64).to_le_bytes();
         [&[frame::LOT_APPLIED][..], &at.to_le_bytes(), &through].concat()
+    }
+
+    fn words_for(gate: &Gate, at: u64, through: usize, last: bool) -> Vec<Vec<u8>> {
+        if last {
+            return vec![
+                frame::applied_retained(at, gate.retention_mark().unwrap()),
+                frame::commit(frame::APPLIED, at),
+            ];
+        }
+        vec![word(at, through, false)]
     }
 
     #[derive(Default)]
@@ -2763,7 +2945,13 @@ mod tests {
             assert!(units.is_empty() || (report.taken > 0 && two.b.gate.seq() > before));
             all.extend(units);
             let answer = two.answers();
-            assert_eq!(answer, [(peer, word(cut, all.len(), last))]);
+            assert_eq!(
+                answer,
+                words_for(&two.b.gate, cut, all.len(), last)
+                    .into_iter()
+                    .map(|w| (peer, w))
+                    .collect::<Vec<_>>()
+            );
             if !on_its_way.is_empty() {
                 assert!(two.lot().is_empty(), "a third lot under way");
             }
@@ -2842,8 +3030,15 @@ mod tests {
             let report = give(&mut two.b, lot).remove(0).1;
             assert_eq!(report.refused.len(), refused);
             let answers = two.answers();
-            let words = [frame::refused(cut, refused), word(cut, through, last)];
-            assert_eq!(answers, words.map(|word| (peer, word)));
+            let mut words = vec![frame::refused(cut, refused)];
+            words.extend(words_for(&two.b.gate, cut, through, last));
+            assert_eq!(
+                answers,
+                words
+                    .into_iter()
+                    .map(|word| (peer, word))
+                    .collect::<Vec<_>>()
+            );
             give(&mut two.a, answers);
         }
         let handed = &two.a.handed[&peer];
@@ -2944,7 +3139,13 @@ mod tests {
         assert_eq!(next(&two), without + carried_ms);
         let piece = two.lot();
         assert_eq!(give(&mut two.b, piece)[0].1.waiting, 0);
-        assert_eq!(two.answers(), [(peer, word(cut, through, last))]);
+        assert_eq!(
+            two.answers(),
+            words_for(&two.b.gate, cut, through, last)
+                .into_iter()
+                .map(|w| (peer, w))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -2964,6 +3165,103 @@ mod tests {
                  settled memory.row_erased=2, settled replica.written_after_removal=1",
                 &from.0.to_hex()[..12]
             )
+        );
+    }
+    #[test]
+    fn r2_06_reopened_receiver_delivers_beyond_stale_and_sender_recovers_full_pass() {
+        let mut two = Two::of(paired(Default::default(), 4));
+        let (sender_id, peer) = (two.a.machine(), two.b.machine());
+        let cut = two.a.gate.seq();
+
+        // 1) Initial full pass completes; A records B's retention mark m0.
+        loop {
+            let lot = two.lot();
+            if lot.is_empty() {
+                break;
+            }
+            let (_, last) = units_of(&lot);
+            let _ = give(&mut two.b, lot);
+            let ans = two.answers();
+            give(&mut two.a, ans);
+            if last {
+                break;
+            }
+        }
+        let m0 = two.b.gate.retention_mark().unwrap();
+        assert_eq!(two.a.handed[&peer].applied, Some(cut));
+        assert_eq!(two.a.handed[&peer].applied_retained, Some(m0));
+        assert!(two.a.handed[&peer].applied_by.is_some());
+
+        // 2) Simulate B reopening: B has a fresh boot id (different from m0) and has NOT met A yet!
+        two.b.met.clear();
+        two.b.handed.clear();
+        let stale_mark = RetentionMark {
+            boot: core_base::fingerprint::Id::of(
+                core_base::fingerprint::Purpose::new("test.r2_06.old_boot"),
+                &[b"pre-reopen-boot"],
+            ),
+            evictions: m0.evictions,
+        };
+        assert!(!two.b.gate.retains(stale_mark));
+
+        // 3) A sends a Beyond(next_commit, stale_mark) pass to B.
+        let next_commit = cut + 1;
+        two.a.handed.get_mut(&peer).unwrap().applied_retained = Some(stale_mark);
+        let beyond_frames = vec![
+            (sender_id, frame::beyond(next_commit, stale_mark)),
+            (sender_id, frame::commit(frame::AT, next_commit)),
+        ];
+        let _ = give(&mut two.b, beyond_frames);
+
+        // 4) Even though B.met is EMPTY (reopened with no explicit meet), BOTH Carry::Few and
+        //    Carry::All MUST select A to deliver BEYOND_STALE back to A without emitting units!
+        assert!(
+            two.b.has_few_for(sender_id, two.b.clock.now()),
+            "Carry::Few must deliver queued BEYOND_STALE to unmet sender"
+        );
+        let stale_reply = two.answers();
+        assert_eq!(
+            stale_reply,
+            vec![(peer, frame::commit(frame::BEYOND_STALE, next_commit))],
+            "reopened receiver must deliver BEYOND_STALE even with empty met set"
+        );
+        assert!(
+            !two.b.met.contains(&sender_id),
+            "delivering BEYOND_STALE must not prematurely mark unmet peer as met"
+        );
+
+        // 5) Deliver BEYOND_STALE to A: A clears applied_by/applied_retained so its next pass
+        //    is a non-Beyond full pass!
+        give(&mut two.a, stale_reply);
+        assert!(two.a.handed[&peer].applied_by.is_none());
+        assert!(two.a.handed[&peer].applied_retained.is_none());
+    }
+
+    #[test]
+    fn r3_01_direct_receive_discards_split_cut_so_later_turn_cannot_certify_prefix() {
+        let mut two = Two::of(paired(Default::default(), 1_500));
+        let (sender_id, peer) = (two.a.machine(), two.b.machine());
+        let lot1 = two.lot();
+        assert!(!lot1.is_empty());
+        assert_ne!(lot1.last().unwrap().1[0], frame::END, "need multi-lot pass");
+
+        // 1) Consume Lot 1 via direct `Host::receive()` (bypasses `take_in` bookkeeping).
+        let raw_lot1: Vec<Vec<u8>> = lot1.into_iter().map(|(_, f)| f).collect();
+        two.wire.send(sender_id, peer, raw_lot1).unwrap();
+        let direct = two.b.receive();
+        assert!(!direct.is_empty() && direct[0].1.taken > 0);
+        // Split cut must have been discarded immediately.
+        assert!(two.answers().is_empty());
+
+        // 2) Send Lot 2 (nonzero offset) + END into `take_in` (`give`): because the prefix was
+        //    consumed directly without retention/wait tracking, `Incoming` must reject the
+        //    continuation and emit NO `APPLIED` word!
+        let lot2 = two.lot();
+        assert!(!lot2.is_empty());
+        let _ = give(&mut two.b, lot2);
+        assert!(
+            two.answers().is_empty(),
+            "continuation of directly-consumed split cut must never emit APPLIED"
         );
     }
 }

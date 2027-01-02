@@ -1470,8 +1470,8 @@ impl PageFile {
     }
 
     /// Reads ahead: every entry from `from` on (from the first, with `None`), in the order of
-    /// the slots, as owned values. It asks the disk for [`TOGETHER`] pages at a time and holds
-    /// no more than those; it passes by the cache, so a whole pass counts as no use of a page.
+    /// the slots, as owned values. It asks the disk for one page, then two, then four, then
+    /// [`TOGETHER`] at a time, so one that is soon left reads few in vain, and holds no more than those; it passes by the cache, so a whole pass counts as no use of a page.
     pub fn ahead<'a>(
         &'a self,
         files: &'a dyn StoreFiles,
@@ -1486,6 +1486,7 @@ impl PageFile {
             next,
             end: self.pages(),
             from: from.cloned(),
+            together: 1,
             part: 0,
             table: None,
             ready: VecDeque::new(),
@@ -1588,6 +1589,7 @@ impl PageFile {
             next: self.page_from_part(part),
             end: self.pages(),
             from: None,
+            together: 1,
             part,
             table: None,
             ready: VecDeque::new(),
@@ -1642,6 +1644,7 @@ impl PageFile {
             next,
             end,
             from: None,
+            together: 1,
             part,
             table: Some(table.clone()),
             ready: VecDeque::new(),
@@ -1759,6 +1762,8 @@ pub(crate) struct Ahead<'a> {
     /// The page the read ends before: neither it nor one after it is asked for.
     end: u32,
     from: Option<Slot>,
+    /// How many pages are asked for together next.
+    together: u32,
     /// Nothing of a part before this one is given.
     part: u8,
     /// With a table, nothing is given but the entries of `part` under it.
@@ -1774,7 +1779,8 @@ impl Iterator for Ahead<'_> {
             if self.next >= self.end {
                 return None;
             }
-            let until = self.end.min(self.next + TOGETHER as u32);
+            let until = self.end.min(self.next + self.together);
+            self.together = (self.together * 2).min(TOGETHER as u32);
             let numbers: Vec<u32> = (self.next..until).collect();
             self.next = until;
             match self.file.read_pages(self.files, self.key, &numbers) {

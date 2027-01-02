@@ -1560,6 +1560,53 @@ pub(crate) fn unstage_blob(gate: &mut Gate, hash: &BlobHash) {
     let _ = gate.writer.handle.unstage_blob(hash);
 }
 
+/// Opens an upload of large bytes that goes on over several acts. Whose it is, the caller keeps in
+/// `Gate::blob_uploads`.
+pub(crate) fn begin_blob_upload(gate: &mut Gate, upload_id: Id, now_ms: u64) -> Result<(), Refusal> {
+    gate.writer.handle.begin_blob_upload(upload_id, now_ms)
+}
+
+pub(crate) fn append_blob_upload(
+    gate: &mut Gate,
+    upload_id: Id,
+    offset: u64,
+    bytes: &[u8],
+    now_ms: u64,
+) -> Result<u64, Refusal> {
+    let handle = &mut gate.writer.handle;
+    let appended = handle.append_blob_upload(upload_id, offset, bytes, now_ms);
+    if handle.blob_upload_offset(upload_id).is_none() {
+        // A write the disk refused ended the upload in the Store.
+        gate.blob_uploads.remove(&upload_id);
+    }
+    appended
+}
+
+/// Ends an upload and keeps its bytes with one hold, which the act gives back with [`unstage_blob`] as it does the
+/// hold of a [`stage_blob`].
+pub(crate) fn finish_blob_upload(
+    gate: &mut Gate,
+    upload_id: Id,
+) -> Result<core_rows::store::BlobUploadFinished, Refusal> {
+    gate.writer.handle.finish_blob_upload_until_taken_back(upload_id)
+}
+
+pub(crate) fn cancel_blob_upload(gate: &mut Gate, upload_id: Id) -> Result<bool, Refusal> {
+    gate.writer.handle.cancel_blob_upload(upload_id)
+}
+
+/// Ends the uploads no act went on with for [`BLOB_UPLOAD_TTL_MS`](crate::call::nested::BLOB_UPLOAD_TTL_MS).
+pub(crate) fn sweep_blob_uploads(gate: &mut Gate, now_ms: u64) {
+    if gate.blob_uploads.is_empty() {
+        return;
+    }
+    let handle = &mut gate.writer.handle;
+    // A file that cannot be removed now is removed at the next open, as every blob no row uses.
+    let _ = handle.sweep_blob_uploads(now_ms, crate::call::nested::BLOB_UPLOAD_TTL_MS);
+    gate.blob_uploads
+        .retain(|upload_id, _| handle.blob_upload_offset(*upload_id).is_some());
+}
+
 /// The bytes of a staging of [`stage_blob`] whose hold is not given back, read whole; `None` for any other hash (need
 /// G23: the code an act staged, handed to the host's runner). A read: it writes nothing, and it can NOT read bytes no
 /// staging holds, also not bytes only a row uses.

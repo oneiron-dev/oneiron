@@ -10,18 +10,22 @@ use super::archive::PURPOSE_PENDING_STAMP;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Op, Row, RowKey, Stamp, View, Want};
+use core_memory::lineage::LINEAGE_BY_SOURCE;
+use core_rows::store::{Batch, LaidIndex, Op, Row, RowIndex, RowKey, Stamp, View, Want};
 use std::collections::BTreeMap;
 
 pub(crate) struct Pending<'a> {
     base: &'a dyn View,
     rows: BTreeMap<RowKey, Option<Row>>,
+    /// The base's index of lineage by source, kept for the rows laid here too: the index entries of an arriving row
+    /// ask it for the rows that waited on it.
+    by_source: LaidIndex,
     stamp: Stamp,
 }
 
 impl<'a> Pending<'a> {
     pub(crate) fn new(base: &'a dyn View, stamp: Stamp) -> Pending<'a> {
-        Pending { base, rows: BTreeMap::new(), stamp }
+        Pending { base, rows: BTreeMap::new(), by_source: LaidIndex::new(LINEAGE_BY_SOURCE), stamp }
     }
 
     /// A pending view whose own puts carry a stand-in for the Gate's stamp of the commit: by
@@ -36,15 +40,20 @@ impl<'a> Pending<'a> {
         self.rows.remove(key);
     }
 
+    fn set(&mut self, key: RowKey, row: Option<Row>) {
+        self.by_source.file(&key, row.as_ref());
+        self.rows.insert(key, row);
+    }
+
     /// Takes in ops that carry their own stamps (rows that arrived as they were written).
     pub(crate) fn take_ops(&mut self, ops: &[Op]) {
         for op in ops {
             match op {
                 Op::Put { key, row } => {
-                    self.rows.insert(key.clone(), Some(row.clone()));
+                    self.set(key.clone(), Some(row.clone()));
                 }
                 Op::Delete { key } => {
-                    self.rows.insert(key.clone(), None);
+                    self.set(key.clone(), None);
                 }
                 _ => {}
             }
@@ -60,10 +69,10 @@ impl<'a> Pending<'a> {
             match w {
                 Want::Put(d) => {
                     let row = Row::new(d.kind.clone(), d.place, self.stamp, d.body.clone()).with_readers(d.readers.clone());
-                    self.rows.insert(d.key.clone(), Some(row));
+                    self.set(d.key.clone(), Some(row));
                 }
                 Want::Delete(k) => {
-                    self.rows.insert(k.clone(), None);
+                    self.set(k.clone(), None);
                 }
                 Want::Owe { .. } => {}
             }
@@ -98,5 +107,77 @@ impl View for Pending<'_> {
 
     fn seq(&self) -> u64 {
         self.base.seq()
+    }
+
+    fn indexed(&self, index: &RowIndex, under: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+        self.by_source.indexed(self, self.base, index, under)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_memory::lineage::{Lineage, SourceMark, lineage_draft};
+    use core_rows::scope::Place;
+    use core_rows::store::{Change, Draft};
+    use std::collections::BTreeSet;
+
+    fn stamp() -> Stamp {
+        let one = Id::of(crate::PURPOSE_WANTS_MARK, &[b"a test"]);
+        Stamp { who: one, when: Moment(1), basis: one, machine: one }
+    }
+
+    /// Each key that files a row of the lineage table, as a read of the whole table finds it.
+    fn claims_the_scan(view: &dyn View) {
+        let rows = view.scan(&LINEAGE_BY_SOURCE.table, b"");
+        let filed = |row: &Row| (LINEAGE_BY_SOURCE.keys)(row);
+        let mut keys: BTreeSet<Vec<u8>> = rows.iter().flat_map(|(_, row)| filed(row)).collect();
+        keys.extend(filed(&lineage("gone", &["old source"]).1));
+        for under in keys {
+            let mut found = rows.clone();
+            found.retain(|(_, row)| filed(row).contains(&under));
+            assert_eq!(view.indexed(&LINEAGE_BY_SOURCE, &under), Some(found));
+        }
+    }
+
+    fn lineage(of: &str, from: &[&str]) -> (RowKey, Row) {
+        let key = |name: &str| RowKey::new(core_rows::memory::TABLE_RECORD, name.as_bytes());
+        let sources = from.iter().map(|name| (key(name), SourceMark::Unknown));
+        let lineage = Lineage {
+            written_from: from.iter().map(|name| key(name)).collect(),
+            sources: sources.collect(),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
+        let draft = lineage_draft(&key(of), Place::whole_world(stamp().who), &lineage);
+        (draft.key, Row::new(draft.kind, draft.place, stamp(), draft.body))
+    }
+
+    fn put(of: &str, from: &[&str]) -> Op {
+        let (key, row) = lineage(of, from);
+        Op::Put { key, row }
+    }
+
+    fn draft(of: &str, from: &[&str]) -> Batch {
+        let (key, row) = lineage(of, from);
+        Batch::new().put(Draft::new(key, row.kind, row.place, row.body))
+    }
+
+    #[test]
+    fn the_index_of_lineage_holds_for_the_rows_laid_over_it() {
+        let (store, mut writer) = core_store::Store::open_in_memory();
+        writer.keep_index(LINEAGE_BY_SOURCE);
+        let stood = draft("one", &["x", "old source"]).and(draft("two", &["x"]));
+        writer.apply(Change::from_batch(stood, &stamp())).unwrap();
+        let before = store.snapshot();
+        let mut pending = Pending::stand_in(&before, stamp().who, Moment(2));
+        claims_the_scan(&pending);
+        pending.take_ops(&[put("one", &["y"]), put("three", &["x", "y"])]);
+        claims_the_scan(&pending);
+        pending.take(draft("four", &["y"]).delete(lineage("two", &[]).0));
+        claims_the_scan(&pending);
+        pending.take_ops(&[Op::Delete { key: lineage("three", &[]).0 }]);
+        claims_the_scan(&pending);
+        assert_eq!(pending.scan(&LINEAGE_BY_SOURCE.table, b"").len(), 2);
     }
 }

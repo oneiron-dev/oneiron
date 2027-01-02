@@ -155,6 +155,7 @@ pub(super) enum Denied {
     MethodNotAllowed(&'static str),
     NotAcceptable,
     RequestTimeout,
+    Conflict,
     LengthRequired,
     PayloadTooLarge,
     UnsupportedMediaType,

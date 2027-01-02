@@ -594,6 +594,7 @@ mod pages {
             bytes: b"not a revision".to_vec(),
             fork_from: None,
             made_from: None,
+            bytes_b64: None,
         };
         let denied = refused(v.owner_answer(verbs::UPLOAD, &upload, desk()));
         assert_eq!(denied.word, words::FORM_REFUSED);

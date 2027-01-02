@@ -985,6 +985,7 @@ fn real_vault_read_check_sighted_history_and_withheld_room() {
         bytes: b"first".to_vec(),
         fork_from: None,
         made_from: None,
+        bytes_b64: None,
     };
     let first: Uploaded = vault.owner(files::UPLOAD, &upload, place);
     let cut = vault.now();

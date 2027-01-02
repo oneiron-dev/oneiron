@@ -433,6 +433,10 @@ impl CatalogueRow {
         self.held.remove(hash);
         self.in_force.retain(|h| h != hash);
     }
+    /// True when this row holds the very bytes `hash` is made of (FP4), without reading them as a declaration.
+    pub fn holds(&self, hash: &ContentHash) -> bool {
+        self.held.get(hash).is_some_and(|bytes| ContentHash::of(bytes) == *hash)
+    }
     /// The declaration of a pin this row holds.
     pub fn declaration(&self, hash: &ContentHash) -> Result<Declaration, Refusal> {
         let bytes = self.held.get(hash).ok_or_else(|| {

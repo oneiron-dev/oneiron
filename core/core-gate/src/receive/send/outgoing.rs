@@ -11,12 +11,13 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
-use core_replica::Unit;
 use core_replica::behind::{self, PeerWants, RowJudge, StoredBehind};
+use core_replica::{Follows, Unit, follows_of};
 use core_rows::store::{Row, RowKey, View, WholeView};
 use core_store::{Snapshot, Store};
 use core_vault::log::TABLE_ACT;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::vec::IntoIter;
 
@@ -54,11 +55,50 @@ pub struct OutgoingView {
     admission: (Id, bool),
 }
 
+/// Receiver-side state token proving no local RP-7 eviction or Gate reopen/wipe occurred since the
+/// peer acknowledged `base`. A `Beyond` pass is valid ONLY while the receiver still reports this exact mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionMark {
+    /// Per-open random `Gate::boot` id (changes on every restart / reopen / wipe).
+    pub boot: Id,
+    /// Persistent local RP-7 eviction counter (`core_replica::local_eviction_epoch`).
+    pub evictions: u64,
+}
+
+/// What the units of one hand-over were judged by: the peer's wants then, and its own word of what it follows. The
+/// sender keeps it beside the commit the peer applied, in memory only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JudgedBy {
+    peer: PeerWants,
+    said: Option<Follows>,
+}
+
+/// Sender's knowledge of a previously acknowledged handover AND the receiver's [`RetentionMark`]
+/// reported when it applied that handover. Both are required before `outgoing_beyond` skips held rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldByPeer {
+    pub judged_by: Arc<JudgedBy>,
+    pub retained: RetentionMark,
+}
+
+/// A pass over the whole vault for a peer whose wants alone moved since the hand-over it applied. The peer holds what
+/// the judgement of then gives it ONLY while its [`RetentionMark`] still equals `required`, so of a row nothing
+/// touched since (and carrying no blob bindings), only a unit that differs from that is owed.
+struct Beyond {
+    held: Arc<JudgedBy>,
+    required: RetentionMark,
+    /// The keys a pass over the changes alone would look at: rows that changed since, and the rows that carry them.
+    /// Each is judged as in any other pass.
+    changed: BTreeSet<RowKey>,
+}
+
 /// A single cut of `Gate::units_owed`. Rows written later belong to the next pass.
 pub struct Outgoing {
     snapshot: Snapshot,
     source: MachineId,
     peer: PeerWants,
+    judged_by: Arc<JudgedBy>,
+    beyond: Option<Beyond>,
     mark: Id,
     pass: Pass,
     acts: IntoIter<Unit>,
@@ -208,6 +248,70 @@ impl Gate {
         self.outgoing_with_start(machine, times, base, owes, None::<fn(u64)>)
     }
 
+    /// What `machine` was handed beyond doubt when it applied `base` by the wants `held`, though its wants moved since:
+    /// `None` unless they are all that moved. The mark of a hand-over is made again on this snapshot with the wants of
+    /// then: when it is the mark of `base`, a pass over the changes alone would be right for a peer that still had those
+    /// wants ([`changes_after`] says so on the same terms as ever). A Grant that carries otherwise, or a lower level, is
+    /// judged afresh.
+    /// Current receiver retention state (`boot` id + RP-7 local eviction epoch). A `Beyond` handover
+    /// skipped rows under the assumption that the receiver still reports the exact [`RetentionMark`]
+    /// it acknowledged at `base`.
+    /// Current receiver retention state (`boot` id + RP-7/replacement local eviction epoch).
+    /// Returns `None` if reading the epoch faulted or the stored value is undecodable (R2-03).
+    pub fn retention_mark(&self) -> Option<RetentionMark> {
+        let evictions = core_replica::local_eviction_epoch(&self.store.snapshot())?;
+        Some(RetentionMark {
+            boot: self.boot,
+            evictions,
+        })
+    }
+
+    /// True when this Gate cleanly reads its retention state and has neither restarted, locally
+    /// evicted any row under RP-7, nor dropped rows via replacement since reporting `expected`.
+    pub fn retains(&self, expected: RetentionMark) -> bool {
+        self.retention_mark() == Some(expected)
+    }
+
+    fn beyond(
+        &self,
+        snapshot: &Snapshot,
+        peer: &PeerWants,
+        base: Option<(u64, Id)>,
+        owes: Option<&'static str>,
+        held: Option<&HeldByPeer>,
+    ) -> Option<Beyond> {
+        let held_peer = held?;
+        let held = &held_peer.judged_by;
+        if held.peer.machine != peer.machine || held.peer.carriage != peer.carriage {
+            return None;
+        }
+        // A machine told to keep less may let go of what it holds: it is owed the whole vault, as ever.
+        if peer.level < held.peer.level {
+            return None;
+        }
+        let (was, said) = (&held.peer, held.said.as_ref());
+        let machines = &self.folded.machine;
+        let mark = mark_with_kinds(
+            snapshot,
+            behind::wants_mark_as(snapshot, machines, was, said),
+        );
+        let after = changes_after(self, snapshot, peer.machine, mark, base, owes).ok()?;
+        let changed = self.store.feed_since(after).into_iter().map(|e| e.key);
+        let (keys, _) = behind::keys_for_rows_as(
+            snapshot,
+            machines,
+            was,
+            said,
+            Some(&TABLE_CATALOGUE),
+            &changed.collect(),
+        );
+        Some(Beyond {
+            held: held.clone(),
+            required: held_peer.retained,
+            changed: keys.into_iter().collect(),
+        })
+    }
+
     /// Like `outgoing`, notifying the caller of a nonempty cut before sorting or encoding.
     pub fn outgoing_with_start(
         &self,
@@ -215,6 +319,22 @@ impl Gate {
         times: Times,
         base: Option<(u64, Id)>,
         owes: Option<&'static str>,
+        start: Option<impl FnOnce(u64)>,
+    ) -> Result<Outgoing, Refusal> {
+        self.outgoing_beyond(machine, times, base, owes, None, start)
+    }
+
+    /// Like `outgoing_with_start`. `held` pairs what the units of the hand-over at `base` were judged
+    /// by ([`Outgoing::judged_by`]) with the receiver's [`RetentionMark`] at `base`: when only the
+    /// peer's wants moved since, the pass over the whole vault leaves out non-blob units the peer
+    /// holds from then, conditioned on [`Outgoing::beyond_requires`] still matching the receiver.
+    pub fn outgoing_beyond(
+        &self,
+        machine: MachineId,
+        times: Times,
+        base: Option<(u64, Id)>,
+        owes: Option<&'static str>,
+        held: Option<&HeldByPeer>,
         start: Option<impl FnOnce(u64)>,
     ) -> Result<Outgoing, Refusal> {
         self.hands_out()?;
@@ -228,6 +348,7 @@ impl Gate {
         let unread = self.store.unread_so_far();
         let mut changes = Vec::new();
         let mut phase = Phase::Done;
+        let mut beyond = None;
         let pass = match plan {
             Ok(after) => {
                 let changed = self
@@ -249,6 +370,7 @@ impl Gate {
             Err(why) => {
                 if admitted {
                     phase = Phase::Acts(0);
+                    beyond = self.beyond(&snapshot, &peer, base, owes, held);
                 }
                 Pass::Full { why, looked: 0 }
             }
@@ -296,7 +418,16 @@ impl Gate {
         if let Some(r) = snapshot.fault() {
             return Err(r);
         }
+        let said = follows_of(&snapshot, machine);
+        if let Some(r) = snapshot.fault() {
+            return Err(r);
+        }
         Ok(Outgoing {
+            judged_by: Arc::new(JudgedBy {
+                peer: peer.clone(),
+                said,
+            }),
+            beyond,
             checked: snapshot.seq(),
             cut_seq: snapshot.seq(),
             snapshot,
@@ -379,6 +510,8 @@ struct Lot<'a> {
     snapshot: &'a Snapshot,
     view: &'a OutgoingView,
     judge: RowJudge<'a>,
+    /// The judgement of what the peer holds, and the keys it does not speak for ([`Beyond`]).
+    holds: Option<(RowJudge<'a>, &'a BTreeSet<RowKey>)>,
     cut_seq: u64,
     remaining: usize,
     bytes: usize,
@@ -410,6 +543,27 @@ impl Lot<'_> {
                 .is_none_or(|seq| seq <= self.cut_seq)
     }
 
+    /// True when the peer holds `unit` of an earlier hand-over: nothing it is made of was written since, and the wants
+    /// of then gave the peer the same unit. Three things always leave again: what was projected from the row (a thin
+    /// index names readers of other rows, which the changes do not lead back to it); a short number, which a peer
+    /// passes over without a refusal until it holds what proves it; and a catalogue row, which leaves as the last one
+    /// an Owner's act proved until the act for the newer one is here (`send::proved_catalogue_unit`).
+    fn is_held(&self, key: &RowKey, row: &Row, unit: &Unit) -> bool {
+        self.holds.as_ref().is_some_and(|(judge, changed)| {
+            let itself = match unit {
+                Unit::Catalogue(_) => false,
+                Unit::Row(c) => c.key == *key,
+                _ => true,
+            };
+            itself
+                && key.table != core_replica::TABLE_THIN_INDEX
+                && !model_numbers::tables().contains(&key.table)
+                && !changed.contains(key)
+                && !unit_has_blobs(self.snapshot, unit)
+                && judge.unit_for_row(self.snapshot, key, row).as_ref() == Some(unit)
+        })
+    }
+
     fn row(&mut self, key: &RowKey, row: &Row) -> bool {
         if !self.in_cut(key) {
             return true;
@@ -417,6 +571,9 @@ impl Lot<'_> {
         let Some(unit) = self.judge.unit_for_row(self.snapshot, key, row) else {
             return true;
         };
+        if self.is_held(key, row, &unit) {
+            return true;
+        }
         // Recheck the source key, not a projected key. This also covers a thin index,
         // delete-mark companions and a row purged or redacted since the pinned snapshot.
         if self.view.now.seq() != self.snapshot.seq()
@@ -473,7 +630,9 @@ impl Lot<'_> {
                 if !self.in_cut(&key) {
                     return None;
                 }
-                self.judge.unit_for_row(self.snapshot, &key, &row)
+                self.judge
+                    .unit_for_row(self.snapshot, &key, &row)
+                    .filter(|unit| !self.is_held(&key, &row, unit))
             })
             .collect();
         let mut ordered = in_sending_order(acts).into_iter();
@@ -590,6 +749,21 @@ impl Outgoing {
     pub fn pass(&self) -> &Pass {
         &self.pass
     }
+    /// What the units of this cut are judged by.
+    pub fn judged_by(&self) -> &Arc<JudgedBy> {
+        &self.judged_by
+    }
+    /// Receiver [`RetentionMark`] required for this cut to be valid when it skipped previously held
+    /// rows (`Beyond`). `None` for a full or normal feed pass with no retention precondition.
+    pub fn beyond_requires(&self) -> Option<RetentionMark> {
+        self.beyond.as_ref().map(|b| b.required)
+    }
+    /// This cut goes on where `before` stood (`Gate::outgoing_from_cursor`): what the peer holds stays left out.
+    pub fn go_on_from(&mut self, before: &mut Outgoing) {
+        if self.judged_by == before.judged_by && self.cut_seq == before.cut_seq {
+            self.beyond = before.beyond.take();
+        }
+    }
     pub fn left_out(&self) -> usize {
         self.left_out
     }
@@ -597,7 +771,14 @@ impl Outgoing {
         self.phase == Phase::Done && self.acts.len() == 0 && self.changes.len() == 0
     }
 
+    /// `None` also for a pass that leaves out what the peer holds: only this process knows what that is.
     pub fn cursor(&self) -> Option<OutgoingCursor> {
+        self.place().filter(|_| self.beyond.is_none())
+    }
+
+    /// Where this cut stands, for this process alone to go back to: a cut made from it
+    /// (`Gate::outgoing_from_cursor`) is told what the peer holds with [`Outgoing::go_on_from`].
+    pub fn place(&self) -> Option<OutgoingCursor> {
         if self.abandoned
             || !matches!(self.pass, Pass::Full { .. })
             || self.snapshot.fault().is_some()
@@ -711,6 +892,18 @@ impl Outgoing {
                 &self.peer,
                 Some(const { &TABLE_CATALOGUE }),
             ),
+            holds: self.beyond.as_ref().map(|beyond| {
+                let (was, said) = (&beyond.held.peer, beyond.held.said.as_ref());
+                let machines = &view.folded.machine;
+                let judge = RowJudge::as_it_was(
+                    &self.snapshot,
+                    machines,
+                    was,
+                    said,
+                    Some(const { &TABLE_CATALOGUE }),
+                );
+                (judge, &beyond.changed)
+            }),
             cut_seq: self.cut_seq,
             remaining: max_units,
             bytes: max_bytes,
@@ -1079,3 +1272,40 @@ impl Outgoing {
 
 #[cfg(test)]
 mod tests;
+
+/// True when `unit` (or any of its `TABLE_VERSION_BESIDE` companions) carries large-bytes bindings
+/// in `snapshot`. Mirrors `send::name_uses` so `Beyond` never skips a row that gained a late
+/// `Op::UseBlobFor` binding without an `Op::Put` / feed entry.
+fn unit_has_blobs(snapshot: &Snapshot, unit: &Unit) -> bool {
+    let with = match unit {
+        Unit::Row(c) => &c.with,
+        Unit::DeleteMark(m) => &m.with,
+        _ => return false,
+    };
+    for (key, _) in with {
+        if key.table == core_replica::TABLE_VERSION_BESIDE && !snapshot.blobs_of_row(key).is_empty()
+        {
+            return true;
+        }
+    }
+    if let Unit::Row(c) = unit {
+        if snapshot.get(&c.key).as_ref() == Some(&c.row) {
+            return !snapshot.blobs_of_row(&c.key).is_empty();
+        }
+        let key = core_replica::versions_beside::version_beside_key(
+            &c.key,
+            core_replica::versions_beside::VersionId::of_row(&c.row),
+        );
+        if snapshot
+            .get(&key)
+            .and_then(|r| {
+                r.read_in_form::<core_replica::versions_beside::VersionBeside>()
+                    .ok()
+            })
+            .is_some_and(|v| v.key == c.key && v.row == c.row)
+        {
+            return !snapshot.blobs_of_row(&key).is_empty();
+        }
+    }
+    false
+}

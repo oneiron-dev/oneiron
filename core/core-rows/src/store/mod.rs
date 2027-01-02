@@ -391,6 +391,55 @@ pub struct RowIndex {
     pub keys: fn(&Row) -> std::collections::BTreeSet<Vec<u8>>,
 }
 
+/// One [`RowIndex`] of a base view kept for the rows an overlay lays over it too. Each laid row is filed once, as it
+/// comes, so a commit that asks the index about every row it lands does not read the whole table each time.
+#[derive(Clone, Debug)]
+pub struct LaidIndex {
+    index: RowIndex,
+    /// A key of the index, then the key of a row that was laid under it. A row laid again may leave an entry that no
+    /// longer holds: [`LaidIndex::indexed`] reads each row as it stands.
+    filed: std::collections::BTreeSet<(Vec<u8>, Vec<u8>)>,
+}
+
+impl LaidIndex {
+    pub fn new(index: RowIndex) -> LaidIndex {
+        LaidIndex { index, filed: std::collections::BTreeSet::new() }
+    }
+    /// Files `row` as it is laid at `key` (`None`: it is taken away, and nothing is filed).
+    pub fn file(&mut self, key: &RowKey, row: Option<&Row>) {
+        if self.index.table == key.table
+            && let Some(row) = row
+        {
+            let under = (self.index.keys)(row).into_iter();
+            self.filed.extend(under.map(|under| (under, key.key.clone())));
+        }
+    }
+    /// [`View::indexed`] of the overlay `over` on `base`: what the base files under the key and what was filed as it
+    /// was laid, each row as it stands in `over`. `None` for another index, or where the base keeps none.
+    pub fn indexed(
+        &self,
+        over: &dyn View,
+        base: &dyn View,
+        index: &RowIndex,
+        under: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if self.index.name != index.name {
+            return None;
+        }
+        let base = base.indexed(index, under)?.into_iter();
+        let laid = self.filed.range((under.to_vec(), Vec::new())..);
+        let laid = laid.take_while(|(at, _)| at == under);
+        let laid = laid.map(|(_, key)| key.clone());
+        let keys: std::collections::BTreeSet<Vec<u8>> =
+            base.map(|(key, _)| key).chain(laid).collect();
+        let stands = |key: Vec<u8>| {
+            let row = over.get(&RowKey::new(index.table.clone(), key.as_slice()))?;
+            (index.keys)(&row).contains(under).then_some((key, row))
+        };
+        Some(keys.into_iter().filter_map(stands).collect())
+    }
+}
+
 /// How many rows a scan that may be cut takes at a time: the clock is asked before each lot ([`View::past_deadline`]).
 pub const ROWS_A_LOOK: usize = 128;
 
@@ -801,6 +850,15 @@ impl BlobHash {
     pub fn to_hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }
+}
+
+/// What an upload of large bytes gives at its end: the key they are kept under, their length, and their SHA-256 for
+/// whoever knows the file by that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobUploadFinished {
+    pub hash: BlobHash,
+    pub bytes: u64,
+    pub sha256: [u8; 32],
 }
 
 /// One step of a change, as the Gate hands it down: stamped and judged.

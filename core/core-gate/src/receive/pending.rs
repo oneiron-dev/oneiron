@@ -16,7 +16,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_replica::{Taken, Then, Unit};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, BlobHash, Op, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, BlobHash, LaidIndex, Op, Row, RowIndex, RowKey, Stamp, View, Want};
 use core_store::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +26,11 @@ pub(crate) struct RowRun {
     base: Snapshot,
     /// What the units of the run write, by key; `None` for a delete.
     laid: BTreeMap<RowKey, Option<Row>>,
+    /// The Store's index of lineage by source, kept for what the run lays too: every arriving row asks which rows
+    /// waited on it, and without the index each ask reads the whole table of lineage.
+    by_source: LaidIndex,
+    /// The markers the run's batch owes: every unit is asked against them.
+    owed: BTreeSet<(Name, Vec<u8>)>,
     /// Keys written by the stamped batch or with a blob binding changed by this run.
     conflicts: BTreeSet<RowKey>,
     pub(crate) carried: Vec<Op>,
@@ -48,6 +53,8 @@ impl RowRun {
         RowRun {
             base,
             laid: BTreeMap::new(),
+            by_source: LaidIndex::new(core_memory::lineage::LINEAGE_BY_SOURCE),
+            owed: BTreeSet::new(),
             conflicts: BTreeSet::new(),
             carried: Vec::new(),
             batch: Batch::new(),
@@ -62,10 +69,7 @@ impl RowRun {
     /// Read marker debt over the same moment as the rows, including an erase taken
     /// earlier in this run. The run can owe markers but cannot clear them.
     pub(super) fn owes(&self, work: &Name, key: &[u8]) -> bool {
-        self.base.owes_for(work, key)
-            || self.batch.wants.iter().any(|want| {
-                matches!(want, Want::Owe { work: w, key: k } if w == work && k == key)
-            })
+        self.base.owes_for(work, key) || self.owed.contains(&(work.clone(), key.to_vec()))
     }
 
     /// The large bytes the row at `key` uses on this machine, by the snapshot the run is judged on.
@@ -84,6 +88,11 @@ impl RowRun {
         })
     }
 
+    fn set(&mut self, key: &RowKey, row: Option<Row>) {
+        self.by_source.file(key, row.as_ref());
+        self.laid.insert(key.clone(), row);
+    }
+
     /// Lays one unit's arriving ops and batch over the run. Its expectations on keys an earlier
     /// unit of the run writes are dropped: they were read from this overlay, and the Store checks
     /// every expectation against the store before the commit (the Gate is the one writer, GA-6
@@ -93,10 +102,10 @@ impl RowRun {
         for op in &carried {
             match op {
                 Op::Put { key, row } => {
-                    self.laid.insert(key.clone(), Some(row.clone()));
+                    self.set(key, Some(row.clone()));
                 }
                 Op::Delete { key } => {
-                    self.laid.insert(key.clone(), None);
+                    self.set(key, None);
                 }
                 Op::UseBlobFor { key, .. } | Op::DropBlobFor { key, .. } => {
                     self.conflicts.insert(key.clone());
@@ -111,14 +120,16 @@ impl RowRun {
                     // laid with a stamp of no one at moment 0, so any arriving row merged with it
                     // wins and is caught by `conflicts`, and is judged again on the true row.
                     let row = Row::new(d.kind.clone(), d.place, pending_stamp(), d.body.clone()).with_readers(d.readers.clone());
-                    self.laid.insert(d.key.clone(), Some(row));
+                    self.set(&d.key, Some(row));
                     self.conflicts.insert(d.key.clone());
                 }
                 Want::Delete(key) => {
-                    self.laid.insert(key.clone(), None);
+                    self.set(key, None);
                     self.conflicts.insert(key.clone());
                 }
-                Want::Owe { .. } => {}
+                Want::Owe { work, key } => {
+                    self.owed.insert((work.clone(), key.clone()));
+                }
             }
         }
         self.carried.extend(carried);
@@ -140,15 +151,15 @@ impl View for RowRun {
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let mut merged: BTreeMap<Vec<u8>, Row> = self.base.scan(table, prefix).into_iter().collect();
-        for (k, r) in &self.laid {
-            if &k.table == table && k.key.starts_with(prefix) {
-                match r {
-                    Some(row) => {
-                        merged.insert(k.key.clone(), row.clone());
-                    }
-                    None => {
-                        merged.remove(&k.key);
-                    }
+        let from = RowKey::new(table.clone(), prefix);
+        let own = |k: &RowKey| k.table == *table && k.key.starts_with(prefix);
+        for (k, r) in self.laid.range(from..).take_while(|(k, _)| own(k)) {
+            match r {
+                Some(row) => {
+                    merged.insert(k.key.clone(), row.clone());
+                }
+                None => {
+                    merged.remove(&k.key);
                 }
             }
         }
@@ -156,5 +167,84 @@ impl View for RowRun {
     }
     fn seq(&self) -> u64 {
         self.base.seq()
+    }
+    fn indexed(&self, index: &RowIndex, under: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+        self.by_source.indexed(self, &self.base, index, under)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::receive::receive_call;
+    use crate::receive::tests::{fixture, me, put_memo, t};
+    use core_memory::lineage::{LINEAGE_BY_SOURCE, Lineage, SourceMark, lineage_draft};
+    use core_rows::scope::Place;
+    use core_rows::store::Draft;
+
+    fn stamp() -> Stamp {
+        pending_stamp()
+    }
+
+    /// Each key that files a row of the lineage table, as a read of the whole table finds it.
+    fn claims_the_scan(view: &dyn View) {
+        let rows = view.scan(&LINEAGE_BY_SOURCE.table, b"");
+        let filed = |row: &Row| (LINEAGE_BY_SOURCE.keys)(row);
+        let mut keys: BTreeSet<Vec<u8>> = rows.iter().flat_map(|(_, row)| filed(row)).collect();
+        keys.extend(filed(&lineage("gone", &["old source"]).1));
+        for under in keys {
+            let mut found = rows.clone();
+            found.retain(|(_, row)| filed(row).contains(&under));
+            assert_eq!(view.indexed(&LINEAGE_BY_SOURCE, &under), Some(found));
+        }
+    }
+
+    fn lineage(of: &str, from: &[&str]) -> (RowKey, Row) {
+        let key = |name: &str| RowKey::new(core_rows::memory::TABLE_RECORD, name.as_bytes());
+        let sources = from.iter().map(|name| (key(name), SourceMark::Unknown));
+        let lineage = Lineage {
+            written_from: from.iter().map(|name| key(name)).collect(),
+            sources: sources.collect(),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
+        let draft = lineage_draft(&key(of), Place::whole_world(stamp().who), &lineage);
+        (draft.key, Row::new(draft.kind, draft.place, stamp(), draft.body))
+    }
+
+    fn put(of: &str, from: &[&str]) -> Op {
+        let (key, row) = lineage(of, from);
+        Op::Put { key, row }
+    }
+
+    fn draft(of: &str, from: &[&str]) -> Batch {
+        let (key, row) = lineage(of, from);
+        Batch::new().put(Draft::new(key, row.kind, row.place, row.body))
+    }
+
+    /// The run answers the index of lineage for the rows it lays as the Store does for its own, and the markers a
+    /// unit's batch owes as the Store does once they are written.
+    #[test]
+    fn a_run_answers_the_index_and_the_debts_of_what_it_lays() {
+        let mut f = fixture(true, core_grant::Reach::Vault);
+        let source = put_memo(&mut f.a, &f.o, "source", "alpha", Vec::new(), 40);
+        put_memo(&mut f.a, &f.o, "derived", "bravo", vec![source], 41);
+        let cx = Receiving { from: me(&f.b), call: receive_call(me(&f.b), t(50)), times: t(50) };
+        let mut run = RowRun::start(&f.a, &cx);
+        assert!(!run.scan(&LINEAGE_BY_SOURCE.table, b"").is_empty(), "the store holds lineage");
+        claims_the_scan(&run);
+        run.lay(vec![put("one", &["x", "y"]), put("two", &["x"])], draft("three", &["y"]));
+        claims_the_scan(&run);
+        // Written again from another source, and taken away.
+        let gone = Batch::new().delete(lineage("three", &[]).0);
+        run.lay(vec![put("one", &["z"]), Op::Delete { key: lineage("two", &[]).0 }], gone);
+        claims_the_scan(&run);
+        let rows = run.scan(&LINEAGE_BY_SOURCE.table, b"");
+        let stands = |of| rows.iter().any(|(key, _)| *key == lineage(of, &[]).0.key);
+        assert!(stands("one") && !stands("two") && !stands("three"));
+        let work = core_replica::WORK_INDEX_ARRIVAL;
+        assert!(!run.owes(&work, b"k"));
+        run.lay(Vec::new(), Batch::new().owe(work.clone(), b"k".to_vec()));
+        assert!(run.owes(&work, b"k") && !run.owes(&work, b"other"));
     }
 }
