@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 /// The purpose a facet's key is made under.
-pub const PURPOSE_FACET: Purpose = Purpose::new("agentdef.facet");
+pub const PURPOSE_FACET: Purpose = Purpose::new("gate.facet");
 
 /// The most bytes a facet's id has.
 pub const FACET_SLUG_MAX: usize = 32;
