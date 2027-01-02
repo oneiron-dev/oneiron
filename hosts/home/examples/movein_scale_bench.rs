@@ -274,7 +274,7 @@ fn main() {
             tags,
             about,
             overrides: Overrides::default(),
-            source: Source::Observed,
+            source: Some(Source::Observed),
             written_from: Vec::new(),
             origin: None,
         };
@@ -311,7 +311,7 @@ fn main() {
         tags: vec![format!("mood-{}", i % 7)],
         about: Vec::new(),
         overrides: Overrides { level: Some(Level::WriterOnly), ..Overrides::default() },
-        source: Source::Observed,
+        source: Some(Source::Observed),
         written_from: Vec::new(),
         origin: None,
     };
@@ -510,7 +510,7 @@ fn main() {
             tags: vec!["late".into()],
             about: Vec::new(),
             overrides: Overrides::default(),
-            source: Source::Observed,
+            source: Some(Source::Observed),
             written_from: Vec::new(),
             origin: None,
         };

@@ -84,7 +84,7 @@ impl Job<'_> {
             tags: vec!["request".into(), "request-job".into()],
             about: vec![],
             overrides: Default::default(),
-            source: Source::Generated,
+            source: Some(Source::Generated),
             written_from: vec![],
             origin: None,
         }

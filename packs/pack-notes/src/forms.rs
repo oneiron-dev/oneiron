@@ -126,17 +126,6 @@ fn read_tail_bool<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::
     core_pack_api::room_binding::read_tail(from)
 }
 
-/// The source of a note whose writer names none: the label a person and an agent may both give words
-/// of their own (`UserStated` is a person's alone, `Generated` an agent's, and a form is not told who
-/// writes).
-fn source_left_out() -> Source {
-    Source::Observed
-}
-
-fn given_source<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Source, D::Error> {
-    given_or(from, source_left_out)
-}
-
 /// `notes.create`: one note at the call's place, its text the first version of its document. It asks no model
 /// and calls no other pack. `kind`, `title` and `text` make a note: every other field may be left out, or `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,9 +146,11 @@ pub struct CreateArgs {
     /// Left out: the kind's defaults stand.
     #[serde(default, deserialize_with = "given_or_none")]
     pub overrides: Overrides,
-    /// Where the words came from, by the core's label. Left out: `Observed`.
-    #[serde(default = "source_left_out", deserialize_with = "given_source")]
-    pub source: Source,
+    /// Where the words came from, by the core's label. Left out or `null`: derived from the proved writer
+    /// (`UserStated` for a person, `Generated` for an agent, `Observed` otherwise). Explicit `Observed` stays
+    /// `Observed`.
+    #[serde(default)]
+    pub source: Option<Source>,
     /// The rows the words came from (an asset's text, an admitted room note, a transcript). Empty or left out: the
     /// writer's own. A row the caller is not shown refuses the call.
     #[serde(default, deserialize_with = "given_or_none")]

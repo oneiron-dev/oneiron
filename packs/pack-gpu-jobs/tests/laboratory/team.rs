@@ -66,7 +66,7 @@ impl Team {
             tags: vec!["request".into(), "request-job".into()],
             about: vec![],
             overrides: Default::default(),
-            source: Source::UserStated,
+            source: Some(Source::UserStated),
             written_from: vec![],
             origin: None,
         };

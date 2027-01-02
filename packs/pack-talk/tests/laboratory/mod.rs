@@ -468,7 +468,7 @@ impl Lab {
             tags: tags.iter().map(|tag| tag.to_string()).collect(),
             about: Vec::new(),
             overrides: Default::default(),
-            source: Source::Observed,
+            source: Some(Source::Observed),
             written_from: Vec::new(),
             origin: None,
         };

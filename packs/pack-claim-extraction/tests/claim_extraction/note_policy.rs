@@ -38,7 +38,7 @@ fn write(v: &mut Vault, kind: &str, title: &str, text: &str, extraction: Option<
         tags: vec![],
         about: vec![],
         overrides: Overrides { extraction, ..Overrides::default() },
-        source: Source::UserStated,
+        source: Some(Source::UserStated),
         written_from: vec![],
         origin: None,
     };

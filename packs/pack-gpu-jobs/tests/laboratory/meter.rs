@@ -139,7 +139,7 @@ pub fn metered(s: &mut Seats, line: LineId, effect: Id, seconds: u64) -> Admissi
         tags: vec![],
         about: vec![],
         overrides: Default::default(),
-        source: Source::UserStated,
+        source: Some(Source::UserStated),
         written_from: vec![],
         origin: None,
     };

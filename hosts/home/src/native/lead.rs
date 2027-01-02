@@ -909,7 +909,7 @@ impl Turn<'_> {
             tags: vec![],
             about: vec![],
             overrides: Default::default(),
-            source: Source::Generated,
+            source: Some(Source::Generated),
             written_from: vec![],
             origin: None,
         };

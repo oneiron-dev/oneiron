@@ -257,18 +257,19 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     wrote(&Created { note, bytes, pin }, batch)
 }
 
-/// The label a note's first text is written under. A caller that names none is read as `Observed` (the form's word
-/// for "left out": a form is not told who writes). The body IS told, by proof: such a note of a person's is the
-/// person's own statement and an agent's is the agent's own, the labels [`edit`] writes for the same two. So a
-/// note and its later edits by the same writer carry one label, and a reader that proves who said a note's words
-/// (`MemoryCalls::document_authorship`) is not left with the label both a person and an agent may give. A label the
-/// caller named that is not the left-out one stands as given, and so does `Observed` from any other writer: Memory
-/// judges whether a label fits its writer, and this widens nothing it refuses.
-fn source_at_birth(writer: WriterClass, given: Source) -> Source {
-    match (given, writer) {
-        (Source::Observed, WriterClass::Human) => Source::UserStated,
-        (Source::Observed, WriterClass::Agent) => Source::Generated,
-        (given, _) => given,
+/// The label a note's first text is written under. A label the caller names stands as given, `Observed` among them:
+/// Memory judges whether it fits its writer. Where none is named the label is the proved writer's own statement (a
+/// form is not told who writes, the body is): a person's `UserStated`, an agent's `Generated`, the labels [`edit`]
+/// writes for the same two, so that a reader who proves who said a note's words
+/// (`MemoryCalls::document_authorship`) can. Any other writer's is `Observed`.
+fn source_at_birth(writer: WriterClass, given: Option<Source>) -> Source {
+    match given {
+        Some(explicit) => explicit,
+        None => match writer {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            WriterClass::Outside | WriterClass::Core | WriterClass::Machine => Source::Observed,
+        },
     }
 }
 
@@ -589,4 +590,31 @@ pub fn diary_clear_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> 
         cleared,
     };
     wrote(&answer, batch)
+}
+
+#[cfg(test)]
+mod source_at_birth_tests {
+    use super::*;
+
+    #[test]
+    fn a_label_left_out_is_the_writers_own_and_a_named_one_stands() {
+        let writers = [
+            (WriterClass::Human, Source::UserStated),
+            (WriterClass::Agent, Source::Generated),
+            (WriterClass::Outside, Source::Observed),
+        ];
+        for (writer, own) in writers {
+            assert_eq!(source_at_birth(writer, None), own, "{writer:?}");
+            for named in [
+                Source::Observed,
+                Source::UserStated,
+                Source::Generated,
+                Source::Inferred,
+                Source::Imported,
+                Source::ToolOutput,
+            ] {
+                assert_eq!(source_at_birth(writer, Some(named)), named, "{writer:?}");
+            }
+        }
+    }
 }

@@ -82,7 +82,7 @@ fn owner_command_opens_carried_notes_preserves_locked_is_idempotent_and_keeps_wr
     .map(|(kind, source, word, opens)| {
         let text = format!("carried {word}");
         let args = CreateArgs {
-            source,
+            source: Some(source),
             ..locked(kind, word, &text)
         };
         (n.write(writer, &args), word, opens)
@@ -175,7 +175,7 @@ fn held_note_whose_document_edit_references_another_held_note_is_refused() {
         &locked("diary", "Secret Diary", "Contains diarysecret99."),
     );
     let mut note = locked("memory", "Carried Note", "Initial imported words.");
-    note.source = Source::Imported;
+    note.source = Some(Source::Imported);
     let held = n.write(writer, &note);
     let edit = DocumentEditForm::splice(
         EntityId(held),
@@ -205,7 +205,7 @@ fn replicated_opened_note_clears_peer_lineage_readers_and_allows_peer_edits() {
         &note("memory", "Open Source", "Shared source background."),
     );
     let mut derived = locked("memory", "Derived Carried", "Derived held note words.");
-    derived.source = Source::Imported;
+    derived.source = Some(Source::Imported);
     derived.written_from.push(key(source));
     let held = n.write(Some(resident), &derived);
     let record = key(held);

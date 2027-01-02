@@ -39,7 +39,7 @@ struct NoteCreate {
     tags: Vec<String>,
     about: Vec<Id>,
     overrides: [Option<u8>; 4],
-    source: Source,
+    source: Option<Source>,
     written_from: Vec<RowKey>,
     origin: Option<Vec<u8>>,
 }
@@ -111,7 +111,7 @@ pub fn program(reply: &str, asked: &TryAsked, place: Place) -> Vec<CarriedCall> 
                 tags: Vec::new(),
                 about: Vec::new(),
                 overrides: [None; 4],
-                source: Source::Inferred,
+                source: Some(Source::Inferred),
                 written_from: Vec::new(),
                 origin: None,
             };
@@ -237,7 +237,7 @@ mod tests {
             let args = NoteCreate {
                 kind: "observation".into(), title: "seat-1".into(), text: text.into(),
                 tags: Vec::new(), about: Vec::new(), overrides: [None; 4],
-                source: Source::Inferred, written_from: Vec::new(), origin: None,
+                source: Some(Source::Inferred), written_from: Vec::new(), origin: None,
             };
             let args = postcard::to_allocvec(&args).unwrap();
             CarriedCall { verb: outside::NOTES_CREATE, args, place: None }

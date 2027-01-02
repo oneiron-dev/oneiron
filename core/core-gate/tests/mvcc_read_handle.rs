@@ -340,7 +340,7 @@ fn create_note(v: &mut Vault, kind: &str, title: &str, text: &str) -> pack_notes
         tags: Vec::new(),
         about: Vec::new(),
         overrides: Default::default(),
-        source: core_rows::memory::Source::UserStated,
+        source: Some(core_rows::memory::Source::UserStated),
         written_from: Vec::new(),
         origin: None,
     };

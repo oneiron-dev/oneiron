@@ -835,7 +835,7 @@ fn mismatched_quote_price_revision_expired_revoked_denied_cancelled_vetoed_and_f
         &forged_payload,
         &["result-payload"],
     ));
-    tool.source = Source::ToolOutput;
+    tool.source = Some(Source::ToolOutput);
     let _: NoteCreated = v.owner(pack_notes::verbs::CREATE, &tool, home());
     let unrelated: TaskCreateArgs = read(&task("Unrelated task"));
     let task: TaskCreated = v.owner(pack_tasks::verbs::CREATE, &unrelated, home());

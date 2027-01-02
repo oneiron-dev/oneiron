@@ -339,7 +339,7 @@ fn row_settings_end_the_probed_prefix_and_retry_the_list_on_the_gate() {
         tags: Vec::new(),
         about: Vec::new(),
         overrides: Default::default(),
-        source: Source::UserStated,
+        source: Some(Source::UserStated),
         written_from: Vec::new(),
         origin: None,
     };

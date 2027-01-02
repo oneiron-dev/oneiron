@@ -173,7 +173,7 @@ pub fn save_and_admit(vault: &mut Vault, fields: impl Serialize, place: Place) -
 
 pub fn create_note(vault: &mut Vault, title: &str, text: &str, place: Place) -> RowKey {
     let mut args = note_create_args(title, text);
-    args.source = Source::UserStated;
+    args.source = Some(Source::UserStated);
     let created: Created = vault.owner(pack_notes::verbs::CREATE, &args, place);
     RowKey::by_id(TABLE_ENTITY, created.note)
 }
@@ -186,7 +186,7 @@ pub fn note_create_args(title: &str, text: &str) -> CreateArgs {
         tags: Vec::new(),
         about: Vec::new(),
         overrides: Overrides::default(),
-        source: Source::Generated,
+        source: Some(Source::Generated),
         written_from: Vec::new(),
         origin: None,
     }

@@ -40,6 +40,36 @@ fn notes_create_still_needs_a_kind_a_title_and_a_text_and_no_default_stands_for_
     }
 }
 
+#[test]
+fn a_source_left_out_is_none_and_a_source_named_is_kept_apart_from_it() {
+    let source = |given: Option<Value>| {
+        let mut args = json!({"kind": "observation", "title": "Garden", "text": "tomatoes"});
+        if let Some(given) = given {
+            args["source"] = given;
+        }
+        serde_json::from_value::<CreateArgs>(args).map(|args| args.source)
+    };
+    assert_eq!(source(None).unwrap(), None);
+    assert_eq!(source(Some(Value::Null)).unwrap(), None);
+    for (word, label) in [
+        ("Observed", Source::Observed),
+        ("UserStated", Source::UserStated),
+        ("Generated", Source::Generated),
+    ] {
+        assert_eq!(source(Some(json!(word))).unwrap(), Some(label));
+    }
+    assert!(source(Some(json!("Nobody"))).is_err());
+    // The form's bytes keep the two apart as well.
+    for source in [None, Some(Source::Observed)] {
+        let args = CreateArgs {
+            source,
+            ..note("observation", "Garden", "tomatoes")
+        };
+        let bytes = postcard::to_allocvec(&args).unwrap();
+        assert_eq!(postcard::from_bytes::<CreateArgs>(&bytes).unwrap(), args);
+    }
+}
+
 /// What the two texts share at their ends keeps its citations; the words an edit took out are cited no more.
 #[test]
 fn notes_edit_leaves_a_citation_beside_the_change_on_its_words() {

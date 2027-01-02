@@ -352,7 +352,7 @@ fn phase_2_the_vaults_own_clock_wakes_the_admitted_dreamer_once_for_each_occurre
 
 const NOTED: &str = "Mira keeps the heron survey in the boathouse. PRIVATE-MARKER-42";
 
-fn new_note(kind: &str, text: &str, source: Source) -> CreateArgs {
+fn new_note(kind: &str, text: &str, source: Option<Source>) -> CreateArgs {
     CreateArgs {
         kind: kind.into(),
         title: "Survey".into(),
@@ -405,7 +405,7 @@ fn phase_3_a_wake_settles_what_is_owed_passes_over_the_import_and_an_erase_takes
 
     // A research note the Dreamer wrote, of a kind that is read once it is sealed, and a conversation the keeper
     // brought in.
-    let created: Created = dreamer.does(&mut bed.vault, pack_notes::verbs::CREATE, &new_note("research", NOTED, Source::Generated));
+    let created: Created = dreamer.does(&mut bed.vault, pack_notes::verbs::CREATE, &new_note("research", NOTED, Some(Source::Generated)));
     let note = RowKey::by_id(TABLE_ENTITY, created.note);
     let brief: RelayBriefView = bed.vault.owner(pack_notes::verbs::BRIEF_VIEW, &NoteNamed { note: created.note }, home());
     let version = brief.row_version.expect("the note's own read gives the version of its row");
@@ -420,7 +420,7 @@ fn phase_3_a_wake_settles_what_is_owed_passes_over_the_import_and_an_erase_takes
     let unsealed: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &asked(SourceAt { key: note.clone(), version }));
     assert_eq!(unsealed.unread[0].why, pack_claim_extraction::forms::UnreadWhy::ExcludedByNotePolicy);
     let _: NoteState = v.owner(pack_notes::verbs::SEAL, &NoteNamed { note: created.note }, home());
-    let rowing = new_note("observation", "Mira rows on Sundays.", Source::UserStated);
+    let rowing = new_note("observation", "Mira rows on Sundays.", Some(Source::UserStated));
     let of_the_owner: Created = v.owner(pack_notes::verbs::CREATE, &rowing, home());
     bed.settle();
 
@@ -500,7 +500,7 @@ fn phase_3_a_wake_settles_what_is_owed_passes_over_the_import_and_an_erase_takes
 }
 
 /// A note of kind `observation`, which is read unsealed, as `who` writes it (`None`: the Owner).
-fn observed(v: &mut Vault, who: Option<&proofs_host::LetIn>, text: &str, source: Source) -> RowKey {
+fn observed(v: &mut Vault, who: Option<&proofs_host::LetIn>, text: &str, source: Option<Source>) -> RowKey {
     let args = new_note("observation", text, source);
     let created: Created = v.done_by(who.map(|who| who.key), pack_notes::verbs::CREATE, &args, home());
     RowKey::by_id(TABLE_ENTITY, created.note)
@@ -541,17 +541,20 @@ fn phase_3_a_note_that_is_not_proved_to_be_one_persons_own_statement_waits_for_a
     v.name_agent(scribe.person);
 
     // The Owner wrote it and an agent edited it: the row is still the Owner's, and the text is of two writers' making.
-    let edited = observed(v, None, "Mira rows on Sundays.", Source::UserStated);
+    let edited = observed(v, None, "Mira rows on Sundays.", Some(Source::UserStated));
     edits(v, Some(&scribe), &edited, "Mira rows on Sundays. Mira owes the club a year of fees.");
     // The other way round: an agent wrote it and the Owner edited it.
-    let corrected = observed(v, Some(&scribe), "Mira rows on Mondays, as far as the log shows.", Source::Generated);
+    let corrected = observed(v, Some(&scribe), "Mira rows on Mondays, as far as the log shows.", Some(Source::Generated));
     edits(v, None, &corrected, "Mira rows on Tuesdays, as far as the log shows.");
     // The Owner's own hand, and not the Owner's own statement: what a tool answered, and what was reasoned or brought in.
-    let fetched = observed(v, None, "Fetched from the club's page: Mira won the regatta.", Source::ToolOutput);
-    let inferred = observed(v, None, "Mira is probably the one who keeps the oars.", Source::Inferred);
-    let imported = observed(v, None, "From the old archive: Mira joined in the spring.", Source::Imported);
+    let fetched = observed(v, None, "Fetched from the club's page: Mira won the regatta.", Some(Source::ToolOutput));
+    let inferred = observed(v, None, "Mira is probably the one who keeps the oars.", Some(Source::Inferred));
+    let imported = observed(v, None, "From the old archive: Mira joined in the spring.", Some(Source::Imported));
+    // The Owner's own hand, and the Owner says in so many words that it was observed: no statement of a person.
+    let witnessed = observed(v, None, "Seen from the jetty: Mira rows on Sundays.", Some(Source::Observed));
     // An agent's hand under a label that is not its own statement either.
-    let relayed = observed(v, Some(&scribe), "A page says that Mira sold her boat to the club.", Source::ToolOutput);
+    let relayed = observed(v, Some(&scribe), "A page says that Mira sold her boat to the club.", Some(Source::ToolOutput));
+    let noticed = observed(v, Some(&scribe), "Seen in the log: Mira rows on Mondays.", Some(Source::Observed));
     bed.settle();
 
     let v = &mut bed.vault;
@@ -562,7 +565,9 @@ fn phase_3_a_note_that_is_not_proved_to_be_one_persons_own_statement_waits_for_a
         (&fetched, Speaker::Tool, "a tool's output in a person's hand"),
         (&inferred, Speaker::Unknown, "what a person inferred"),
         (&imported, Speaker::Unknown, "what a person brought in"),
+        (&witnessed, Speaker::Unknown, "what a person labels observed"),
         (&relayed, Speaker::Tool, "a tool's output in an agent's hand"),
+        (&noticed, Speaker::Unknown, "what an agent labels observed"),
     ];
     for (note, speaker, what) in &unproved {
         let of_it: Vec<SourceAt> = sources.iter().filter(|source| source.key == **note).cloned().collect();
@@ -578,7 +583,7 @@ fn phase_3_a_note_that_is_not_proved_to_be_one_persons_own_statement_waits_for_a
     assert_eq!(claims(v), 0, "none of them made a claim");
 
     // Beside them, a note the Owner alone wrote, with no label named: a person's own statement, and a claim at once.
-    let plain = observed(v, None, "Mira rows on Sundays.", Source::Observed);
+    let plain = observed(v, None, "Mira rows on Sundays.", None);
     bed.settle();
     let v = &mut bed.vault;
     let of_it: Vec<SourceAt> = owed(&mut dreamer, v).into_iter().filter(|source| source.key == plain).collect();
@@ -588,4 +593,12 @@ fn phase_3_a_note_that_is_not_proved_to_be_one_persons_own_statement_waits_for_a
     let ItemOutcome::NewClaim { claim } = &settled.items[0].outcome else { panic!("{settled:?}") };
     assert_eq!(claim_of_key(claim).map(|(subject, _)| RowKey::by_id(TABLE_ENTITY, subject.0)), Some(miriam));
     assert_eq!(claims(v), 1);
+
+    // An agent's note with no label named is the agent's own word.
+    let own = observed(v, Some(&scribe), "Mira rows on Sundays, the log shows.", None);
+    bed.settle();
+    let v = &mut bed.vault;
+    let of_it: Vec<SourceAt> = owed(&mut dreamer, v).into_iter().filter(|source| source.key == own).collect();
+    let found: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &CandidatesAsked { sources: of_it });
+    assert_eq!(found.candidates[0].speaker, Speaker::Agent);
 }

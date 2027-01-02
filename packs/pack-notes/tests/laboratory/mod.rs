@@ -82,7 +82,7 @@ pub fn note(kind: &str, title: &str, text: &str) -> CreateArgs {
         tags: Vec::new(),
         about: Vec::new(),
         overrides: Overrides::default(),
-        source: Source::UserStated,
+        source: Some(Source::UserStated),
         written_from: Vec::new(),
         origin: None,
     }
