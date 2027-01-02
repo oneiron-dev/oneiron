@@ -2886,6 +2886,9 @@ dependencies = [
  "pack-notes",
  "pack-personal-asr",
  "pack-program",
+ "pack-provider-daytona",
+ "pack-provider-gcp",
+ "pack-provider-modal",
  "pack-recall-graph",
  "pack-recall-physics",
  "pack-recall-ranking",
@@ -5928,6 +5931,69 @@ dependencies = [
  "pack-tasks",
  "postcard",
  "proofs-host",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-daytona"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-gcp"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-modal"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
  "serde",
  "serde_json",
 ]

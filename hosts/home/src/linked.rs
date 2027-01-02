@@ -254,6 +254,21 @@ fn rest_of_the_tree() -> Linked {
             pack_personal_asr::forms,
         )
         .pack(
+            pack_provider_daytona::declaration(),
+            pack_provider_daytona::body(),
+            pack_provider_daytona::forms,
+        )
+        .pack(
+            pack_provider_gcp::declaration(),
+            pack_provider_gcp::body(),
+            pack_provider_gcp::forms,
+        )
+        .pack(
+            pack_provider_modal::declaration(),
+            pack_provider_modal::body(),
+            pack_provider_modal::forms,
+        )
+        .pack(
             pack_recall_graph::declaration(),
             pack_recall_graph::body(),
             pack_recall_graph::forms,

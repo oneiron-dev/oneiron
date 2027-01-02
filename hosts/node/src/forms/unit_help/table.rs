@@ -44,6 +44,8 @@ const BLEND: &str = "The weights of the blend by their names (`relevance`, `rece
 const CENTS: &str = "in US cents: `100` is 1 USD";
 const CENTS_AN_HOUR: &str = "in US cents an hour: `100` is 1 USD an hour";
 const MICRO_USD: &str = "in millionths of a US dollar: `1000000` is 1 USD";
+const MICRO_USD_AND_ITS_END: &str = "the amount in millionths of a US dollar (`1000000` is 1 USD), \
+    then its end in milliseconds since the Unix epoch";
 const MICRO_USD_A_MILLION_TOKENS: &str =
     "for a million tokens, in millionths of a US dollar: `1000000` is 1 USD";
 const MICRO_USD_AN_IMAGE: &str = "for one image, in millionths of a US dollar: `1000000` is 1 USD";
@@ -2460,6 +2462,14 @@ pub static UNITS: &[FormUnits] = &[
     ),
     ("project.revision", &[("at", UNIX_MS)]),
     ("project.start_input", &[("signed.body.at", UNIX_MS)]),
+    (
+        "provider.modal.form.bind_args",
+        &[
+            ("terms.monthly_credit", MICRO_USD),
+            ("terms.promo_credit", MICRO_USD_AND_ITS_END),
+            ("terms.volume_cap_bytes", BYTES),
+        ],
+    ),
     (
         "recall.form.arm_asked",
         &[("window.from_ms", UNIX_MS), ("window.until_ms", UNIX_MS)],

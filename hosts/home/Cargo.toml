@@ -74,6 +74,9 @@ pack-program = { path = "../../packs/pack-program" }
 pack-recall-graph = { path = "../../packs/pack-recall-graph" }
 pack-recall-physics = { path = "../../packs/pack-recall-physics" }
 pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
+pack-provider-daytona = { path = "../../packs/pack-provider-daytona" }
+pack-provider-gcp = { path = "../../packs/pack-provider-gcp" }
+pack-provider-modal = { path = "../../packs/pack-provider-modal" }
 pack-rented-machine-providers = { path = "../../packs/pack-rented-machine-providers" }
 pack-room-participation = { path = "../../packs/pack-room-participation" }
 pack-sandbox-runner = { path = "../../packs/pack-sandbox-runner" }

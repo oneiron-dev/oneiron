@@ -96,6 +96,9 @@ const __PAGED_VERBS = Object.freeze({
         inKey: "output.from", outKey: "job.output.next", listKey: "job.output.text", kind: "token",
         first: { output: { from: 0, len: 65536 } }
     },
+    "provider.daytona.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
+    "provider.gcp.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
+    "provider.modal.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
     "recall.step": { inKey: "handle", outKey: "handle", listKey: "rows", kind: "step" },
     "rented.gce.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
     "room.threads": { inKey: "after", outKey: "next", listKey: "threads", kind: "token" },
