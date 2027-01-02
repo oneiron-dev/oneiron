@@ -3,11 +3,14 @@
 
 use super::*;
 use crate::test_vault::{delete_mark, first_edit, held};
-use crate::view::own_definition::{MadeRow, document_id, made_of, version_id};
+use crate::view::own_definition::{MadeRow, document_id, made_at, made_of, version_id};
 use core_grant::{Change as GrantChange, ChangeSet, Limit, LimitKind};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE};
 use core_memory::{Lineage, SealCause, SourceMark, entity_key, lineage_draft};
-use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::definition::Frontiers;
+use core_rows::document::{DocumentId, TextChange};
+use core_rows::layout::{ChildPlace, ContainerId, DocumentLayout, LayoutChange};
+use core_rows::memory::{EntityBody, EntityId, MemoryCalls, Source, TABLE_ENTITY, TABLE_RECORD};
 use core_rows::readers::Readers;
 use core_rows::store::DocumentForm;
 
@@ -19,6 +22,9 @@ fn agentdef() -> Declaration {
     let entity = |name, document| {
         let mut kind = KindDecl::new(n(name), TABLE_ENTITY, Shape::Entity { document });
         kind.indexed.words = true;
+        if name == "agentdef.document" {
+            kind = kind.laid_out_as(DocumentLayout::Tree);
+        }
         kind
     };
     pack.kinds = vec![
@@ -470,4 +476,167 @@ fn what_memory_withholds_of_a_row_stays_withheld_from_its_resident() {
         ));
     });
     assert_eq!(other, [false, true, true]);
+}
+
+impl Bed {
+    /// A save of wonder's definition made on `on`, whatever was saved since: words of its own in the text, and a block
+    /// of its own in the layout. It answers the cut as the machine that made it had it: without what stood beside.
+    fn save_on(&mut self, on: &Frontiers, words: &str, when: u64) -> Frontiers {
+        let line = DocumentId::head(document_id(&id("wonder's")));
+        let kind = self
+            .db
+            .tables
+            .kinds
+            .get(&n("agentdef.document"))
+            .unwrap()
+            .clone();
+        let cx = human_write(self.db.owner.0, when);
+        let view = self.db.store.snapshot();
+        let read = core_memory::text_ops::read_at(&view, line, Some(&on.text)).unwrap();
+        let stood = core_memory::text_ops::read_at(&view, line, None)
+            .unwrap()
+            .version;
+        let laid = core_memory::layout_ops::layout_now(&view, &kind, line).unwrap();
+        let stood = [stood.heads, laid.unwrap_or_default().heads].concat();
+        let alone = |version: core_rows::document::Version| {
+            let new = version
+                .heads
+                .into_iter()
+                .filter(|head| !stood.contains(head));
+            core_rows::document::Version::of(new)
+        };
+        let change = TextChange {
+            from: read.cursor(0),
+            to: read.cursor(0),
+            insert: words.into(),
+        };
+        let edit = core_memory::edit_text(
+            &view,
+            &kind,
+            &cx,
+            line,
+            &on.text,
+            vec![change],
+            Source::UserStated,
+            &[],
+        );
+        let (text, batch) = edit.unwrap();
+        self.db.apply_at(batch, "its words", when);
+        let view = self.db.store.snapshot();
+        let at = ChildPlace {
+            parent: ContainerId::root(line.entity),
+            after: None,
+        };
+        let edit = core_memory::layout_ops::edit_layout(
+            &view,
+            &kind,
+            &cx,
+            line,
+            &on.layout,
+            vec![LayoutChange::Insert { at }],
+            Source::UserStated,
+            &[],
+        );
+        let (layout, batch) = edit.unwrap();
+        self.db.apply_at(batch, "its block", when);
+        Frontiers::of(&alone(layout), &alone(text))
+    }
+}
+
+/// Two machines each saved the version wonder is bound to, and a later version was saved on both of them: the door to
+/// Memory gives the cut of the binding and no other, and who holds the reading of the vault is given every one.
+#[test]
+fn a_document_held_by_the_binding_alone_is_read_at_the_bound_cut_and_at_no_other() {
+    let mut bed = Bed::new();
+    let line = DocumentId::head(document_id(&id("wonder's")));
+    let first = core_memory::text_ops::read_at(&bed.db.store.snapshot(), line, None).unwrap();
+    let first = Frontiers::of(&Default::default(), &first.version);
+    let bound = bed.save_on(&first, "bound. ", 21);
+    let beside = bed.save_on(&first, "beside. ", 22);
+    let both = Frontiers::of(
+        &core_rows::document::Version::of([&bound, &beside].map(|cut| cut.layout.heads[0])),
+        &core_rows::document::Version::of([&bound, &beside].map(|cut| cut.text.heads[0])),
+    );
+    let later = bed.save_on(&both, "later. ", 23);
+    let made = made_of(id("wonder's"), 1, bed.p.person("wonder").0, true);
+    let made = made_row(&made_at(made, bound.clone()), "wonder", world("a"));
+    bed.db.apply(made, "the binding at its cut");
+
+    let kind = bed
+        .db
+        .tables
+        .kinds
+        .get(&n("agentdef.document"))
+        .unwrap()
+        .clone();
+    let texts = |bed: &Bed| {
+        let read = bed.db.read(&bed.p);
+        let view = bed
+            .judged(&read, "wonder", "agentdef.get", bed.lab)
+            .view(&read);
+        let memory = view.memory();
+        let of = |cut: Option<&Frontiers>, line| {
+            let text = memory.read_at(&view, line, cut.map(|cut| &cut.text));
+            let layout = memory.read_layout(&view, &kind, line, cut.map(|cut| &cut.layout), None);
+            let refusal = layout.as_ref().err().map(|no| no.word.to_string());
+            assert!(refusal.is_none_or(|word| word == core_memory::words::NOT_SHOWN.as_str()));
+            (text.map(|text| text.text), layout.is_ok())
+        };
+        let cuts = [&bound, &beside, &both, &later].map(|cut| of(Some(cut), line));
+        let fork = DocumentId {
+            fork: bound.text.heads.first().copied(),
+            ..line
+        };
+        let fork = of(Some(&bound), fork);
+        let live = [
+            memory.read_document(&view, line.entity).is_some(),
+            of(None, line).0.is_some(),
+            of(None, line).1,
+            memory.document_edited(&view, line.entity).is_some(),
+            memory.document_authorship(&view, line.entity).is_some(),
+            memory.head_edited(&view, line.entity).0.is_some(),
+            memory.head_edited(&view, line.entity).1.is_some(),
+            memory.layout_now(&view, &kind, line).is_ok(),
+            memory
+                .version_written(&view, &Batch::new(), line.entity)
+                .is_some(),
+            memory.read_many_at(&view, &[(line, None)])[0].is_some(),
+        ];
+        (cuts, live, fork)
+    };
+    let (cuts, live, fork) = texts(&bed);
+    assert_eq!(cuts[0], (Some(format!("bound. {WORDS}")), true));
+    assert_eq!(cuts[1..], [(None, false), (None, false), (None, false)]);
+    assert_eq!(live, [false; 10]);
+    assert_eq!(fork, (None, false), "another line of the document");
+
+    // The reading of the vault, which the binding takes nothing from.
+    bed.p.give(
+        bed.p.holder("wonder"),
+        &[powers::READ],
+        Reach::At(world("a")),
+    );
+    let (cuts, live, _) = texts(&bed);
+    assert_eq!(cuts[0], (Some(format!("bound. {WORDS}")), true));
+    assert_eq!(cuts[1], (Some(format!("beside. {WORDS}")), true));
+    let later = cuts[3].0.as_deref().unwrap();
+    assert!(
+        ["bound. ", "beside. ", "later. "]
+            .iter()
+            .all(|words| later.contains(words))
+    );
+    assert!(cuts.iter().all(|(_, layout)| *layout));
+    assert_eq!(live, [true; 10]);
+
+    // A binding from before its definition had a document names no cut of it, and is given none.
+    let mut bed = Bed::new();
+    let first = bed.save_on(&first, "after it. ", 21);
+    let read = bed.db.read(&bed.p);
+    let view = bed
+        .judged(&read, "wonder", "agentdef.get", bed.lab)
+        .view(&read);
+    let memory = view.memory();
+    for at in [None, Some(&first.text)] {
+        assert!(memory.read_at(&view, line, at).is_none());
+    }
 }

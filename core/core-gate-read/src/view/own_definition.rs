@@ -9,6 +9,11 @@
 //! the pack saves a definition at ([`level::PRIVATE`]): a seal, a redaction, a holders list, a roster, named readers, a
 //! source above that band and a narrowed Grant's exception withhold it as they withhold any row. What a run may see and
 //! what an input-only run was given are asked before this.
+//!
+//! Of the document of a definition the binding gives CUTS and not the line: two machines can each save a version under
+//! one number, and later saves go on in the same document. So where the caller holds the document by its binding alone,
+//! Memory's door (`crate::memory_door`) answers it at the exact cuts its `agentdef.made` rows keep and at no other: not
+//! as it stands now, not at a save made beside its own, not at a later one.
 // OWN FORM: this crate cannot name the pack's crate, so the row of `agentdef.made` and the origins of the pack's
 // entities are spelt here a second time, as `core-gate`'s `run_cut::forks` spells them for the spawn.
 
@@ -19,7 +24,8 @@ use core_memory::index::{TABLE_ORDER, TABLE_ORDER_ROW};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{Held, SourceMark};
 use core_pack_api::ContentHash;
-use core_pack_api::definition::Cut;
+use core_pack_api::definition::{Cut, Frontiers};
+use core_rows::document::{DocumentId, Version};
 use core_rows::memory::{EntityId, TABLE_ENTITY};
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window, level};
 use core_rows::store::{Row, RowKey, View};
@@ -91,6 +97,14 @@ pub(crate) fn made_of(definition: Id, version: u32, made: Id, resident: bool) ->
     }
 }
 
+/// The same binding, kept at the one cut `at` of its definition's document.
+#[cfg(test)]
+pub(crate) fn made_at(mut made: MadeRow, at: Frontiers) -> MadeRow {
+    let line = DocumentId::head(document_id(&made.from.definition));
+    made.chain[0].cut = Some(Cut { line, at });
+    made
+}
+
 pub(crate) fn version_id(definition: &Id, version: u32) -> EntityId {
     let origin = format!("{}/v{version}", definition.to_hex());
     EntityId::of(&[DEFINITION.as_str().as_bytes(), origin.as_bytes()])
@@ -108,6 +122,11 @@ pub(crate) struct OwnDefinition {
     call: Place,
     versions: BTreeSet<EntityId>,
     documents: BTreeSet<EntityId>,
+    /// Where the resident is bound in each of those documents: the cuts its rows keep, each of the document's one line.
+    /// A document without one (the resident was bound before its definition had a document) is given at no cut.
+    document_cuts: BTreeMap<EntityId, BTreeSet<Frontiers>>,
+    /// Whether the caller holds a document by this binding alone. Asked once of one snapshot.
+    bound_alone: RefCell<BTreeMap<EntityId, bool>>,
     /// Whether every edit of a document may be named, so that a document is given whole or not at all. Asked once of
     /// one snapshot.
     whole: RefCell<BTreeMap<EntityId, bool>>,
@@ -129,6 +148,8 @@ impl OwnDefinition {
             call,
             versions: BTreeSet::new(),
             documents: BTreeSet::new(),
+            document_cuts: BTreeMap::new(),
+            bound_alone: RefCell::default(),
             whole: RefCell::default(),
         };
         for (_, row) in view.scan(&MADE, b"") {
@@ -151,6 +172,15 @@ impl OwnDefinition {
                     .insert(version_id(&version.definition, version.version));
                 own.documents.insert(document_id(&version.definition));
             }
+            for Exact { version, cut } in made.chain {
+                let document = document_id(&version.definition);
+                if let Some(cut) = cut.filter(|cut| cut.line == DocumentId::head(document)) {
+                    own.document_cuts
+                        .entry(document)
+                        .or_default()
+                        .insert(cut.at);
+                }
+            }
         }
         (!own.versions.is_empty()).then_some(own)
     }
@@ -158,6 +188,15 @@ impl OwnDefinition {
     /// Another snapshot is read from now on.
     pub(super) fn forget(&self) {
         self.whole.borrow_mut().clear();
+        self.bound_alone.borrow_mut().clear();
+    }
+
+    fn bound_at(&self, document: DocumentId, is: impl Fn(&Frontiers) -> bool) -> bool {
+        document == DocumentId::head(document.entity)
+            && self
+                .document_cuts
+                .get(&document.entity)
+                .is_some_and(|cuts| cuts.iter().any(is))
     }
 
     /// The place of the entity `entity` where it is a row of this definition; `text`: what is read is of its document.
@@ -253,6 +292,73 @@ impl NarrowedView {
         self.row_judgements.get_mut().clear();
         self.own_definition = own.map(Box::new);
         self
+    }
+
+    /// True where the caller is given the document of `entity` by its binding alone: Memory's ordinary rule withholds
+    /// the entity or an edit of it from the caller. Such a document is read at a bound cut or not at all. Who may read
+    /// it in Memory is bound to nothing here.
+    pub(crate) fn own_definition_restricts_document(&self, entity: EntityId) -> bool {
+        let Some(own) = self.own_definition.as_deref() else {
+            return false;
+        };
+        if !own.documents.contains(&entity) {
+            return false;
+        }
+        if let Some(alone) = own.bound_alone.borrow().get(&entity) {
+            return *alone;
+        }
+        let base = self.base.borrow();
+        let read = RowRead::Live {
+            base: &base,
+            heard: None,
+        };
+        let ordinary = |key: &RowKey, row: &Row| {
+            self.readers.first().is_some_and(|caller| {
+                let held = self.held_for_in(read.rows(), 0, &AGENTDEF, key, row);
+                self.memory_admits_in(read, caller, held, key, row)
+            })
+        };
+        let about = core_memory::entity_key(entity);
+        let edits = read.rows().scan(&TABLE_DOCUMENT, &entity.0.to_stored());
+        let held = read
+            .rows()
+            .get(&about)
+            .is_some_and(|row| ordinary(&about, &row))
+            && edits
+                .into_iter()
+                .all(|(key, edit)| ordinary(&RowKey::new(TABLE_DOCUMENT, key), &edit));
+        own.bound_alone.borrow_mut().insert(entity, !held);
+        !held
+    }
+
+    /// Whether the act may read the text of `document` at `at` (`None`: as it stands now).
+    pub(crate) fn own_definition_admits_text_cut(
+        &self,
+        document: DocumentId,
+        at: Option<&Version>,
+    ) -> bool {
+        self.own_definition_admits_cut(document, |bound| at == Some(&bound.text))
+    }
+
+    /// Whether the act may read the layout of `document` at `at` (`None`: as it stands now).
+    pub(crate) fn own_definition_admits_layout_cut(
+        &self,
+        document: DocumentId,
+        at: Option<&Version>,
+    ) -> bool {
+        self.own_definition_admits_cut(document, |bound| at == Some(&bound.layout))
+    }
+
+    fn own_definition_admits_cut(
+        &self,
+        document: DocumentId,
+        is: impl Fn(&Frontiers) -> bool,
+    ) -> bool {
+        !self.own_definition_restricts_document(document.entity)
+            || self
+                .own_definition
+                .as_deref()
+                .is_some_and(|own| own.bound_at(document, is))
     }
 
     /// True where the row is of the caller's own definition and Memory's rule gives it to the caller as a reader of

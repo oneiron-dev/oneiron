@@ -492,7 +492,10 @@ impl ActMemory<'_> {
     /// Need G37: [`Self::document_given`] for a write, with the one word; and every source the write names is a row
     /// the act's view gives (one not given and one not there answer the same).
     fn document_writable(&self, entity: EntityId, written_from: &[RowKey]) -> Result<(), Refusal> {
-        if self.document_given(entity) && written_from.iter().all(|key| self.shown(key)) {
+        if !self.0.own_definition_restricts_document(entity)
+            && self.document_given(entity)
+            && written_from.iter().all(|key| self.shown(key))
+        {
             return Ok(());
         }
         Err(Refusal::new(
@@ -851,8 +854,13 @@ impl MemoryCalls for ActMemory<'_> {
         self.kept(deleted, |batch| batch)
     }
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
-    /// document with an edit its readers are not shown is answered `None`, not as an empty text.
+    /// document with an edit its readers are not shown is answered `None`, not as an empty text. So is one the caller
+    /// holds by its binding alone, here and in every read below of a document as it stands
+    /// ([`NarrowedView::own_definition_restricts_document`]).
     fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        if self.0.own_definition_restricts_document(entity) {
+            return None;
+        }
         let scanned = self.document_given_rows(entity)?;
         narrowed::read_document_scanned(self.0, entity, scanned)
     }
@@ -1025,6 +1033,9 @@ impl MemoryCalls for ActMemory<'_> {
         document: DocumentId,
         at: Option<&Version>,
     ) -> Option<DocumentRead> {
+        if !self.0.own_definition_admits_text_cut(document, at) {
+            return None;
+        }
         let scanned = self.document_given_rows(document.entity)?;
         narrowed::read_at_scanned(self.0, document, at, scanned)
     }
@@ -1035,6 +1046,9 @@ impl MemoryCalls for ActMemory<'_> {
         _handed: &dyn View,
         entity: EntityId,
     ) -> Option<(core_rows::scope::Moment, core_base::fingerprint::Id)> {
+        if self.0.own_definition_restricts_document(entity) {
+            return None;
+        }
         if let Some(head) = self.plain_head(entity) {
             return head.edited;
         }
@@ -1047,6 +1061,9 @@ impl MemoryCalls for ActMemory<'_> {
     /// that person does not hold (a forged `Human`, or an agent's words a person's act landed) answers `None`, so no
     /// word of a stored body makes a person's statement of what a person did not write.
     fn document_authorship(&self, _handed: &dyn View, entity: EntityId) -> Option<(Writer, Source)> {
+        if self.0.own_definition_restricts_document(entity) {
+            return None;
+        }
         let scanned = self.document_given_rows(entity)?;
         let (writer, source) =
             core_memory::text_ops::document_authorship_scanned(self.0, entity, scanned)?;
@@ -1062,6 +1079,9 @@ impl MemoryCalls for ActMemory<'_> {
         Option<Version>,
         Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>,
     ) {
+        if self.0.own_definition_restricts_document(entity) {
+            return (None, None);
+        }
         if let Some(head) = self.plain_head(entity) {
             return (head.version, head.edited);
         }
@@ -1081,6 +1101,9 @@ impl MemoryCalls for ActMemory<'_> {
         batch: &Batch,
         entity: EntityId,
     ) -> Option<Version> {
+        if self.0.own_definition_restricts_document(entity) {
+            return None;
+        }
         core_memory::text_ops::version_written(self.0, batch, entity)
     }
     /// Need G37: every read through the ONE view of the act (a pin of many files of one moment).
@@ -1188,12 +1211,14 @@ impl MemoryCalls for ActMemory<'_> {
         at: Option<&Version>,
         text_at: Option<&Version>,
     ) -> Result<core_rows::layout::LayoutRead, Refusal> {
+        let at_a_bound_cut = self.0.own_definition_admits_layout_cut(document, at)
+            && (text_at.is_none() || self.0.own_definition_admits_text_cut(document, text_at));
         let registered = self
             .0
             .tables()
             .kinds
             .get(&kind.name)
-            .filter(|_| self.document_given(document.entity));
+            .filter(|_| at_a_bound_cut && self.document_given(document.entity));
         let registered = registered.ok_or_else(|| {
             Refusal::new(words::NOT_SHOWN, "no document this reader is given whole")
         })?;
@@ -1387,7 +1412,10 @@ impl MemoryCalls for ActMemory<'_> {
         if registered.is_some_and(|kind| kind.document_layout.is_none()) {
             return Ok(None);
         }
-        let registered = registered.filter(|_| self.document_given(document.entity));
+        let registered = registered.filter(|_| {
+            !self.0.own_definition_restricts_document(document.entity)
+                && self.document_given(document.entity)
+        });
         let registered = registered.ok_or_else(|| {
             Refusal::new(words::NOT_SHOWN, "no document this reader is given whole")
         })?;
