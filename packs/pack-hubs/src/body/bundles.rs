@@ -1,7 +1,7 @@
 //! The bundles and the owners of packs: `hubs.bundle.*`. Each call reads the edges as they stand, makes the whole plan
 //! (`crate::bundles`) and only then answers a batch: a plan that is refused writes nothing, and a batch is applied
 //! whole or not at all. Every change of an edge also moves one row, and expects it as it was read: of two changes made
-//! from the same edges one is refused.
+//! from the same edges one is refused. That row goes with the last edge, so an empty vault holds nobody to a place.
 
 use super::{done, draft, encode, in_reach, invalid, own_row, own_rows, refusal_of, repos, stored};
 use crate::bundles::{
@@ -60,10 +60,11 @@ fn shown_edges(view: &dyn View, cx: &ActContext) -> Result<OwnershipGraph, Refus
 }
 
 /// Every edge of the vault. A plan made from a part of them could take away a pack that somebody elsewhere still owns:
-/// where the call does not reach them all, it is refused.
+/// where the call does not reach them all, it is refused. The row every change moves is asked for too: a change could not
+/// write it where the call does not reach.
 fn every_edge(view: &dyn View, cx: &ActContext) -> Result<OwnershipGraph, Refusal> {
     if view
-        .scan(&kinds::BUNDLE_OWNER, EDGES)
+        .scan(&kinds::BUNDLE_OWNER, b"")
         .iter()
         .any(|(_, row)| !in_reach(cx, &row.place))
     {
@@ -74,7 +75,8 @@ fn every_edge(view: &dyn View, cx: &ActContext) -> Result<OwnershipGraph, Refusa
     shown_edges(view, cx)
 }
 
-/// The batch that brings the kept edges from `before` to `after`. New ones land at `place`.
+/// The batch that brings the kept edges from `before` to `after`. New ones land at `place`. The row every change moves
+/// stays where the first of them put it, and is deleted with the last edge: the next change starts it at its own place.
 fn moved(
     batch: Batch,
     view: &dyn View,
@@ -84,21 +86,22 @@ fn moved(
 ) -> Result<Batch, Refusal> {
     let key = revision_key();
     let row = view.get(&key);
-    let (expected, revision, at) = match &row {
-        Some(row) => (
-            Expected::Version(row.version()),
-            stored::<OwnershipRevision>(row)?.revision,
-            row.place,
-        ),
-        None => (Expected::Absent, 0, place),
-    };
-    let next = OwnershipRevision {
-        revision: revision.saturating_add(1),
-    };
-    let mut batch =
-        batch
-            .expect(key.clone(), expected)
-            .put(draft(key, kinds::BUNDLE_OWNER, at, &next)?);
+    let expected = row
+        .as_ref()
+        .map_or(Expected::Absent, |row| Expected::Version(row.version()));
+    let mut batch = batch.expect(key.clone(), expected);
+    if after.edges().next().is_some() {
+        let (revision, at) = match &row {
+            Some(row) => (stored::<OwnershipRevision>(row)?.revision, row.place),
+            None => (0, place),
+        };
+        let next = OwnershipRevision {
+            revision: revision.saturating_add(1),
+        };
+        batch = batch.put(draft(key, kinds::BUNDLE_OWNER, at, &next)?);
+    } else if row.is_some() {
+        batch = batch.delete(key);
+    }
     let (old, new): (BTreeSet<_>, BTreeSet<_>) =
         (before.edges().collect(), after.edges().collect());
     let standing: BTreeSet<RowKey> = new.iter().map(|edge| edge_key(edge)).collect();

@@ -121,6 +121,30 @@ fn two_changes_made_from_the_same_edges_cannot_both_stand() {
     );
 }
 
+/// The row every change moves binds a write to its place even where no edge stands beside it.
+#[test]
+fn a_bundle_write_that_does_not_reach_the_row_every_change_moves_is_refused() {
+    use core_pack_api::rows::store::{Draft, RowKey};
+    use proofs_host::models::stamp;
+    let hubs = body();
+    let mut core = bench(&hubs, []);
+    let elsewhere = Place::whole_world(id("elsewhere"));
+    let revision = Draft::in_form(
+        RowKey::new(kinds::BUNDLE_OWNER, b"revision".to_vec()),
+        kinds::BUNDLE_OWNER,
+        elsewhere,
+        &OwnershipRevision { revision: 2 },
+    );
+    let (key, row) = revision.unwrap().stamped(&stamp("left behind"));
+    core.rows.0.insert(key, row);
+    let args = PackPinArgs {
+        pack_id: "gpu".into(),
+        pin: None,
+    };
+    let why = core.call(&verbs::BUNDLE_PIN_PACK, encode(&args));
+    assert_eq!(why.unwrap_err().word, words::ROW_INVALID);
+}
+
 #[test]
 fn pin_tags_and_definition_taker_bytes_are_stable() {
     for (tag, pin) in [

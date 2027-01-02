@@ -4,13 +4,14 @@
 use crate::harness::*;
 use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::rows::scope::Place;
 use pack_hubs::forms::*;
 use pack_hubs::repos::repo_payload_digest;
 use pack_hubs::starter_bundles::{OFFICIAL_ORIGIN, canonical_bundle_digest};
 use pack_hubs::{kinds, verbs, words};
 use proofs_host::models::{encode, id};
-use proofs_host::{done, refused};
+use proofs_host::{KeyHandle, Reach, done, refused};
 use serde::Serialize;
 
 const REPO: &str = "heron/shelf";
@@ -125,6 +126,68 @@ impl Vault {
         let before = held(self);
         assert_eq!(refused(self.owner_answer(verb, args, home())).word, word);
         assert_eq!(held(self), before);
+    }
+}
+
+fn elsewhere() -> Place {
+    Place::whole_world(id("elsewhere"))
+}
+
+fn switched(bundle_id: &str, enabled: bool) -> BundleEnableArgs {
+    BundleEnableArgs {
+        bundle_id: bundle_id.into(),
+        enabled,
+    }
+}
+
+fn removed(bundle_id: &str) -> BundleRemoveArgs {
+    BundleRemoveArgs {
+        bundle_id: bundle_id.into(),
+    }
+}
+
+fn pinned(pack_id: &str) -> PackPinArgs {
+    PackPinArgs {
+        pack_id: pack_id.into(),
+        pin: None,
+    }
+}
+
+impl Vault {
+    /// An Admin of this one place. With `sees`, they are a member of that place beside it.
+    fn admin_at(&mut self, label: &str, place: Place, sees: Option<Place>) -> KeyHandle {
+        let admin = self.let_in(label, sees);
+        let holder = Holder::person(admin.person);
+        self.give(holder, Some(roles::ADMIN), &[], Reach::At(place));
+        admin.key
+    }
+
+    /// The Admin makes every write of bundles at `place`, from a vault where nobody owns a pack and back to one.
+    fn makes_every_write(&mut self, admin: KeyHandle, place: Place) {
+        let who = Some(admin);
+        let bundle = "company-ops";
+        let out: BundleInstallOut = self.done_by(who, verbs::BUNDLE_INSTALL, &args(bundle), place);
+        assert!(!out.already_installed);
+        let out: BundleEnableOut = self.done_by(
+            who,
+            verbs::BUNDLE_SET_ENABLED,
+            &switched(bundle, false),
+            place,
+        );
+        assert!(!out.enabled);
+        let out: PackPinOut = self.done_by(who, verbs::BUNDLE_PIN_PACK, &pinned("gpu"), place);
+        assert!(out.direct_pinned);
+        let rows = self.rows_and_reopen();
+        let owners = rows
+            .iter()
+            .filter(|(key, _)| key.table == kinds::BUNDLE_OWNER);
+        let places: Vec<_> = owners.map(|(_, row)| row.place).collect();
+        assert_eq!(places, [place; 15 + 1 + 1]);
+        let out: PackPinOut = self.done_by(who, verbs::BUNDLE_UNPIN_PACK, &pinned("gpu"), place);
+        assert_eq!(out.removed_packs, ["gpu"]);
+        let out: BundleRemoveOut = self.done_by(who, verbs::BUNDLE_REMOVE, &removed(bundle), place);
+        assert!(out.was_installed);
+        assert_eq!(self.counts(TABLES), [0; 5]);
     }
 }
 
@@ -885,4 +948,110 @@ fn a_member_looks_and_changes_nothing_and_a_call_from_elsewhere_makes_no_plan_fr
     let answer = v.owner_answer(verbs::BUNDLE_INSTALL, &args("company-ops"), elsewhere);
     assert_eq!(refused(answer).word, words::ROW_INVALID);
     assert_eq!(v.counts(TABLES), [1, 12 + 1, 0, 0, 0]);
+}
+
+/// The row every change moves goes with the last edge, whether a bundle or a pin held it, and the next change starts it
+/// again.
+#[test]
+fn the_last_bundle_and_the_last_pin_leave_no_row_of_owners() {
+    let mut v = Vault::installed();
+    for _ in 0..2 {
+        v.install_bundle(&args("core-vault"));
+        assert_eq!(v.counts(TABLES), [1, 12 + 1, 0, 0, 0]);
+        v.remove_bundle("core-vault");
+        assert_eq!(v.counts(TABLES), [0; 5]);
+        assert!(v.pin(verbs::BUNDLE_PIN_PACK, "gpu").direct_pinned);
+        assert_eq!(v.counts(TABLES), [0, 1 + 1, 0, 0, 0]);
+        assert!(!v.pin(verbs::BUNDLE_UNPIN_PACK, "gpu").direct_pinned);
+        assert_eq!(v.counts(TABLES), [0; 5]);
+    }
+}
+
+#[test]
+fn what_was_removed_at_one_world_binds_no_admin_of_another() {
+    let mut v = Vault::installed();
+    let admin = v.admin_at("admin", elsewhere(), None);
+    v.install_bundle(&args("core-vault"));
+    v.remove_bundle("core-vault");
+    v.makes_every_write(admin, elsewhere());
+    v.pin(verbs::BUNDLE_PIN_PACK, "artifacts");
+    v.pin(verbs::BUNDLE_UNPIN_PACK, "artifacts");
+    v.makes_every_write(admin, elsewhere());
+}
+
+/// The Admin's writes land inside the project, whether or not they also see the world around it.
+#[test]
+fn what_was_removed_at_a_world_binds_no_admin_of_a_project_in_it() {
+    let mut v = Vault::installed();
+    let project = v.start_project("heron count", home().world);
+    for (label, sees) in [("of the project", None), ("of both", Some(home()))] {
+        let admin = v.admin_at(label, project, sees);
+        v.install_bundle(&args("core-vault"));
+        v.remove_bundle("core-vault");
+        v.makes_every_write(admin, project);
+        v.pin(verbs::BUNDLE_PIN_PACK, "artifacts");
+        v.pin(verbs::BUNDLE_UNPIN_PACK, "artifacts");
+        v.makes_every_write(admin, project);
+    }
+}
+
+#[test]
+fn an_admin_takes_over_the_bundles_the_owner_moved_to_their_place() {
+    let mut v = Vault::installed();
+    let admin = Some(v.admin_at("admin", elsewhere(), None));
+    v.install_bundle(&args("core-vault"));
+    v.remove_bundle("core-vault");
+    v.owner::<_, BundleInstallOut>(verbs::BUNDLE_INSTALL, &args("core-vault"), elsewhere());
+
+    let off = switched("core-vault", false);
+    let out: BundleEnableOut = v.done_by(admin, verbs::BUNDLE_SET_ENABLED, &off, elsewhere());
+    assert!(!out.enabled);
+    let gpu = pinned("gpu");
+    let out: PackPinOut = v.done_by(admin, verbs::BUNDLE_PIN_PACK, &gpu, elsewhere());
+    assert!(out.direct_pinned);
+    let out: PackPinOut = v.done_by(admin, verbs::BUNDLE_UNPIN_PACK, &gpu, elsewhere());
+    assert!(!out.direct_pinned);
+    let more = args("company-ops");
+    let out: BundleInstallOut = v.done_by(admin, verbs::BUNDLE_INSTALL, &more, elsewhere());
+    assert!(!out.already_installed);
+    for bundle in ["company-ops", "core-vault"] {
+        let gone = removed(bundle);
+        let out: BundleRemoveOut = v.done_by(admin, verbs::BUNDLE_REMOVE, &gone, elsewhere());
+        assert!(out.was_installed);
+    }
+    assert_eq!(v.counts(TABLES), [0; 5]);
+}
+
+#[test]
+fn a_bundle_that_stands_elsewhere_refuses_every_write_of_an_admin_and_no_row_moves() {
+    let mut v = Vault::installed();
+    let blind = v.admin_at("blind", elsewhere(), None);
+    let seeing = v.admin_at("seeing", elsewhere(), Some(home()));
+    v.install_bundle(&args("core-vault"));
+    let held = |v: &mut Vault| {
+        let mut rows = v.rows_and_reopen();
+        rows.retain(|(key, _)| TABLES.contains(&key.table));
+        rows
+    };
+    let before = held(&mut v);
+    for admin in [blind, seeing] {
+        for (verb, args) in [
+            (verbs::BUNDLE_INSTALL, encode(&args("company-ops"))),
+            (
+                verbs::BUNDLE_SET_ENABLED,
+                encode(&switched("core-vault", false)),
+            ),
+            (verbs::BUNDLE_REMOVE, encode(&removed("core-vault"))),
+            (verbs::BUNDLE_PIN_PACK, encode(&pinned("gpu"))),
+            (verbs::BUNDLE_UNPIN_PACK, encode(&pinned("gpu"))),
+        ] {
+            let frame = ActInput {
+                args,
+                ..ActInput::default()
+            };
+            let answer = v.call(Some(admin), verb, frame, elsewhere());
+            assert_eq!(refused(answer).word, words::ROW_INVALID);
+        }
+    }
+    assert_eq!(held(&mut v), before);
 }

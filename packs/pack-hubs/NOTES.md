@@ -284,7 +284,7 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - A bundle is a flat list of packs. Who holds a pack is one row per owner in `hubs.bundle_owner` (a bundle or a direct
   pin; the vault's own packs are held by rule and have no row). The count of owners is read from those rows and kept
   nowhere. Every change of them expects and moves one `revision` row, so two changes made from the same rows cannot
-  both stand.
+  both stand. It is deleted with the last owner: a vault where nobody holds a pack is open to a write from any place.
 - This pack decides which packs go in or out and says so in its answer (`packs_to_install`, `removed_packs`); the
   catalogue's own install and remove are the host's calls. `packs_already_present` lets the host name the packs that
   were there before any bundle: a removal does not name those.
@@ -299,5 +299,5 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
   `repos::repo_signing_message` of the payload's digest). One that does not stand refuses the sync of any repository.
   One of the repository's `trusted_pubkey_hex` is `Verified`; `require_signed` takes nothing less, and is linked only
   with such a key. Where no key is trusted, a signature that stands is still `Unchecked`: the payload brought its key.
-- Who owns what is one answer for the vault. A write from a place that cannot see every edge is refused, not planned
-  from the part it sees.
+- Who owns what is one answer for the vault. A write from a place that does not reach every row of
+  `hubs.bundle_owner`, the `revision` row among them, is refused, not planned from the part it reaches.
