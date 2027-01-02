@@ -40,6 +40,13 @@ pub const ROWS_DEFAULT: usize = 16;
 pub const TEXT_CELL_MAX_BYTES: usize = frame::MAX_ROW_BYTES - 1024;
 /// The most bytes of the `you:` line.
 const YOU_MAX_BYTES: usize = 480;
+/// The room of the longest `you:` line in a frame: its bytes and its line feed, as the board counts tokens.
+const YOU_RESERVE_TOKENS: usize = (YOU_MAX_BYTES + 1).div_ceil(4);
+/// The room of the fixed lines the part after a prefix opens with: its envelope and the legend.
+const TAIL_FIXED_TOKENS: usize = 64;
+/// What a prefix leaves the part after it: that part's fixed lines and the longest `you:` line. A bound in code that
+/// reads nothing of the frame, so what the prefix may take is the same whichever forks come and go.
+const TAIL_RESERVE_TOKENS: usize = TAIL_FIXED_TOKENS + YOU_RESERVE_TOKENS;
 /// The most times the budget is revised for the line that names its cut.
 const CUT_LINE_ROUNDS: usize = 4;
 
@@ -625,10 +632,26 @@ fn draft(call: &Call<'_>, block: &PlannedBlock, asked: &Asked<'_>, cut: &mut Cut
     }
 }
 
+/// The `you:` line of a frame. It is the frame's LIVE line: what it says after the reader's name changes as forks come
+/// and go, so it is what gives way where the part of the frame it stands in is full ([`drawn_to_fit`]).
+struct YouLine {
+    text: String,
+    /// The bytes of its start that name the reader: the line is never cut into them.
+    who: usize,
+}
+
+impl YouLine {
+    /// Where the line may end: after the reader's name, and after each character that follows it.
+    fn ends(&self) -> Vec<usize> {
+        let after = self.text.char_indices().map(|(at, _)| at).chain([self.text.len()]);
+        after.filter(|at| *at >= self.who).collect()
+    }
+}
+
 /// Who the frame is for: the principal, and the forks it runs now as the dispatcher tells that reader. Where it is told
 /// of none (no dispatcher, no power to ask it, no fork), the run the act is made in; outside a run and with no fork
 /// there is no such line.
-fn render_you_line(call: &Call<'_>) -> Option<String> {
+fn render_you_line(call: &Call<'_>) -> Option<YouLine> {
     let principal = call.cx.for_whom.id;
     // `ForksListArgs` and `ForksListed` of `agent-dispatch`, by their fields in order: this pack names no form of it.
     let unfiltered = (None::<()>, None::<()>, None::<u32>);
@@ -639,14 +662,15 @@ fn render_you_line(call: &Call<'_>) -> Option<String> {
         listed.ok()?.2
     });
     let run = || call.core.agent_run().map(|run| run.id).or_else(|| call.child_run());
+    let who = format!("you: {}", principal.short());
     let mut line = match forks {
-        Some(forks) => format!("you: {} · forks: {forks}", principal.short()),
-        None => format!("you: {} (run={})", principal.short(), run()?.short()),
+        Some(forks) => format!("{who} · forks: {forks}"),
+        None => format!("{who} (run={})", run()?.short()),
     };
     // It is one line whatever its filler says: a line more would stand in the frame as the board's own word.
     line.retain(|c| !c.is_control());
     line.truncate(line.floor_char_boundary(YOU_MAX_BYTES));
-    Some(line)
+    Some(YouLine { who: who.len().min(line.len()), text: line })
 }
 
 /// One part of a frame, ready to draw once the pinned floor fits or cannot shrink further.
@@ -718,11 +742,65 @@ impl Texts {
     }
 }
 
+/// Shortens the words of these pins, where the pins alone are over `cap`, until they are not.
+fn pins_within(drafted: &mut [Drafted], sections: &mut [Section], cap: usize, rules: &RenderRules<'_>) {
+    let pins = drafted.iter().flat_map(|draft| &draft.of.pins);
+    let alone = pin_lines::tokens(pins, usize::MAX, rules);
+    if alone > cap {
+        shorten_pins(drafted, sections, alone - cap - 1, rules);
+    }
+}
+
+/// The prefix of a frame, settled before anything after it is planned and with no `you:` line. It reads the cap and
+/// its own sections, and nothing of what stands after it: so a fork that comes or goes, which changes the `you:` line,
+/// changes no byte of the prefix, and a model's cache of it holds. It has first claim on the cap, less the room it
+/// leaves the part after it ([`TAIL_RESERVE_TOKENS`]; half of a cap too small for both). Within that room its other
+/// rows give way first, then the longest words of its OWN pins.
+fn settled_head(
+    header: &Header,
+    drafted: &mut [Drafted],
+    sections: &mut [Section],
+    request: BudgetRequest,
+    rules: &RenderRules<'_>,
+) -> PlannedText {
+    let planned = |drafted: &[Drafted], sections: &[Section], request| {
+        PlannedText::new(header, None, sections, drafted, false, request, rules)
+    };
+    let cap = frame::resolve_budget(request).cap_tokens;
+    let head_cap = cap.saturating_sub(TAIL_RESERVE_TOKENS.min(cap / 2));
+    pins_within(drafted, sections, head_cap, rules);
+    // A prefix that leaves that room under the whole cap stands as it is drawn under it.
+    let whole = planned(drafted, sections, request);
+    if whole.decision.rendered_tokens <= head_cap {
+        return whole;
+    }
+    let kept_to = BudgetRequest {
+        default_tokens: head_cap,
+        caller_limit_tokens: None,
+    };
+    loop {
+        let head = planned(drafted, sections, kept_to);
+        let spent = head.decision.rendered_tokens;
+        if spent <= head_cap {
+            return head;
+        }
+        if !shorten_pins(drafted, sections, spent - head_cap, rules) {
+            // What of the prefix never goes is more than that room: it stands under the whole cap, as short as it is.
+            return planned(drafted, sections, request);
+        }
+    }
+}
+
 /// The words of the pins are of the pinned floor: every other section gives way first. If
 /// the floor is still over the cap, shorten the longest words, never remove a pin's line.
+///
+/// A frame with a prefix is two texts under one cap. The prefix is settled first and then stands ([`settled_head`]).
+/// The part after it takes what is left, and where that is too little it alone gives way, in this order: its rows
+/// (the plan's collapse and cut); what the `you:` line says after the reader's name, from its end; the longest words
+/// of the pins AFTER the prefix; the `you:` line. So the length of the live line never reaches a pin of the prefix.
 fn drawn_to_fit(
     header: &Header,
-    you: Option<&str>,
+    mut you: Option<YouLine>,
     drafted: &mut [Drafted],
     sections: &mut [Section],
     shares_scaled: bool,
@@ -730,52 +808,62 @@ fn drawn_to_fit(
     rules: &RenderRules<'_>,
 ) -> Texts {
     let cap = frame::resolve_budget(request).cap_tokens;
-    let pins = drafted.iter().flat_map(|draft| &draft.of.pins);
-    let alone = pin_lines::tokens(pins, usize::MAX, rules);
-    if alone > cap {
-        shorten_pins(drafted, sections, alone - cap - 1, rules);
-    }
     let ahead = drafted.iter().take_while(|draft| draft.of.prefix).count();
-    loop {
-        // The prefix has first claim on the cap. A shorter pin can change both budgets.
-        let head = (ahead > 0).then(|| {
-            PlannedText::new(
-                header,
-                None, // The prefix stays the same while forks come and go.
-                &sections[..ahead],
-                &drafted[..ahead],
-                false,
-                request,
-                rules,
-            )
-        });
-        let spent = head
-            .as_ref()
-            .map_or(0, |head| head.decision.rendered_tokens);
-        let rest = if head.is_some() {
-            BudgetRequest {
-                default_tokens: cap.saturating_sub(spent),
-                caller_limit_tokens: None,
-            }
-        } else {
-            request
-        };
-        let tail = PlannedText::new(
-            header,
-            you,
-            &sections[ahead..],
-            &drafted[ahead..],
-            shares_scaled,
-            rest,
-            rules,
-        );
-        let total = spent + tail.decision.rendered_tokens;
-        if total <= cap || !shorten_pins(drafted, sections, total - cap, rules) {
-            return Texts {
-                head: head.map(|head| head.draw(&sections[..ahead], rules)),
-                tail: tail.draw(&sections[ahead..], rules),
-            };
+    let (drafted_ahead, drafted) = drafted.split_at_mut(ahead);
+    let (sections_ahead, sections) = sections.split_at_mut(ahead);
+    let head = (ahead > 0).then(|| settled_head(header, drafted_ahead, sections_ahead, request, rules));
+    let spent = head
+        .as_ref()
+        .map_or(0, |head| head.decision.rendered_tokens);
+    let rest = if head.is_some() {
+        BudgetRequest {
+            default_tokens: cap.saturating_sub(spent),
+            caller_limit_tokens: None,
         }
+    } else {
+        request
+    };
+    pins_within(drafted, sections, cap.saturating_sub(spent), rules);
+    let planned = |you: Option<&str>, drafted: &[Drafted], sections: &[Section]| {
+        PlannedText::new(header, you, sections, drafted, shares_scaled, rest, rules)
+    };
+    let over = |tail: &PlannedText| (spent + tail.decision.rendered_tokens).saturating_sub(cap);
+    let mut tail = planned(you.as_ref().map(|you| you.text.as_str()), drafted, sections);
+    if over(&tail) > 0 && let Some(line) = &mut you {
+        // The longest of the line that fits, and never less than the reader's name.
+        let ends = line.ends();
+        let (mut fits, mut too_long) = (0, ends.len() - 1);
+        let mut shortest = planned(Some(&line.text[..ends[0]]), drafted, sections);
+        if over(&shortest) == 0 {
+            while too_long - fits > 1 {
+                let middle = fits + (too_long - fits) / 2;
+                let tried = planned(Some(&line.text[..ends[middle]]), drafted, sections);
+                if over(&tried) == 0 {
+                    (fits, shortest) = (middle, tried);
+                } else {
+                    too_long = middle;
+                }
+            }
+        }
+        line.text.truncate(ends[fits]);
+        tail = shortest;
+    }
+    loop {
+        let more = over(&tail);
+        if more == 0 {
+            break;
+        }
+        if !shorten_pins(drafted, sections, more, rules) {
+            // No pin after the prefix has a word left: the line goes, and what is left is as short as it can be.
+            if you.take().is_none() {
+                break;
+            }
+        }
+        tail = planned(you.as_ref().map(|you| you.text.as_str()), drafted, sections);
+    }
+    Texts {
+        head: head.map(|head| head.draw(sections_ahead, rules)),
+        tail: tail.draw(sections, rules),
     }
 }
 
@@ -965,7 +1053,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     let header = Header { epoch: 0, scope: call.cx.place.world.short() };
     let you = render_you_line(call);
     let texts = drawn_to_fit(
-        &header, you.as_deref(), &mut drafted, &mut laid.sections, shares_scaled, request, &rules,
+        &header, you, &mut drafted, &mut laid.sections, shares_scaled, request, &rules,
     );
 
     cut.collapsed = texts

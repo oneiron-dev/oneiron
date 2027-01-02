@@ -18,6 +18,7 @@ use core_pack_api::body::board_layout_key;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::people::PersonId;
+use core_pack_api::definition::{BlockId, Edit, FieldValue, Placement};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, AnswerNotAtHand, CompiledBody, Declaration, InnerCall, Narrowing};
@@ -32,7 +33,8 @@ use pack_agent_dispatch::forms::{
 };
 use pack_agent_dispatch::{forms::names as seat_form, ports as seat_port, verbs as dispatch};
 use pack_context_board::forms::{
-    Frame, LayoutEdit, LayoutEdits, LayoutStaged, Part, SectionRequest, SectionView,
+    BuildArgs, BuildCall, Frame, FrameAnswer, LayoutEdit, LayoutEdits, LayoutStaged, Part, SectionRequest,
+    SectionView, ViewAsked,
 };
 use pack_context_board::{kinds, layout::Layout, verbs as board};
 use proofs_host::{
@@ -40,7 +42,7 @@ use proofs_host::{
     openings::{overlaid, plain},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use set_up::{Fills, SHELF, home, section, shelf, step, turn_step};
+use set_up::{Fills, SHELF, handle, home, pin, section, shelf, step, turn_edits, turn_step};
 use std::sync::{Arc, Mutex};
 use support::{answer, probe};
 
@@ -539,4 +541,110 @@ fn a_frame_says_who_its_reader_is_and_which_forks_it_runs() {
     assert!(said.contains(&format!("shadow:{}[active:muse-ember-1.1/max]", id(7).short())), "{said}");
     assert!(said.ends_with(" (+3 more)") && said.len() <= 480, "{said}");
     assert!(frame.rendered_tokens <= frame.budget_tokens);
+}
+
+/// Astra's finding on Track 1 (P2). A pin of the prefix took the room the frame had, and the `you:` line, which stands
+/// after the prefix, was paid for out of that pin: the prefix was cut again by the length of the line, so each fork
+/// that came or went changed it and a model's cache of the prefix was lost (and a frame with no word left to cut went
+/// over its budget). The prefix is settled before the line is drawn, and the line gives way first.
+#[test]
+fn a_fork_that_comes_changes_no_byte_of_a_prefix_that_one_long_pin_fills() {
+    let (mut world, first) = World::open();
+    let words = "the orchard wall ".repeat(400);
+    let row = world.vault.keep_record(&words, home());
+    pin(&mut world.vault, &row, "keep", home());
+    // The pins are the prefix and nothing else is shown: after the prefix stand the frame's fixed lines alone.
+    let edits = vec![
+        Edit::Set { block: BlockId::from("pins"), value: FieldValue::Placement(Placement::Prefix) },
+        Edit::Remove { block: BlockId::from("worlds") },
+    ];
+    let _: LayoutStaged = world.vault.owner(board::LAYOUT_SET, &turn_edits(edits), home());
+    let _: Frame = world.vault.owner(board::FRAME_BUILD, &turn_step("one", &first, None), home());
+    let look = |world: &mut World, budget: u32| -> (Frame, String) {
+        let plain = BuildArgs { budget_tokens: Some(budget), ..step("a look", Part::State, None) };
+        let call = BuildCall { plain, view: Some(ViewAsked::default()) };
+        let seen: FrameAnswer = world.vault.owner(board::FRAME_PEEK, &call, home());
+        (seen.plain, seen.view.expect("asked of the view").prefix_text)
+    };
+    let spare = |frame: &Frame| frame.budget_tokens.checked_sub(frame.rendered_tokens);
+
+    // The least budget the frame fits with no fork, a few tokens more, and budgets with room.
+    let least = (64..256).find(|&budget| spare(&look(&mut world, budget).0).is_some()).expect("it fits");
+    let tight = [least, least + 3, least + 6];
+    let roomy = [least + 30, 240, 370, 600, 1_200];
+    let budgets = || tight.into_iter().chain(roomy);
+    let before: Vec<_> = budgets().map(|budget| look(&mut world, budget)).collect();
+    for ((frame, prefix), budget) in before.iter().zip(budgets()) {
+        assert!(spare(frame).is_some(), "{budget}: {frame:?}");
+        assert!(prefix.contains(&handle(&row)) && !frame.state_text.contains(&handle(&row)), "{budget}: {prefix}");
+        assert_eq!(you(frame), None, "{budget}: a person in no run and with no fork");
+        // Astra's case: the frame has at most six tokens left.
+        assert!(!tight.contains(&budget) || spare(frame) <= Some(6), "{budget}: {:?}", spare(frame));
+    }
+    let (_, full) = &before[budgets().position(|budget| budget == 600).unwrap()];
+    assert!(full.contains("the orchard wall") && full.len() < words.len(), "the pin fills the prefix: {full}");
+
+    let me = world.vault.owner_person().0;
+    let id = |n: u8| Id::of(TEST, &[b"fork", &[n]]);
+    let claim = |world: &mut World, lane, spec: ForkSpec| {
+        let args = LaneClaimArgs {
+            lane: LaneKey { vault: this_vault(), principal: me, lane },
+            run_id: id(0),
+            home_term: 0,
+            fork_incarnation: 0,
+            ttl_ms: 60_000,
+            spec: Some(spec),
+        };
+        let claimed: LaneClaimed = world.vault.owner(dispatch::LANE_CLAIM, &args, home());
+        assert!(matches!(claimed, LaneClaimed::Claimed(_)));
+    };
+    // What a frame says of its forks: within its budget, with the prefix it had before any fork.
+    let shown = |world: &mut World, forks: &str| -> Vec<Option<String>> {
+        let said = |(budget, (was, prefix)): (u32, &(Frame, String))| {
+            let (frame, now) = look(world, budget);
+            assert_eq!(&now, prefix, "{forks}, {budget}: the prefix changed");
+            assert!(spare(&frame).is_some(), "{forks}, {budget}: {frame:?}");
+            let said = you(&frame).map(str::to_owned);
+            // A line that gave way took the room there was: no token is left.
+            let whole = said.as_deref().is_some_and(|said| said.ends_with(']') || said.ends_with(')'));
+            assert!(whole || said.is_none() || spare(&frame) == Some(0), "{forks}, {budget}: {frame:?}");
+            assert!(said.is_some() || spare(&frame) == spare(was), "{forks}, {budget}: {frame:?}");
+            said
+        };
+        budgets().zip(&before).map(said).collect()
+    };
+
+    // The first Wood fork: its line is seven tokens or more.
+    let wood = ForkSpec::wood_clone(home(), id(1), None, HarnessWant::default());
+    let lane = LaneId::Fork(wood.key(this_vault(), me).0);
+    claim(&mut world, lane, wood);
+    let line = format!("{} · forks: wood:{}[active]", me.short(), id(1).short());
+    assert!(("you: ".len() + line.len() + 1).div_ceil(4) >= 7, "{line}");
+    let said = shown(&mut world, "one fork");
+    for (said, budget) in said.iter().zip(budgets()) {
+        let said = said.as_deref();
+        if roomy.contains(&budget) {
+            assert_eq!(said, Some(&*line), "{budget}");
+        } else {
+            // No room for the line: what of it fits names the reader, or it is left out.
+            let cut = |said: &str| line.starts_with(said) && said.starts_with(&me.short()) && said != line;
+            assert!(said.is_none_or(cut), "{budget}: {said:?}");
+        }
+    }
+    assert_eq!(said[0], None, "with no token for it the line is left out");
+
+    // More forks, and the longest line a frame draws.
+    let want = HarnessWant {
+        model: Some("muse-ember-1.1".into()),
+        harness: None,
+        effort: Some(CareEffort::Max),
+    };
+    for n in 2..8 {
+        claim(&mut world, LaneId::Child(id(n)), ForkSpec::shadow_clone(id(n), None, want.clone()));
+    }
+    let said = shown(&mut world, "seven forks");
+    let line = said.last().unwrap().as_deref().expect("a frame with room");
+    assert!(line.ends_with(" (+3 more)"), "{line}");
+    let cut = said[budgets().position(|budget| budget == least + 30).unwrap()].as_deref().expect("some of it fits");
+    assert!(line.starts_with(cut) && cut.starts_with(&format!("{} · forks: ", me.short())) && cut != line, "{cut}");
 }
