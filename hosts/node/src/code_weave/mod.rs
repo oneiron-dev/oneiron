@@ -7,9 +7,12 @@
 //! - [`read_stack`]: the checkout-free reads of a pinned snapshot, L0 to L3.
 //! - [`overlap_wake`]: who is woken when two writers' spans meet. Advice beside the symbol holds, never in their place.
 //!
-//! WHAT IT IS NOT YET: no verb of the Gate reaches this module and no host wires it to a live vault. It writes through
-//! the Store's write handle it is given, so whoever opens it has judged the act first.
+//! - [`cli`]: all of it as `code-weave <verb>` of the host program, over a closed vault, or for reading beside a host.
+//!
+//! WHAT IT IS NOT YET: no verb of the Gate reaches this module. It writes through the Store's write handle it is given,
+//! so whoever opens it has judged the act first; opened with none ([`weave::CodeWeave::open_read_only`]) it only reads.
 
+pub mod cli;
 pub mod git_object;
 pub mod overlap_wake;
 pub mod read_stack;

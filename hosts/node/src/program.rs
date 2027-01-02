@@ -53,6 +53,11 @@
 //!   force. A log to send again is named on the standard error, and one that was not confirmed makes the exit code 1.
 //! - `<program> [--as <folder>] hook start|end ...`: a turn of an agent in its own harness starts with what the vault
 //!   recalls for it and ends kept in its room ([`crate::hook`]); never blocks the harness.
+//! - `<program> corpus-watch attach|tick|run|print-units ...`: a folder fed to the Corpus through the door, by a profile
+//!   of this program ([`crate::corpus_watch`]): `attach` prints the new source's id, `tick` and `run` print what each
+//!   tick did as JSON, `print-units` prints the systemd unit that runs it.
+//! - `<program> code-weave <verb> ...`: a repository kept as documents in a vault, in JSON ([`crate::code_weave::cli`]).
+//!   Acts open the closed vault's store; reads also run beside its host with `--read-only`.
 //! - `<program> host init launchd render ...`: writes a per-user job plist without loading it.
 //! - `<program> host init zsh [--to <engine-home>] [--no-shell-changes]`: puts
 //!   `<engine-home>/bin` first on `PATH` in `$ZDOTDIR/.zshrc` (or `$HOME/.zshrc`)
@@ -104,7 +109,7 @@
 //! A client finds the door by `ONEIRON_DOOR`. A refusal is printed to the standard error with its word, and the exit
 //! code is 1; a command line that does not read gives 2.
 
-mod image;
+pub(crate) mod image;
 mod import_folder;
 #[path = "program/install_folder.rs"]
 pub(crate) mod install_folder;
@@ -393,6 +398,8 @@ pub fn main_on(
         ["sandbox-run", rest @ ..] => crate::sandbox_run::main(rest),
         ["sandbox-guest", run] => crate::sandbox_run::guest(run, false),
         ["sandbox-guest", run, "--sh"] => crate::sandbox_run::guest(run, true),
+        ["corpus-watch", rest @ ..] => crate::corpus_watch::command(rest),
+        ["code-weave", rest @ ..] => crate::code_weave::cli::command(rest),
         [data, keys, turns] if *data != "form-schema" && turns.parse::<u32>().is_ok() => {
             program.turns_of(data, keys, turns.parse().unwrap_or(0))
         }
@@ -535,6 +542,8 @@ impl Program {
         eprintln!("usage: {p} [--as <folder>] machine approve [<link>]");
         eprintln!("usage: {p} project-frame <json>");
         eprintln!("usage: {p} [--as <folder>] subscribe [--pace-secs <n>] < frames");
+        eprintln!("usage: {p} corpus-watch attach|tick|run|print-units <flags>");
+        eprintln!("usage: {p} code-weave <verb> <data> <keys> <words> <flags>");
         ExitCode::from(2)
     }
 

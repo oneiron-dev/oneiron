@@ -175,6 +175,26 @@ fn reader(data: &Path, key: Arc<FileKey>, _lock: Option<&File>) -> Result<Store>
     Ok(store)
 }
 
+/// The store of a vault, to read: with no handle that writes. `beside`: also while a host writes it, at the moment on
+/// disk; else the writer's lock is taken, and refused while a host holds it. The lock, where it was free, comes back:
+/// while the caller keeps it no host opens the store it reads.
+pub(crate) fn open_reader(data: &Path, keys: &Path, beside: bool) -> Result<(Store, Option<File>)> {
+    check_paths(data, keys, data)?;
+    let key = Arc::new(Keystore::read(keys)?.file_key_named(&key_name(&data.join(FILE_KEY_NAME_FILE))?)?);
+    let lock = probe_writer(&data.join(WRITER))?;
+    ensure!(beside || lock.is_some(), "store.writer_locked: a host serves this vault; --read-only reads beside it");
+    Ok((reader(data, key, lock.as_ref())?, lock))
+}
+
+/// The store of a closed vault, as its one writer. It never makes one.
+pub(crate) fn open_writer(data: &Path, keys: &Path) -> Result<(Store, WriteHandle)> {
+    check_paths(data, keys, data)?;
+    let key = Arc::new(Keystore::read(keys)?.file_key_named(&key_name(&data.join(FILE_KEY_NAME_FILE))?)?);
+    let (store, write) = Store::open(data, key, FORMAT_STAMP)?;
+    ensure!(store.snapshot().seq() != 0, "the store has no commit");
+    Ok((store, write))
+}
+
 fn kinds(view: &Snapshot, compiled: &[Declaration]) -> Result<Vec<KindDecl>> {
     let opened = open_tables_from(&core_decl()?, compiled, view)?;
     ensure!(opened.unreadable.is_empty(), "unreadable pack catalogue");

@@ -1,6 +1,8 @@
 #[path = "../support/clock_profile.rs"]
 mod clock_profile;
 mod clock_profiles;
+mod code_weave;
+mod corpus_watch;
 #[cfg(target_os = "linux")]
 mod house_clock_one;
 #[cfg(target_os = "linux")]

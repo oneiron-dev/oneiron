@@ -87,6 +87,8 @@ pub enum WeaveError {
     UnknownParent(GitOid),
     /// The tree built is not the tree a kept commit names.
     TreeDiffers { frontier: FrontierId },
+    /// The weave was opened for reading alone ([`CodeWeave::open_read_only`]).
+    ReadOnly,
 }
 
 impl fmt::Display for WeaveError {
@@ -107,6 +109,7 @@ impl fmt::Display for WeaveError {
             WeaveError::Unsupported { path, why } => write!(f, "{path:?}: {why}"),
             WeaveError::UnknownParent(oid) => write!(f, "the vault never saw the parent {oid}"),
             WeaveError::TreeDiffers { frontier } => write!(f, "the tree of {frontier} is not the tree its kept commit names"),
+            WeaveError::ReadOnly => f.write_str("this repository is opened for reading alone"),
         }
     }
 }
@@ -345,7 +348,8 @@ pub struct BlameRun {
 /// The repository's documents, in the Store that keeps them.
 pub struct CodeWeave {
     store: Store,
-    write: WriteHandle,
+    /// `None`: opened for reading alone, and every act is refused before its first row.
+    write: Option<WriteHandle>,
     place: Place,
     machine: Id,
     repository: Id,
@@ -472,14 +476,30 @@ impl CodeWeave {
     /// The documents of `repository` in `store`, at `place`. What stands is read from the rows: nothing is kept
     /// between two opens but them.
     pub fn open(store: Store, write: WriteHandle, place: Place, machine: Id, repository: Id) -> Woven<CodeWeave> {
+        CodeWeave::over(store, Some(write), place, machine, repository)
+    }
+
+    /// The same documents for reading alone, beside the host that writes the Store: [`core_store::OpenedAs::Reader`]
+    /// gives no write handle, so none can be made here. Every act answers [`WeaveError::ReadOnly`], also one that
+    /// would have changed nothing. It reads the moment its Store was opened at.
+    pub fn open_read_only(store: Store, place: Place, machine: Id, repository: Id) -> Woven<CodeWeave> {
+        CodeWeave::over(store, None, place, machine, repository)
+    }
+
+    fn over(store: Store, write: Option<WriteHandle>, place: Place, machine: Id, repository: Id) -> Woven<CodeWeave> {
         let mut weave = CodeWeave { store, write, place, machine, repository, file_kind: file_kind(), live: BTreeMap::new(), next_bytes: 0, last_bytes: BTreeMap::new() };
         weave.reload()?;
         Ok(weave)
     }
 
-    /// Lets the Store go, for whoever opens it again.
-    pub fn close(self) -> (Store, WriteHandle) {
+    /// Lets the Store go, for whoever opens it again. No write handle comes back from a weave that only read.
+    pub fn close(self) -> (Store, Option<WriteHandle>) {
         (self.store, self.write)
+    }
+
+    /// The handle of a weave that may write; asked before an act's first effect, in the rows or outside them.
+    pub(super) fn writing(&mut self) -> Woven<&mut WriteHandle> {
+        self.write.as_mut().ok_or(WeaveError::ReadOnly)
     }
 
     pub fn repository(&self) -> Id {
@@ -509,7 +529,7 @@ impl CodeWeave {
         let seq = self.store.snapshot().seq().to_le_bytes();
         let basis = Id::of(PURPOSE, &[b"act", &self.repository.to_stored(), &act.by.actor_id().to_stored(), &seq]);
         let stamp = Stamp { who: act.by.actor_id(), when: act.at, basis, machine: self.machine };
-        self.write.apply(Change::from_batch(batch, &stamp))?;
+        self.writing()?.apply(Change::from_batch(batch, &stamp))?;
         Ok(())
     }
 
@@ -711,7 +731,7 @@ impl CodeWeave {
                 let (hash, len) = (file_hash(bytes), bytes.len() as u64);
                 let key = self.key(TABLE_BLOB, &[&hash]);
                 if self.store.snapshot().get(&key).is_none() {
-                    let staged = self.write.stage_blob(bytes)?;
+                    let staged = self.writing()?.stage_blob(bytes)?;
                     batch = batch.put(self.draft(TABLE_BLOB, &[&hash], &len)?).use_blob(key, staged);
                 }
                 BytesChange::Put { hash, len, mode }
@@ -735,6 +755,7 @@ impl CodeWeave {
 
     /// Brings files in as exact bytes, text or not: nobody edited them, so they open no document.
     pub fn bring_in<'a>(&mut self, files: impl IntoIterator<Item = (&'a str, u32, &'a [u8])>, act: &Act) -> Woven<()> {
+        self.writing()?;
         act.by.check()?;
         let files: Vec<_> = files.into_iter().collect();
         for (path, mode, _) in &files {
@@ -753,6 +774,7 @@ impl CodeWeave {
     /// Writes a file whole. Text a writer writes is a document: a path that stood as bytes opens one with the bytes it
     /// held, under whoever brought them in, and the change is an operation on it. Anything else is put as bytes.
     pub fn write_file(&mut self, path: &str, mode: u32, bytes: &[u8], act: &Act) -> Woven<()> {
+        self.writing()?;
         act.by.check()?;
         check_path(path)?;
         check_mode(path, mode)?;
@@ -802,6 +824,7 @@ impl CodeWeave {
 
     /// An edit by a writer who read the document at `seen`: it lands beside whatever was written since.
     pub fn edit_seen(&mut self, path: &str, seen: &Version, text: &str, act: &Act) -> Woven<Version> {
+        self.writing()?;
         act.by.check()?;
         let Live::Document { file, .. } = self.stands(path)? else {
             return Err(WeaveError::NoSuchPath(path.to_owned()));
@@ -811,6 +834,7 @@ impl CodeWeave {
 
     /// Moves a file to another path. The document, its operations and every cursor on it stay as they are.
     pub fn rename(&mut self, from: &str, to: &str, act: &Act) -> Woven<()> {
+        self.writing()?;
         act.by.check()?;
         check_path(to)?;
         let stands = self.stands(from)?;
@@ -829,6 +853,7 @@ impl CodeWeave {
     }
 
     pub fn set_mode(&mut self, path: &str, mode: u32, act: &Act) -> Woven<()> {
+        self.writing()?;
         act.by.check()?;
         check_mode(path, mode)?;
         match self.stands(path)? {
@@ -845,6 +870,7 @@ impl CodeWeave {
     }
 
     pub fn delete(&mut self, path: &str, act: &Act) -> Woven<()> {
+        self.writing()?;
         act.by.check()?;
         match self.stands(path)? {
             Live::Document { file, .. } => self.meta_op(file, MetaChange::Deleted, act)?,
@@ -878,6 +904,7 @@ impl CodeWeave {
 
     /// Keeps a test receipt for a frontier: what makes it one a revert and a tested export may name.
     pub fn mark_tested(&mut self, id: FrontierId, receipt: Id, act: &Act) -> Woven<()> {
+        self.writing()?;
         act.by.check()?;
         self.frontier(id)?;
         let draft = self.draft(TABLE_TESTED, &[&id.0.to_stored()], &receipt)?;
@@ -946,6 +973,7 @@ impl CodeWeave {
     /// Pins the tree as it stands as a commit on the head, and moves the head to it. `tested`: the receipt of the run
     /// that tested this tree.
     pub fn commit(&mut self, message: &str, tested: Option<Id>, act: &Act) -> Woven<FrontierId> {
+        self.writing()?;
         act.by.check()?;
         let entries = self.entries_now()?;
         let id = self.put_frontier(FrontierKind::Commit, self.head().into_iter().collect(), entries, message.to_owned(), act)?;
@@ -960,6 +988,7 @@ impl CodeWeave {
     /// gets a fork opened at the older version and the operations that make its head read as it did; each path, mode
     /// and deletion is answered by one more operation; the head moves to a new frontier that holds the older tree.
     pub fn revert(&mut self, to: FrontierId, act: &Act) -> Woven<FrontierId> {
+        self.writing()?;
         act.by.check()?;
         let target = self.frontier(to)?;
         let receipt = self.tested(to).ok_or(WeaveError::NotTested(to))?;

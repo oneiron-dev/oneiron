@@ -144,6 +144,7 @@ fn code_weave_a_reopened_vault_reads_the_same_tree() {
     weave.commit("x", None, &act).unwrap();
     let (live, head) = (weave.live().clone(), weave.head());
     let (store, write) = weave.close();
+    let write = write.unwrap();
     let weave = CodeWeave::open(store, write, Place::whole_world(id("world")), id("machine"), id("repository")).unwrap();
     assert_eq!((weave.live(), weave.head()), (&live, head));
     assert_eq!(text(&weave, "empty"), "");

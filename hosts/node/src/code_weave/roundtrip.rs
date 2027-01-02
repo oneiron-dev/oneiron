@@ -113,6 +113,7 @@ impl CodeWeave {
     /// Writes a frontier and its ancestors into the bare repository at `bare` and points the ref `name` at it. The ref
     /// moves only from where it was read: two exports at once never undo each other.
     pub fn export(&mut self, id: FrontierId, bare: &Path, name: &str, act: &Act) -> Woven<Exported> {
+        self.writing()?;
         let branch = name.strip_prefix("refs/heads/").unwrap_or("main");
         git_object::open_bare(bare, branch)?;
         git_object::run(bare, ["check-ref-format", name])?;
@@ -186,6 +187,7 @@ impl CodeWeave {
     /// Takes in what a stock peer pushed to the bare repository at `bare`: the commits from `old` (the commit the head
     /// stands at; `None`: nothing was there) to `new`. `act` is the pusher's, proved by the door that took the push.
     pub fn import_push(&mut self, bare: &Path, old: Option<GitOid>, new: GitOid, act: &Act) -> Woven<Landed> {
+        self.writing()?;
         let found = self.head().and_then(|head| self.git_of(head)).map(|mapped| mapped.commit);
         if old != found || (old.is_none() && self.head().is_some()) {
             return Err(WeaveError::Stale { expected: old, found });

@@ -18,6 +18,10 @@
 //! written whole to a file beside it and moved into place, after each delta the vault took: a stop between two
 //! deltas loses nothing and sends nothing twice.
 
+mod cli;
+
+pub use cli::command;
+
 use core_base::fingerprint::Id;
 use core_rows::scope::Place;
 use pack_source_import::forms::{
@@ -178,11 +182,11 @@ pub struct ProgramSink {
     pub place: Place,
 }
 
-impl Sink for ProgramSink {
-    fn send(&mut self, delta: &FolderDelta) -> Result<Ran, String> {
+impl ProgramSink {
+    /// `verb` called with the arguments `args` (JSON) at the sink's place: its output, or why there is none.
+    fn call(&self, verb: &str, args: Vec<u8>) -> Result<serde_json::Value, String> {
         use std::process::{Command, Stdio};
         let place = serde_json::to_string(&self.place).map_err(|e| e.to_string())?;
-        let args = serde_json::to_vec(delta).map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.program);
         command.env_clear().env("ONEIRON_DOOR", &self.door);
         if let Some(path) = std::env::var_os("PATH") {
@@ -192,13 +196,7 @@ impl Sink for ProgramSink {
             command.arg("--as").arg(key);
         }
         command
-            .args([
-                "call",
-                "import.folder.delta",
-                "--args-stdin",
-                "--place",
-                &place,
-            ])
+            .args(["call", verb, "--args-stdin", "--place", &place])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -210,7 +208,7 @@ impl Sink for ProgramSink {
         let writer = std::thread::spawn(move || stdin.write_all(&args));
         let output = child.wait_with_output().map_err(|e| e.to_string())?;
         let _ = writer.join();
-        let said: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        let mut said: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
         if !output.status.success() || said.get("answer").and_then(|a| a.as_str()) != Some("done") {
             // The vault's word alone: its sentence may say what it read.
             let word = said
@@ -218,9 +216,17 @@ impl Sink for ProgramSink {
                 .or_else(|| said.get("answer"))
                 .and_then(|word| word.as_str())
                 .unwrap_or("no answer");
-            return Err(format!("the delta was not taken ({word})"));
+            return Err(format!("{verb} was not done ({word})"));
         }
-        serde_json::from_value(said["output"].clone()).map_err(|e| e.to_string())
+        Ok(said["output"].take())
+    }
+}
+
+impl Sink for ProgramSink {
+    fn send(&mut self, delta: &FolderDelta) -> Result<Ran, String> {
+        let args = serde_json::to_vec(delta).map_err(|e| e.to_string())?;
+        let output = self.call("import.folder.delta", args)?;
+        serde_json::from_value(output).map_err(|e| e.to_string())
     }
 }
 
@@ -721,7 +727,7 @@ pub fn plan(
 }
 
 /// What one tick did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticked {
     /// The off file stands: nothing was read.
     pub off: bool,
@@ -858,7 +864,9 @@ pub fn systemd_unit(watch: &Watch, exec: &[String], replaces: &[&str]) -> String
         {
             text.to_owned()
         } else {
-            format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+            // `%` and `$` are systemd's own in a command line: doubled, each is itself.
+            let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{}\"", text.replace('%', "%%").replace('$', "$$"))
         }
     };
     let conflicts = if replaces.is_empty() {
