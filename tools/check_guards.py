@@ -1140,9 +1140,16 @@ def _guard_test_clears_env(members: dict[str, MemberInfo], entry: GuardEntry) ->
     if not guard_member:
         return False
     test_file = guard_member.abs_dir / entry.test_src_rel
-    if not test_file.is_file():
-        return False
-    return "env_clear" in mask_comments_only(test_file.read_text(encoding="utf-8"))
+    candidates = [test_file] if test_file.is_file() else []
+    if not candidates:
+        stem = Path(entry.test_src_rel).name
+        tests_dir = guard_member.abs_dir / "tests"
+        if tests_dir.is_dir():
+            candidates = sorted(p for p in tests_dir.glob(f"*/{stem}") if p.is_file())
+    return any(
+        "env_clear" in mask_comments_only(cand.read_text(encoding="utf-8"))
+        for cand in candidates
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1853,7 +1860,7 @@ def check_crate_in_scratch(
         attempt_combined = list(combined)
         attempt_edits = dict(edits_by_file)
         built_binaries: list[CompiledTestBinary] | None = None
-        for retry in range(2):
+        for retry in range(6):
             if not attempt_combined:
                 break
             editor.set_pruned_tests(scratch_members, _needed_tests_map(attempt_combined))
@@ -1874,17 +1881,20 @@ def check_crate_in_scratch(
 
             # Compile error in combined switch: demote offending files (or all) to isolated fallback.
             editor.restore_all_edits(preserve_mtime=False)
-            if retry == 0 and err_locs:
+            if retry < 5 and err_locs:
                 err_files = {fn for fn, _ln in err_locs}
                 demoted: set[int] = set()
+                demoted_files: list[str] = []
                 for fpath, file_edits in attempt_edits.items():
                     rel_ws = os.path.relpath(fpath, scratch_root).replace(os.sep, "/")
                     if any(ef == rel_ws or rel_ws.endswith("/" + ef) or ef.endswith("/" + rel_ws) for ef in err_files):
+                        demoted_files.append(rel_ws)
                         for _a, _b, _rep, e in file_edits:
                             demoted.add(e.index)
                 if demoted and len(demoted) < len(attempt_combined):
+                    detail = f" ({', '.join(sorted(demoted_files))})" if verbose else ""
                     print(
-                        f"  note: combined switch demoted {len(demoted)} break(s) to isolated fallback",
+                        f"  note: combined switch demoted {len(demoted)} break(s) to isolated fallback{detail}",
                         flush=True,
                     )
                     for e in attempt_combined:
