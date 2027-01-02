@@ -6,7 +6,8 @@ look for. One JSON object on standard output: {"ok": true, ...what it read} or {
 that was not the expected one}. Exit 0 or 1.
   side a: initialize; tools/list; help; notes.create, read back by notes.brief.view; the Owner's note read; notes.find finds
           the note; talk.turn.post in the room, read back by talk.read.room; grant.give_role of admin to itself, which
-          the Gate refuses. Every done call's receipt names the person (--person) as its actor.
+          parks an Owner Check-In hold, and grant.make_owner of itself, which the Gate refuses. Every done call's
+          receipt names the person (--person) as its actor.
   side b: initialize; tools/list; help; the note written on A read by notes.brief.view (waited for, the path carries it).
 """
 import argparse
@@ -172,6 +173,8 @@ def opened(s, side, *, member=False):
             raise Red(f"help on {side} does not list {', '.join(missing)}")
         if member and "grant.give_role" in granted:
             raise Red(f"help on {side} lists grant.give_role for a member")
+        if member and "grant.make_owner" in granted:
+            raise Red(f"help on {side} lists grant.make_owner for a member")
     else:
         missing = [n for n in NEEDED if n not in s.tools]
         if missing:
@@ -216,12 +219,17 @@ def side_a(s, o):
     turns = [t for t in page["turns"] if t["turn"] == posted["turn"]]
     if not turns or turn_args["parts"][0]["text"] not in json.dumps(turns[0]):
         raise Red(f"talk.read.room does not give the turn {posted['turn']} with its text: {json.dumps(page)[:300]}")
-    r = s.call("grant_give_role", {"holder": {"kind": "Person", "id": o.person}, "role": "admin", "reach": "Vault"}, place)
+    held_reply = s.call("grant_give_role", {"holder": {"kind": "Person", "id": o.person}, "role": "admin", "reach": "Vault"}, place)
+    held_sc = held_reply.get("structuredContent") or {}
+    if held_reply.get("isError") or held_sc.get("answer") != "held" or not held_sc.get("held"):
+        raise Red(f"grant.give_role of admin to itself did not park an Owner Check-In hold: {json.dumps(held_reply)[:300]}")
+    r = s.call("grant_make_owner", {"kind": "Person", "id": o.person}, place)
     err = (r.get("structuredContent") or {}).get("error") or {}
     gate_word = (err.get("data") or {}).get("word", "")
-    text = r["content"][0]["text"]
+    content = r.get("content") or []
+    text = content[0].get("text", "") if content and isinstance(content[0], dict) else ""
     if not r.get("isError") or not gate_word or gate_word.startswith("host.") or gate_word not in text:
-        raise Red(f"grant.give_role of admin to itself, outside its grant, did not come back as the Gate's refusal: {json.dumps(r)[:300]}")
+        raise Red(f"grant.make_owner of itself, outside its grant, did not come back as the Gate's refusal: {json.dumps(r)[:300]}")
     return {**seen, "note": note, "turn": posted["turn"], "refused": text[:200], "word": gate_word}
 
 

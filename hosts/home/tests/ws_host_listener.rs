@@ -211,7 +211,8 @@ fn live_setting_change_rebinds_without_restart_and_persists_across_restart() {
             "value": {"Text": free_loopback_addr().to_string()},
         }),
     );
-    assert_eq!(word(&attempted), "setting.risky_needs_owner");
+    // Nothing changes: the Owner is asked.
+    assert_eq!(attempted["result"]["answer"], "held", "{attempted}");
     assert_eq!(home.ws_door(), initial_addr);
 
     let explicit_1 = rebind_explicit(&mut home, false);

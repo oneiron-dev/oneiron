@@ -267,9 +267,10 @@ fn place_asks_shows_only_matched_route_and_revision() {
             .vault
             .set_signed(Some(who.key), keys::CARRY, setting(&both))
     };
-    assert_eq!(
-        word(set(&mut o, setter)).as_str(),
-        "setting.risky_needs_owner"
+    let asked = set(&mut o, setter);
+    assert!(
+        matches!(asked, core_gate::CallAnswer::Held { .. }),
+        "the Owner is asked: {asked:?}"
     );
     done(set(&mut o, delegate), &SET);
     let wait = (None, Decision::Wait(WaitReason::InvalidRule));

@@ -53,6 +53,34 @@ pub const ENGINE_WARNING_WITH_ACT: &str = concat!(
     "the requester, at the place shown, until you end it. The requester's note is not checked.",
 );
 
+/// Fixed engine-owned warning for an attached act that is approved once only (no `ApproveAlways` is offered).
+/// Never interpolated with caller data.
+pub const ENGINE_WARNING_ONCE_ONLY: &str = concat!(
+    "Once permits only the action shown; no standing power is given. ",
+    "The requester's note is not checked.",
+);
+
+/// Fixed engine-owned warning for an attached act that counts only under an Owner's own signature: the one yes commits
+/// it as the approving Owner's act. Never interpolated with caller data.
+pub const ENGINE_WARNING_OWNER_COMMITS: &str = concat!(
+    "Once runs only the action shown, as your own act and under your signature. ",
+    "Nobody gets the power to repeat it; a Grant shown above is given as it is shown. ",
+    "The requester's note is not checked.",
+);
+
+/// Fixed engine-owned warning for an ask whose pack or Grant changed after it was asked about: only `Deny` is offered.
+/// Never interpolated with caller data.
+pub const ENGINE_WARNING_STALE: &str = concat!(
+    "The pack or the Grant this action names has changed since it was asked for, ",
+    "so it can no longer run: refuse it, and it can be asked for again.",
+);
+
+/// Fixed engine-owned consequence of `ApproveOnce` on an act the approving Owner commits.
+pub const CONSEQUENCE_OWNER_COMMITS: &str = concat!(
+    "Runs this exact held action once, as your own act and under your signature; ",
+    "nobody gets the power to repeat it.",
+);
+
 /// Fixed engine-owned warning alias kept for existing callers (with-act text).
 pub const ENGINE_WARNING: &str = ENGINE_WARNING_WITH_ACT;
 

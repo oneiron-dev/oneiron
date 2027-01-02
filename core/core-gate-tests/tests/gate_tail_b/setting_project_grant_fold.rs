@@ -173,26 +173,22 @@ impl Target {
     }
 
     #[track_caller]
-    fn refuse_edits(
+    fn ask_for_edits(
         self,
         lab: &mut Lab,
         actor: &Device,
         set: &impl Serialize,
         clear: &impl Serialize,
     ) {
-        assert_eq!(
-            refused(lab.call_at(actor, setting::SET, set, self.place)).word,
-            MISSING_POWER
-        );
-        assert_eq!(
-            refused(lab.call_at(actor, setting::CLEAR, clear, self.place)).word,
-            MISSING_POWER
-        );
+        let asked = lab.call_at(actor, setting::SET, set, self.place);
+        lab.assert_asks_an_owner(asked, &setting::SET);
+        let asked = lab.call_at(actor, setting::CLEAR, clear, self.place);
+        lab.assert_asks_an_owner(asked, &setting::CLEAR);
     }
 
     fn outside(self, lab: &mut Lab, actor: &Device, allowed: &[Target]) {
         let set = self.value(NORMAL_KEY, text("outside"));
-        self.refuse_edits(lab, actor, &set, &self.at(NORMAL_KEY));
+        self.ask_for_edits(lab, actor, &set, &self.at(NORMAL_KEY));
         for target in allowed {
             assert_eq!(
                 refused(lab.call_at(actor, setting::SET, &set, target.place)).word,
@@ -204,10 +200,8 @@ impl Target {
 
     fn risky(self, lab: &mut Lab, actor: &Device, key: Name, value: Value, expected: Value) {
         let set = self.value(key.clone(), value);
-        assert_eq!(
-            refused(lab.call_at(actor, setting::SET, &set, self.place)).word,
-            RISKY_NEEDS_OWNER
-        );
+        let asked = lab.call_at(actor, setting::SET, &set, self.place);
+        lab.assert_asks_an_owner(asked, &setting::SET);
         self.propose(lab, actor, key, set.value, expected);
     }
 }
@@ -349,7 +343,7 @@ fn case_iv_grant_revocation_timing() {
     assert_eq!(a.settled(&mut lab, Some("before")), before);
 
     let set = a.value(NORMAL_KEY, text("after"));
-    a.refuse_edits(&mut lab, &bob, &set, &a.at(NORMAL_KEY));
+    a.ask_for_edits(&mut lab, &bob, &set, &a.at(NORMAL_KEY));
     let direct = SlotWrite::set(NORMAL_KEY, a.slot, &set.value, before.heads);
     assert_eq!(
         signed(&mut lab, &bob, ACT_SET, vec![direct]),
@@ -535,11 +529,7 @@ impl Target {
         assert_eq!((rev.value, rev.standing), (None, SlotStanding::Pending));
     }
 
-    fn blocked_pin(self, lab: &mut Lab, actor: &Device, key: Name, number: i64) {
-        let value = Value::Int(number);
-        let set = SlotValue::pin(key.clone(), self.slot, value.clone());
-        let clear = Slot::pin(key.clone(), self.slot);
-        self.refuse_edits(lab, actor, &set, &clear);
+    fn signed_pin_stays_pending(self, lab: &mut Lab, actor: &Device, key: Name, value: Value) {
         let write = SlotWrite::pin_set(key.clone(), self.slot, &value, vec![]);
         assert_eq!(signed(lab, actor, ACT_SET, vec![write]), Verdict::Counted);
         self.pending_pin(&lab.gate, key);
@@ -564,7 +554,11 @@ fn strict_ordered_ceilings_and_project_holder_refused_pin_on_normal_and_risky_ke
     a.set(&mut lab, OWNER, CAP, Value::Int(5000));
     a.expect(&mut lab, CAP, 1000, Source::Row(SettingPlace::Vault));
     for key in [BUDGET, CAP] {
-        a.blocked_pin(&mut lab, &bob, key, 8000);
+        let value = Value::Int(8000);
+        let set = SlotValue::pin(key.clone(), a.slot, value.clone());
+        let clear = Slot::pin(key.clone(), a.slot);
+        a.ask_for_edits(&mut lab, &bob, &set, &clear);
+        a.signed_pin_stays_pending(&mut lab, &bob, key, value);
     }
 
     let check = |lab: &mut Lab| {
@@ -585,6 +579,7 @@ fn vault_holder_and_once_yes_normal_pin_narrowing_and_clear_restore_ceiling() {
     use core_gate_read::opening::OpeningChoice::ApproveOnce;
 
     let (mut lab, mut peer) = paired(ordered_pin_pack());
+    lab.set(core_checkin::keys::OPENING_REASK_MS, Value::Int(0));
     let (id, place) = lab.start_project("A", None);
     let a = project((id, place));
     let b = project(lab.start_project("B", None));
@@ -627,10 +622,8 @@ fn vault_holder_and_once_yes_normal_pin_narrowing_and_clear_restore_ceiling() {
     let bob = lab.let_in("Bob", &[]);
     lab.give_at(bob.holder(), &[setting::SET], place);
     let pin = SlotValue::pin(BUDGET, a.slot, Value::Int(4000));
-    assert_eq!(
-        refused(lab.call_at(&bob, setting::SET, &pin, place)).word,
-        MISSING_POWER
-    );
+    let asked = lab.call_at(&bob, setting::SET, &pin, place);
+    lab.assert_asks_an_owner(asked, &setting::SET);
     let (req, _) = lab.hold_direct_power_at(&bob, setting::SET, &pin, place);
     let asked = lab.asked_for_verb(OWNER, &setting::SET);
     assert_eq!(asked.choices[0].choice, ApproveOnce);
@@ -701,7 +694,18 @@ fn pin_limits_suppress_live_and_fold_and_corrupt_pin_fails_closed() {
             for kind in set_limits(key.clone()) {
                 number += 10;
                 let limit = lab.block(who.holder(), reach, kind);
-                a.blocked_pin(&mut lab, who, key.clone(), number);
+                let value = Value::Int(number);
+                let set = SlotValue::pin(key.clone(), a.slot, value.clone());
+                let clear = Slot::pin(key.clone(), a.slot);
+                assert_eq!(
+                    refused(lab.call_at(who, setting::SET, &set, a.place)).word,
+                    MISSING_POWER
+                );
+                assert_eq!(
+                    refused(lab.call_at(who, setting::CLEAR, &clear, a.place)).word,
+                    MISSING_POWER
+                );
+                a.signed_pin_stays_pending(&mut lab, who, key.clone(), value);
                 a.expect(
                     &mut lab,
                     key.clone(),

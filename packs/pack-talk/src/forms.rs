@@ -130,15 +130,72 @@ impl<'de> Deserialize<'de> for JobEndInput {
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         if from.is_human_readable() {
             #[derive(Deserialize)]
-            #[serde(untagged)]
-            enum Text {
-                Bound(BoundJobEnd),
-                Plain(PostArgs),
+            struct Text {
+                #[serde(default)]
+                placing: Option<TurnPlacing>,
+                #[serde(default)]
+                parts: Option<Vec<PartArgs>>,
+                #[serde(default)]
+                end: Option<End>,
+                #[serde(default)]
+                level: Option<u8>,
+                #[serde(default)]
+                post: Option<PostArgs>,
+                #[serde(default)]
+                order: Option<Id>,
+                #[serde(default)]
+                request: Option<Id>,
+                #[serde(default)]
+                result: Option<Id>,
+                #[serde(default)]
+                report: Option<Id>,
             }
-            return Ok(match Text::deserialize(from)? {
-                Text::Bound(bound) => JobEndInput::Bound(bound),
-                Text::Plain(post) => JobEndInput::Plain(post),
-            });
+            let text = Text::deserialize(from)?;
+            let has_bound = text.post.is_some()
+                || text.order.is_some()
+                || text.request.is_some()
+                || text.result.is_some()
+                || text.report.is_some();
+            let has_plain = text.placing.is_some()
+                || text.parts.is_some()
+                || text.end.is_some()
+                || text.level.is_some();
+            if has_bound && has_plain {
+                return Err(serde::de::Error::custom(
+                    "job_end input cannot mix plain PostArgs and bound fields",
+                ));
+            }
+            if has_bound {
+                return Ok(JobEndInput::Bound(BoundJobEnd {
+                    post: text
+                        .post
+                        .ok_or_else(|| serde::de::Error::missing_field("post"))?,
+                    order: text
+                        .order
+                        .ok_or_else(|| serde::de::Error::missing_field("order"))?,
+                    request: text
+                        .request
+                        .ok_or_else(|| serde::de::Error::missing_field("request"))?,
+                    result: text
+                        .result
+                        .ok_or_else(|| serde::de::Error::missing_field("result"))?,
+                    report: text
+                        .report
+                        .ok_or_else(|| serde::de::Error::missing_field("report"))?,
+                }));
+            }
+            return Ok(JobEndInput::Plain(PostArgs {
+                placing: text
+                    .placing
+                    .ok_or_else(|| serde::de::Error::missing_field("placing"))?,
+                parts: text
+                    .parts
+                    .ok_or_else(|| serde::de::Error::missing_field("parts"))?,
+                end: text
+                    .end
+                    .ok_or_else(|| serde::de::Error::missing_field("end"))?,
+                level: text.level,
+            }));
         }
         struct JobEndBytes;
         impl<'de> serde::de::Visitor<'de> for JobEndBytes {
@@ -2432,13 +2489,21 @@ mod walked {
         };
         check(&post, JobEndInput::Plain(post.clone()));
         let bound = BoundJobEnd {
-            post,
+            post: post.clone(),
             order: id(10),
             request: id(11),
             result: id(12),
             report: id(13),
         };
         check(&bound, JobEndInput::Bound(bound.clone()));
+
+        let mut mixed = serde_json::to_value(&post).unwrap();
+        mixed["order"] = serde_json::to_value(id(10)).unwrap();
+        assert!(serde_json::from_value::<JobEndInput>(mixed).is_err());
+        assert!(serde_json::from_str::<JobEndInput>("{}").is_err());
+        assert!(
+            serde_json::from_value::<JobEndInput>(serde_json::json!({ "order": id(10) })).is_err()
+        );
     }
 
     #[test]

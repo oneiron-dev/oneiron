@@ -9,7 +9,8 @@
 # the lead's key folder and the door's path starts `<program> --as <folder> mcp` (`env -i`, ONEIRON_DOOR) on A and speaks
 # MCP to it: initialize; tools/list (call, help, reply_more); help lists the lead's verbs. Through call: notes.create,
 # read back; the Owner's note read; notes.find finds the note; a turn posted in the room and the room read back;
-# grant.give_role of admin to itself, absent from help, comes back refused in the Gate's words. Every done call's receipt
+# grant.give_role of admin to itself, absent from help, parks an Owner Check-In hold, and grant.make_owner of itself,
+# also absent from help, comes back refused in the Gate's words. Every done call's receipt
 # names the lead. On B via ssh: initialize, tools/list, help, and the note from A read through call. One line: "step 2
 # green: ..." or "step 2 red: <the first answer not expected>"; lines "passed: ..." come before it. --keep leaves both
 # hosts' folders. Exit 0 green, 1 red, 2 usage.
@@ -116,7 +117,7 @@ step2() {
     --turn-args "$turn" --room "$room" -- "${SRV[@]}" > "$T/mcp.a" 2> "$T/mcp.a.err"
   answered a || return 1
   local note; note=$(said "$T/mcp.a" note)
-  passed "over MCP on A the lead was answered as itself: $(said "$T/mcp.a" tools) tools listed, note ${note:0:12} written and read back, the Owner's note read, the note found by its words, turn $(said "$T/mcp.a" turn | cut -c1-12) posted and read in the room, and grant.give_role of admin came back refused: $(said "$T/mcp.a" refused)"
+  passed "over MCP on A the lead was answered as itself: $(said "$T/mcp.a" tools) tools listed, note ${note:0:12} written and read back, the Owner's note read, the note found by its words, turn $(said "$T/mcp.a" turn | cut -c1-12) posted and read in the room, grant.give_role of admin parked an Owner Check-In hold, and grant.make_owner came back refused: $(said "$T/mcp.a" refused)"
   server_on b
   python3 -I "$HERE/mcp_client.py" --side b --place "$PLACE" --person "$BUILDER" --note "$note" --note-text "$text" --secs 90 \
     -- "${SRV[@]}" > "$T/mcp.b" 2> "$T/mcp.b.err"
@@ -124,7 +125,7 @@ step2() {
   if [ -z "$M1_HOST_B" ]; then
     WHY="the lead spoke over MCP as itself on two hosts ON THIS MACHINE; no second machine: M1_HOST_B is not set (nor in $M1_CONF_FILE)"; return 1
   fi
-  WHY="an MCP client holding only the person's key and the door's path was answered as that person on A and on B: initialize and tools/list answered, a note was written and read back, the Owner's note was read, the search found the note, a turn was posted and read in a room, the call outside the grant came back with the Gate's refusal, and the note written on A was read through MCP on B (person ${BUILDER:0:12}, an agent with the role member; $(said "$T/mcp.a" tools) tools on A, $(said "$T/mcp.b" tools) on B; the refusal's word $(said "$T/mcp.a" word); note ${note:0:12}; B is $M1_HOST_B)"
+  WHY="an MCP client holding only the person's key and the door's path was answered as that person on A and on B: initialize and tools/list answered, a note was written and read back, the Owner's note was read, the search found the note, a turn was posted and read in a room, grant.give_role of admin parked an Owner Check-In hold and grant.make_owner came back with the Gate's refusal, and the note written on A was read through MCP on B (person ${BUILDER:0:12}, an agent with the role member; $(said "$T/mcp.a" tools) tools on A, $(said "$T/mcp.b" tools) on B; the refusal's word $(said "$T/mcp.a" word); note ${note:0:12}; B is $M1_HOST_B)"
 }
 
 WHY=""

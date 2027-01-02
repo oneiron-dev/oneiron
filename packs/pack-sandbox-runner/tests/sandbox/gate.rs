@@ -21,7 +21,7 @@ use pack_sandbox_runner::labels::{FENCE_UNPROVEN, FOREIGN_CODE_REACHES_THE_ENGIN
 use pack_sandbox_runner::{
     HostFenceProbe, InProgram, body_with_probe, fences, keys, values, verbs, with_manifest, words,
 };
-use proofs_host::{Vault, done, refused};
+use proofs_host::{Vault, done};
 
 fn fences(vault: &mut Vault, origin: Origin) -> FencesAnswer {
     vault.owner(verbs::FENCES, &FencesAsked { origin }, home())
@@ -83,8 +83,7 @@ fn the_three_risky_keys_are_changed_by_the_owner_only() {
         (keys::NETWORK, name("direct")),
         (keys::UNPROVEN_FENCE_PAYMENT_KEYS, Value::Bool(true)),
     ] {
-        let refusal = refused(v.set(Some(member.key), key.clone(), value.clone()));
-        assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER, "{key}");
+        proofs_host::held(v.set(Some(member.key), key.clone(), value.clone()));
         set(&mut v, key, value);
     }
 }
@@ -146,10 +145,7 @@ fn p29_workspace_policy_seed_authorized_override_and_unauthorized() {
     ];
     for key in risky.clone() {
         let attempt = vault.set(Some(member.key), key, Value::Bool(true));
-        assert_eq!(
-            refused(attempt).word,
-            core_setting::words::RISKY_NEEDS_OWNER
-        );
+        proofs_host::held(attempt);
         let same = policy(&mut vault);
         assert_eq!(
             same.capabilities(false, true),

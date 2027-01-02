@@ -657,7 +657,8 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
     };
     macro_rules! no_power {
         ($verb:expr, $args:expr) => {
-            assert_eq!(refused(lab.call(&agent, $verb, $args)).word, MISSING_POWER)
+            let asked = lab.call(&agent, $verb, $args);
+            lab.assert_asks_an_owner(asked, &$verb);
         };
     }
     let invited = invite(&mut lab, "Carol");
@@ -819,7 +820,12 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         let asked = lab.asked_for_verb(OWNER, &verb);
         let offered = |choice| asked.choices.iter().any(|c| c.choice == choice);
         assert!(!offered(ApproveOnce), "{verb} must not offer ApproveOnce");
-        assert!(offered(ApproveAlways) && offered(Deny), "{verb}");
+        assert!(offered(Deny), "{verb}");
+        assert_eq!(
+            offered(ApproveAlways),
+            core_gate_read::missing_power::may_approve_always(&verb),
+            "{verb}"
+        );
         let forged = lab.answer_to(&asked, ApproveOnce);
         let call = lab.offered(&asked, Deny, forged.proof);
         refused(lab.answer_by(OWNER, &asked, &forged, call));

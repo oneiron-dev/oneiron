@@ -11,7 +11,8 @@
 # Grant holds, that every tool's input schema names its form's fields with the required ones marked, that
 # `notes.brief.view` called with the one field its schema requires reads the Owner's note, that `notes.create` with
 # the fields of its schema is answered by the Gate (done, or held for the Owner: Check-in asks for the write of an
-# agent whose Grant names no role), and that `grant.give_role` by its dotted name is refused by the Gate; and the same
+# agent whose Grant names no role), that `grant.give_role` of admin by its dotted name parks an Owner Check-In hold,
+# and that `grant.make_owner` by its dotted name is refused by the Gate; and the same
 # client on the Owner's side checks that his list is whole, schemas alike.
 # One line: "seat tools: green (...)" or "seat tools: red (<the first answer that was not the expected one>)"; lines
 # "passed: ..." may come before it. --keep leaves A's folders. Exit 0 green, 1 red, 2 usage.
@@ -66,8 +67,9 @@ missing = [n for n in wanted if n not in by]
 if missing:
     print("the whole list does not name " + ", ".join(missing), file=sys.stderr); sys.exit(1)
 powers = sorted({by[n] for n in wanted})
-seat = sorted(v["name"] for v in verbs if v["power"] in set(powers))
-whole = sorted(by)
+callable_verbs = [v for v in verbs if v.get("granted") is True]
+seat = sorted(v["name"] for v in callable_verbs if v["power"] in set(powers) or v["name"] == "checkin.request_opening")
+whole = sorted(v["name"] for v in callable_verbs)
 json.dump(seat, open(sys.argv[2], "w"))
 json.dump(whole, open(sys.argv[3], "w"))
 print(len(seat)); print(len(whole)); print(", ".join(powers)); print(json.dumps(powers, separators=(",", ":")))
@@ -139,7 +141,7 @@ seat_tools() {
     --note-args "$(fill "$M2_NOTE" TITLE "From the seat through MCP" TEXT "$text")" -- "${SRV[@]}" > "$T/mcp.seat" 2> "$T/mcp.seat.err"
   answered seat "the seat" || return 1
   local write; write=$(said "$T/mcp.seat" write)
-  passed "over MCP on A as the seat: $(said "$T/mcp.seat" tools) tools listed, exactly the verbs of its Grant, the Owner's note read by notes.brief.view called with the one field its schema requires, notes.create with the fields of its schema answered $write, and grant.give_role by its name refused: $(said "$T/mcp.seat" refused)"
+  passed "over MCP on A as the seat: $(said "$T/mcp.seat" tools) tools listed, exactly the verbs of its Grant, the Owner's note read by notes.brief.view called with the one field its schema requires, notes.create with the fields of its schema answered $write, grant.give_role parked an Owner Check-In hold, and grant.make_owner by its name refused: $(said "$T/mcp.seat" refused)"
   server_on owner
   python3 -I "$HERE/seat_tools_client.py" --owner-side --place "$PLACE" --expect "$T/expect.owner.json" \
     -- "${SRV[@]}" > "$T/mcp.owner" 2> "$T/mcp.owner.err"
@@ -148,7 +150,7 @@ seat_tools() {
   local n k m word
   n=$(said "$T/mcp.seat" tools); k=$(said "$T/mcp.seat" with_fields); m=$(said "$T/mcp.owner" tools)
   word=$(said "$T/mcp.seat" refused | grep -oE 'grant\.[A-Za-z0-9_]+' | head -1); [ -n "$word" ] || word=$(said "$T/mcp.seat" refused)
-  WHY="the seat's list is exactly the $n verbs its Grant can call of $m in force (powers $POWER_WORDS), every input schema has the fields of its form with the required ones marked ($k of $n with fields), notes.brief.view was called with the field its schema requires and answered done as the seat, notes.create with the fields of its schema was answered $write by the Gate, grant.give_role by its name was refused by the Gate: $word, the Owner's list is whole: $m tools"
+  WHY="the seat's list is exactly the $n verbs its Grant can call of $m in force (powers $POWER_WORDS), every input schema has the fields of its form with the required ones marked ($k of $n with fields), notes.brief.view was called with the field its schema requires and answered done as the seat, notes.create with the fields of its schema was answered $write by the Gate, grant.give_role parked an Owner Check-In hold and grant.make_owner by its name was refused by the Gate: $word, the Owner's list is whole: $m tools"
 }
 
 WHY=""

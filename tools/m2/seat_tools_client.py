@@ -8,7 +8,8 @@ answer that was not the expected one}. Exit 0 or 1.
   as the seat: initialize; tools/list is exactly the verbs of --expect, every tool's args schema is the schema of its
           form with the required fields marked; notes.brief.view of the Owner's note called with exactly the fields
           its schema requires and answered done; notes.create called with the fields of its schema and answered by the
-          Gate (done, or held for the Owner); grant.give_role, not listed, called by its dotted name and refused.
+          Gate (done, or held for the Owner); grant.give_role, not listed, called by its dotted name and held for the
+          Owner, and grant.make_owner, not listed, called by its dotted name and refused.
   as the Owner (--owner-side): initialize; tools/list is exactly the verbs of --expect (the Owner's whole list), and
           every tool's args schema is checked the same way.
 """
@@ -19,7 +20,17 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mcp_client import Red, whole, whole_view  # noqa: E402  the joining reader: a long reply's parts joined before the parse
+from mcp_client import Red, whole, whole_text, whole_view  # noqa: E402  the joining reader: a long reply's parts joined before the parse
+
+MAX_EXPOSED_TOOLS = 64
+
+
+def with_tools(command, verbs):
+    """Append --tools <csv> to the server command, matching whole_view."""
+    asks = ["--tools", ",".join(verbs)]
+    if "mcp" in command:
+        return command + asks
+    return command[:-1] + [" ".join([command[-1], *asks])]
 
 
 class Session:
@@ -175,11 +186,70 @@ def tool_of(tools, verb):
     raise Red(f"tools/list names no tool of the verb {verb}")
 
 
-def as_seat(s, o):
+def check_compact(command, secs, want, *, forbidden=()):
+    s = Session(whole_view(command), secs)
+    try:
+        tools = opened(s)
+        names = {t.get("name") for t in tools if isinstance(t, dict)}
+        if names - {"start_map"} != {"call", "help"} or len(names) != len(tools):
+            raise Red(f"compact tools/list expected call, help and optional start_map, got {sorted(names)}")
+        a = s.send("tools/call", {"name": "help", "arguments": {}})
+        if "error" in a:
+            raise Red(f"help was answered with a protocol error: {json.dumps(a['error'])[:300]}")
+        reply = a["result"]
+        if reply.get("isError"):
+            raise Red(f"help was refused: {reply['content'][0]['text'][:300]}")
+        text = whole_text(s, reply, "help")
+        marker = "Granted verbs:\n"
+        if marker not in text:
+            raise Red(f"help did not list Granted verbs: {text[:300]}")
+        got = [line.strip() for line in text.split(marker, 1)[1].splitlines() if line.strip()]
+        missing = sorted(want - set(got))
+        extra = sorted(set(got) - want)
+        if missing or extra or len(got) != len(set(got)):
+            raise Red(
+                f"help names {len(got)} verbs, not exactly the {len(want)} expected: "
+                f"missing {', '.join(missing[:5]) or '-'}; extra {', '.join(extra[:5]) or '-'}"
+            )
+        for name in forbidden:
+            if name in got:
+                raise Red(f"help lists {name}, a verb outside the seat's Grant")
+    finally:
+        s.close()
+
+
+def fetch_scoped_catalogue(command, secs, want, *, probe_ungranted=()):
+    ordered = sorted(want)
+    probe = [v for v in probe_ungranted if v not in want]
+    batches = []
+    if ordered:
+        first_size = MAX_EXPOSED_TOOLS - len(probe)
+        if first_size < 1:
+            raise Red(f"too many ungranted probe verbs ({len(probe)}) for batch size {MAX_EXPOSED_TOOLS}")
+        batches.append((ordered[:first_size], ordered[:first_size] + probe))
+        for start in range(first_size, len(ordered), MAX_EXPOSED_TOOLS):
+            chunk = ordered[start:start + MAX_EXPOSED_TOOLS]
+            batches.append((chunk, chunk))
+    all_tools = []
+    for want_batch, ask_batch in batches:
+        s = Session(with_tools(whole_view(command), ask_batch), secs)
+        try:
+            batch_tools = opened(s)
+        finally:
+            s.close()
+        exact(batch_tools, set(want_batch))
+        all_tools.extend(batch_tools)
+    exact(all_tools, want)
+    with_fields = schemas(all_tools)
+    return all_tools, with_fields
+
+
+def as_seat(command, o):
     want = expected(o.expect)
-    tools = opened(s)
-    exact(tools, want)
-    with_fields = schemas(tools)
+    check_compact(command, o.secs, want, forbidden=("grant.give_role", "grant.make_owner"))
+    tools, with_fields = fetch_scoped_catalogue(
+        command, o.secs, want, probe_ungranted=("grant.give_role", "grant.make_owner")
+    )
     if not o.person or not o.note_args or not o.place:
         raise Red("the seat's run needs --person, --place and --note-args")
     place = json.loads(o.place)
@@ -203,42 +273,54 @@ def as_seat(s, o):
             raise Red(f"tool {tool.get('name')}: its form requires fields the args do not give: {', '.join(sorted(lacking)[:5])}")
         return form
 
-    # a read, called with exactly the fields its schema requires: answered done as the seat
+    names = [t.get("name") for t in tools]
+    if "grant_give_role" in names:
+        raise Red("tools/list names grant_give_role, a tool outside the seat's Grant")
+    if "grant_make_owner" in names:
+        raise Red("tools/list names grant_make_owner, a tool outside the seat's Grant")
+
     view_tool = tool_of(tools, "notes.brief.view")
     view_form = fields_of(view_tool, {"note": o.owner_note})
     if view_form.get("required") != ["note"]:
         raise Red(f"tool {view_tool.get('name')}: its form requires {json.dumps(view_form.get('required'))}, not the note alone")
-    owners = s.done(view_tool["name"], {"note": o.owner_note}, place, o.person)
-    if not isinstance(owners, dict) or owners.get("text") != o.owner_text:
-        raise Red(f"notes.brief.view of the Owner's note, called with the fields of its schema, gives {json.dumps(owners)[:300]}")
-    # a write, with the fields of its schema: the Gate answers it (done; or held for the Owner: Check-in asks for the
-    # write of an agent whose Grant names no role)
     create = tool_of(tools, "notes.create")
     fields_of(create, note_args)
-    r = s.call(create["name"], note_args, place)
-    made = r.get("structuredContent") or {}
-    if r.get("isError") or made.get("answer") not in ("done", "held") or ((made.get("receipt") or {}).get("actor") or {}).get("id") != o.person:
-        raise Red(f"tools/call {create['name']} with the fields of its schema was not answered done or held as the seat: {json.dumps(r)[:300]}")
-    note = (made.get("output") or {}).get("note") if made.get("answer") == "done" else "held " + str(made.get("held"))[:12]
-    names = [t.get("name") for t in tools]
-    if "grant_give_role" in names:
-        raise Red("tools/list names grant_give_role, a tool outside the seat's Grant")
-    r = s.call("grant.give_role", {"holder": {"kind": "Person", "id": o.person}, "role": "admin", "reach": "Vault"}, place)
-    text = ""
-    if isinstance(r, dict):
-        content = r.get("content") or []
-        if content and isinstance(content[0], dict):
-            text = content[0].get("text") or ""
-    if not isinstance(r, dict) or not r.get("isError") or "grant." not in text:
-        raise Red(f"grant.give_role by its name, outside the seat's Grant, did not come back as the Gate's refusal (a grant. word): {json.dumps(r)[:300]}")
-    return {"tools": len(tools), "with_fields": with_fields, "write": made.get("answer"), "note": note, "refused": text[:120]}
+
+    s = Session(with_tools(whole_view(command), ["notes.brief.view", "notes.create"]), o.secs)
+    try:
+        opened(s)
+        # a read, called with exactly the fields its schema requires: answered done as the seat
+        owners = s.done(view_tool["name"], {"note": o.owner_note}, place, o.person)
+        if not isinstance(owners, dict) or owners.get("text") != o.owner_text:
+            raise Red(f"notes.brief.view of the Owner's note, called with the fields of its schema, gives {json.dumps(owners)[:300]}")
+        # a write, with the fields of its schema: the Gate answers it (done; or held for the Owner: Check-in asks for the
+        # write of an agent whose Grant names no role)
+        r = s.call(create["name"], note_args, place)
+        made = r.get("structuredContent") or {}
+        if r.get("isError") or made.get("answer") not in ("done", "held") or ((made.get("receipt") or {}).get("actor") or {}).get("id") != o.person:
+            raise Red(f"tools/call {create['name']} with the fields of its schema was not answered done or held as the seat: {json.dumps(r)[:300]}")
+        note = (made.get("output") or {}).get("note") if made.get("answer") == "done" else "held " + str(made.get("held"))[:12]
+        held_reply = s.call("grant.give_role", {"holder": {"kind": "Person", "id": o.person}, "role": "admin", "reach": "Vault"}, place)
+        held_sc = (held_reply.get("structuredContent") or {}) if isinstance(held_reply, dict) else {}
+        if not isinstance(held_reply, dict) or held_reply.get("isError") or held_sc.get("answer") != "held" or not held_sc.get("held"):
+            raise Red(f"grant.give_role of admin by its name did not park an Owner Check-In hold: {json.dumps(held_reply)[:300]}")
+        r = s.call("grant.make_owner", {"kind": "Person", "id": o.person}, place)
+        text = ""
+        if isinstance(r, dict):
+            content = r.get("content") or []
+            if content and isinstance(content[0], dict):
+                text = content[0].get("text") or ""
+        if not isinstance(r, dict) or not r.get("isError") or "grant." not in text:
+            raise Red(f"grant.make_owner by its name, outside the seat's Grant, did not come back as the Gate's refusal (a grant. word): {json.dumps(r)[:300]}")
+        return {"tools": len(tools), "with_fields": with_fields, "write": made.get("answer"), "note": note, "refused": text[:120]}
+    finally:
+        s.close()
 
 
-def as_owner(s, o):
+def as_owner(command, o):
     want = expected(o.expect)
-    tools = opened(s)
-    exact(tools, want)
-    with_fields = schemas(tools)
+    check_compact(command, o.secs, want)
+    tools, with_fields = fetch_scoped_catalogue(command, o.secs, want)
     return {"tools": len(tools), "with_fields": with_fields}
 
 
@@ -255,9 +337,8 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     o = ap.parse_args()
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
-    s = Session(whole_view(command), o.secs)
     try:
-        got = as_owner(s, o) if o.owner_side else as_seat(s, o)
+        got = as_owner(command, o) if o.owner_side else as_seat(command, o)
         print(json.dumps({"ok": True, **got}))
         return 0
     except Red as e:
@@ -266,8 +347,6 @@ def main():
     except Exception as e:  # an answer that is not the shape expected
         print(json.dumps({"ok": False, "why": f"{type(e).__name__}: {e}"}))
         return 1
-    finally:
-        s.close()
 
 
 if __name__ == "__main__":

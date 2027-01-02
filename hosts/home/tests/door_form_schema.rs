@@ -283,3 +283,19 @@ fn check_paging<'a>(forms: &Forms, packs: impl Iterator<Item = &'a core_pack_api
     }
     assert!(rows.is_empty(), "page rows without verbs: {rows:?}");
 }
+
+#[test]
+fn job_end_args_has_typed_object_schema() {
+    let forms = Forms::walked(&[pack_talk::forms]);
+    let form = pack_talk::forms::names::JOB_END_ARGS;
+    let schema = forms.schema(&form).expect("talk.form.job_end_args schema");
+    assert_eq!(schema["type"], "object", "{schema}");
+    assert_eq!(schema["required"], json!([]), "{schema}");
+    let props = schema["properties"].as_object().expect("properties object");
+    for field in [
+        "placing", "parts", "end", "level", "post", "order", "request", "result", "report",
+    ] {
+        assert!(props.contains_key(field), "missing {field}: {schema}");
+    }
+    assert_tool(&pack_talk::verbs::TURN_JOB_END, &schema);
+}

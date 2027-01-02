@@ -148,12 +148,13 @@ fn an_unrelated_member_cannot_bind_unbind_or_rename_even_with_asks_enabled() {
     ] {
         assert_eq!(refused(answer).word, MAY_NOT_BIND_COMPANION);
     }
+    assert_eq!(lab.footprint(), before, "binding neither asks nor signs");
     for agent in [pip, echo] {
-        let denied = lab.rename(&otto, agent, "Hijacked");
-        assert_eq!(refused(denied).word, MISSING_POWER);
+        let asked = lab.rename(&otto, agent, "Hijacked");
+        lab.assert_asks_an_owner(asked, &RENAME);
     }
     assert_eq!(lab.people().labels, names);
-    assert_eq!(lab.footprint(), before, "nobody is asked, nothing signed");
+    assert_eq!(lab.footprint()[2], before[2], "no change was signed");
 
     // An act he signs by no verb, handed over by another machine, meets the same rule in the fold.
     let bound = BindCompanionArgs {
@@ -222,7 +223,8 @@ fn people_read_hands_the_person_behind_an_agent_and_the_agents_bound_to_a_person
     let mut old = serde_json::to_value(&after).unwrap();
     old.as_object_mut().unwrap().remove("companion_of");
     assert_eq!(serde_json::from_value::<WhoIsIn>(old).unwrap(), after);
-    assert_eq!(refused(lab.rename(&vera, pip, "Mine")).word, MISSING_POWER);
+    let requested = lab.rename(&vera, pip, "Mine");
+    lab.assert_asks_an_owner(requested, &RENAME);
 
     let mut peer = lab.pair();
     for agent in [pip, echo] {
@@ -311,7 +313,7 @@ fn a_companions_rename_and_face_authority_end_when_unbound() {
     assert_eq!(form.faces, [(pip.person, FaceSeen::Number(11))]);
     for person in [pip.person, mika.person] {
         let denied = lab.call(&vera, SET_OWN_FACE, &face(person, Some(99)));
-        assert_eq!(refused(denied).word, MISSING_POWER);
+        lab.assert_asks_an_owner(denied, &SET_OWN_FACE);
         assert_eq!(faces(&mut lab), [(pip.person, 11)]);
     }
 
@@ -323,11 +325,11 @@ fn a_companions_rename_and_face_authority_end_when_unbound() {
 
     done(unbind(&mut lab, OWNER, pip.person));
     let no_face = lab.call(&mika, SET_OWN_FACE, &face(pip.person, Some(12)));
-    assert_eq!(refused(no_face).word, MISSING_POWER);
+    lab.assert_asks_an_owner(no_face, &SET_OWN_FACE);
     assert_eq!(faces(&mut lab), [(mika.person, 5)]);
     lab.take_back(reader);
-    let after = refused(lab.rename(&mika, pip.person, "Ranger"));
-    assert_eq!(after.word, MISSING_POWER);
+    let after = lab.rename(&mika, pip.person, "Ranger");
+    lab.assert_asks_an_owner(after, &RENAME);
     assert!(lab.people().labels.contains(&scout));
 }
 

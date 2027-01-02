@@ -16,7 +16,7 @@ use pack_model_routing::forms::{
     RowsChanged, Unable, route_name_of,
 };
 use pack_model_routing::{body, declaration, keys, verbs};
-use proofs_host::{Build, Vault, models::id, refused};
+use proofs_host::{Build, Vault, held, models::id};
 use std::collections::BTreeMap;
 
 const V4: &str = "127.0.0.1:11434";
@@ -146,7 +146,7 @@ fn only_the_owner_can_attest_and_clearing_revokes_immediately() {
         ("v6", server("http://[::1]:11435/v1", "sse", Some(login), Some(Value::Bool(true)))),
         ("root", local("http://127.0.0.1:11436")),
     ]);
-    refused(v.set(Some(member.key), SERVERS, entries.clone()));
+    held(v.set(Some(member.key), SERVERS, entries.clone()));
     let v4 = add(&mut v, relay("v4", V4));
     let mut p = relay("v6", V6);
     p.base_path = "/v1/".into();

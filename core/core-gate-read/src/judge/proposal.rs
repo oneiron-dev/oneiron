@@ -1,7 +1,8 @@
 //! Request-only holder-itself standing and write-time recheck for core `checkin.request_opening`.
 //!
 //! Only the exact core `checkin.request_opening` entry with its own power, a canonically encoded
-//! [`OpeningRequest`], a registered Owner-access Setting key `K` in the joined table, and a live
+//! [`OpeningRequest`] that names a registered act power (or its old Setting key spelling) or a core write an Owner may
+//! give for good (`missing_power::is_standing_core_power`), and a live
 //! direct [`ProvedActor::Person`] (human or agent) acting for itself receives `Basis::Itself`
 //! standing. This is not a Grant of `checkin.request_opening` (`powers_at` and `judge_power`
 //! continue reporting Grants only).
@@ -30,7 +31,9 @@ pub(super) fn opening_holder(
     }
     let person = direct_self_person(read, actor, for_whom)?;
     let request: OpeningRequest = decode_canonical(args)?;
-    is_registered_owner_access_key(read, &request.key).then_some(Holder::person(person))
+    (is_registered_owner_access_key(read, &request.key)
+        || crate::missing_power::is_standing_core_power(read, &request.key))
+    .then_some(Holder::person(person))
 }
 
 pub(super) fn recheck_at_write(read: &ReadState, judged: &Judged) -> Option<Allowed> {

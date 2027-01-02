@@ -7,12 +7,12 @@ use pack_code_mode::call_journal::CallAnswer as Journalled;
 use pack_code_mode::{keys, words};
 
 #[test]
-fn a_members_change_of_the_risky_review_key_is_refused() {
+fn a_members_change_of_the_risky_review_key_asks_the_owner() {
     let (mut vault, _) = scripted();
     let member = vault.let_in("member-setter-0001", Some(home()));
     vault.give(Holder::person(member.person), None, &[setting_verbs::SET], Reach::Vault);
-    let refused = word(vault.set_signed(Some(member.key), keys::OUTSIDE_CODE_REVIEW, Value::Bool(false)));
-    assert_eq!(refused, Name::new("setting.risky_needs_owner"));
+    let asked = vault.set_signed(Some(member.key), keys::OUTSIDE_CODE_REVIEW, Value::Bool(false));
+    proofs_host::held(asked);
 }
 
 #[test]

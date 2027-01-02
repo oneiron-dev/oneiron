@@ -702,7 +702,7 @@ fn rejects_unrelated_risky_keys_forged_lookalikes_import_settles_and_unseen_sour
         cm_keys::OUTSIDE_CODE_REVIEW,
         Value::Bool(true),
     );
-    assert_eq!(refused(review).word, missing_power);
+    let review = sole_ask(&mut v, SET, held(review, SET));
     assert!(matches!(
         try_set(&mut v, Some(&lead), &unrelated),
         JournalCallAnswer::GateRefused { .. }
@@ -738,7 +738,10 @@ fn rejects_unrelated_risky_keys_forged_lookalikes_import_settles_and_unseen_sour
         unseen,
         JournalCallAnswer::GateRefused { .. } | JournalCallAnswer::VerbRefused { .. }
     ));
-    assert!(v.open_asks().is_empty());
+    assert_eq!(
+        v.open_asks().iter().map(|a| a.ask).collect::<Vec<_>>(),
+        [review.ask]
+    );
 }
 
 #[test]

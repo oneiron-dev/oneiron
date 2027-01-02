@@ -27,7 +27,7 @@ use core_pack::CORE;
 use core_pack_api::ActInput;
 use core_people::{PersonId, PersonKind, Presented, ProofKind};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, View};
+use core_rows::store::{Batch, RowKey, View};
 use std::collections::BTreeSet;
 
 /// Extra trusted provenance frozen on a sole-Owner caller-program opening hold.
@@ -35,6 +35,15 @@ use std::collections::BTreeSet;
 pub(crate) struct ProgramHoldMeta {
     pub(crate) owner_key: core_secret::PublicKey,
     pub(crate) direct_only: bool,
+}
+
+/// True when every row version bound when this power hold was selected still stands at that exact
+/// version in `snapshot`. Shared by card preview (`hands::opening`), answer enforcement
+/// (`opening::answer`), and Owner commit (`owner_commit`).
+pub(crate) fn bound_selection_stands(snapshot: &dyn View, bound: &[(RowKey, Id)]) -> bool {
+    bound
+        .iter()
+        .all(|(key, version)| snapshot.get(key).map(|row| row.version()) == Some(*version))
 }
 
 /// Computes a deterministic declaration identity digest for `row` (combining owner, verb
@@ -154,11 +163,13 @@ pub(crate) fn request_opening(
         Ok(req) => req,
         Err(r) => return refuse(gate, &f, None, r, Stage::Judging, times),
     };
-    if !is_registered_owner_access_key(read, &request.key) {
+    if !is_registered_owner_access_key(read, &request.key)
+        && held::power::standing_core_power(read, &request.key).is_none()
+    {
         let r = Refusal::new(
             req_words::OPENING_KEY_INVALID,
             format!(
-                "{} is not a registered vault-level risky Owner-access Setting key",
+                "{} is no power that can be asked for here: name a registered act power (`x.power.y`) or a core write that is given as a standing power (such as pack.install); any other owner-only write is asked for by calling it directly",
                 request.key
             ),
         );
@@ -407,6 +418,8 @@ fn request_attached(
     };
 
     let (
+        power,
+        cause,
         eff_place,
         eff_reach,
         reaches,
@@ -486,6 +499,8 @@ fn request_attached(
             };
             let by_pack = target_flight.from_outer.by_pack.as_ref();
             (
+                target_pw.power,
+                target_pw.cause,
                 eff_place,
                 eff_reach,
                 target_facts.act.reaches,
@@ -530,16 +545,11 @@ fn request_attached(
                 return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
             }
             (
+                sf.power,
+                sf.cause,
                 eff_place,
                 eff_reach,
-                target_flight
-                    .row
-                    .entry
-                    .decl
-                    .effects
-                    .iter()
-                    .cloned()
-                    .collect(),
+                sf.reaches,
                 false,
                 Vec::new(),
                 read.snapshot.seq(),
@@ -557,8 +567,8 @@ fn request_attached(
 
     let hold = PowerHold {
         requester,
-        power: target_pw.power,
-        cause: target_pw.cause,
+        power,
+        cause,
         legacy_key: None,
         effective_place: eff_place,
         reach: eff_reach,
@@ -741,7 +751,10 @@ pub(crate) fn next_ask_moment_after_denial(
     let mut hi = u64::MAX;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if crate::kinds::opening::reserve(view, slot, place, None, Moment(mid), Some(0)).is_ok() {
+        if matches!(
+            crate::kinds::opening::reserve(view, slot, place, None, Moment(mid), Some(0)),
+            Ok(_) | Err(crate::kinds::opening::Error::TooManyWaiting)
+        ) {
             hi = mid;
         } else {
             lo = mid + 1;
