@@ -106,6 +106,7 @@ impl CodeWeave {
 
     /// [`CodeWeave::export`] of a frontier a test receipt stands for; refused for any other.
     pub fn export_tested(&mut self, id: FrontierId, bare: &Path, name: &str, act: &Act) -> Woven<Exported> {
+        act.by.check()?;
         self.tested(id).ok_or(WeaveError::NotTested(id))?;
         self.export(id, bare, name, act)
     }
@@ -114,6 +115,7 @@ impl CodeWeave {
     /// moves only from where it was read: two exports at once never undo each other.
     pub fn export(&mut self, id: FrontierId, bare: &Path, name: &str, act: &Act) -> Woven<Exported> {
         self.writing()?;
+        act.by.check()?;
         let branch = name.strip_prefix("refs/heads/").unwrap_or("main");
         git_object::open_bare(bare, branch)?;
         git_object::run(bare, ["check-ref-format", name])?;
@@ -188,6 +190,7 @@ impl CodeWeave {
     /// stands at; `None`: nothing was there) to `new`. `act` is the pusher's, proved by the door that took the push.
     pub fn import_push(&mut self, bare: &Path, old: Option<GitOid>, new: GitOid, act: &Act) -> Woven<Landed> {
         self.writing()?;
+        act.by.check()?;
         let found = self.head().and_then(|head| self.git_of(head)).map(|mapped| mapped.commit);
         if old != found || (old.is_none() && self.head().is_some()) {
             return Err(WeaveError::Stale { expected: old, found });

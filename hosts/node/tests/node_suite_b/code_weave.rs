@@ -5,11 +5,13 @@ use core_base::fingerprint::{Id, Purpose};
 use proofs_host::output_of;
 use proofs_host::seats::Served;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 const LIB: &str = "//! A library.\n\n/// Adds.\npub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\npub fn twice(a: u32) -> u32 {\n    add(a, a)\n}\n";
 const USES: &str = "use crate::lib::twice;\n\npub fn four() -> u32 {\n    twice(2)\n}\n";
@@ -70,6 +72,28 @@ impl Weave {
         assert_eq!((code, out.as_str()), (1, ""), "{verb}: {err}");
         err
     }
+
+    /// A call whose words do not read: nothing is opened for it.
+    fn no_call(&self, verb: &str, words: &[&str]) -> String {
+        let (code, out, err) = self.run(verb, words, b"");
+        assert_eq!((code, out.as_str()), (2, ""), "{verb} {words:?}: {err}");
+        err
+    }
+}
+
+/// Every file of a folder: its bytes, and when it was written.
+fn files_of(folder: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_of(&path));
+        } else {
+            let written = fs::metadata(&path).unwrap().modified().unwrap();
+            found.insert(path.clone(), (fs::read(&path).unwrap(), written));
+        }
+    }
+    found
 }
 
 fn each<'v>(list: &'v Value, field: &str) -> Vec<&'v str> {
@@ -135,7 +159,7 @@ fn a_repository_lives_in_a_vault_by_the_command_line_and_goes_to_stock_git_and_b
     let who = ["--place", &weave.place, "--actor", "ada", "--intent", "the proof"];
     assert!(weave.refused("commit", &[&["beside"], &who[..]].concat()).contains("store.writer_locked"));
     for (verb, words) in [("commit", &["beside"][..]), ("delete", &["run.sh"]), ("export", &["/nowhere.git"]), ("set-mode", &["run.sh", "100755"])] {
-        assert!(weave.refused(verb, &[words, &who, &["--read-only"]].concat()).contains("opened for reading alone"), "{verb}");
+        assert!(weave.no_call(verb, &[words, &who, &["--read-only"]].concat()).contains("for reading alone"), "{verb}");
     }
     assert!(!Path::new("/nowhere.git").exists());
 
@@ -198,6 +222,86 @@ fn a_repository_lives_in_a_vault_by_the_command_line_and_goes_to_stock_git_and_b
     let restored = Weave { data: restored, ..weave };
     assert_eq!(restored.read("head", &[])["frontier"], back["frontier"]);
     assert_eq!(restored.read("read", &["src/lib.rs"])["text"], LIB);
+}
+
+#[test]
+fn a_call_that_does_not_read_or_only_reads_writes_no_byte_of_the_vault() {
+    let mut vault = Served::opening_bare(|_| ());
+    let data = vault.machine.data();
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let weave = Weave { data: text(&data), keys: text(&vault.machine.keys()), repository: id("repository"), place: vault.place.to_string() };
+    vault.close();
+    weave.act("write", &["a.txt"], b"one\n");
+    let first = weave.act("commit", &["The first tree"], b"")["frontier"].as_str().unwrap().to_owned();
+
+    // What a writer that died left behind: its number in the lock file, a torn frame, and a file of no use. A writer's
+    // open would take all three away.
+    fs::write(data.join("oneiron.writer.lock"), "4194305\n").unwrap();
+    let journal = fs::read_dir(&data).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.to_str().unwrap().ends_with("journal")).expect("the store's journal");
+    fs::OpenOptions::new().append(true).open(journal).unwrap().write_all(&[0; 5]).unwrap();
+    let before = files_of(&data);
+
+    let who = ["--place", &weave.place, "--actor", "ada", "--intent", "the proof"];
+    let agent = [&who[..], &["--class", "agent"]].concat();
+    let but = |flag: &str| who.chunks(2).filter(|pair| pair[0] != flag).flatten().copied().collect::<Vec<_>>();
+    for (verb, words) in [
+        ("delete", [&["a.txt"], &but("--actor")[..], &["--actor", "--read-only"]].concat()),
+        ("delete", [&["a.txt"], &but("--intent")[..], &["--intent", "--read-only"]].concat()),
+        ("delete", [&["a.txt"], &who[..], &["--session", "--read-only"]].concat()),
+        ("delete", [&["a.txt"], &who[..], &["--read-only"]].concat()),
+        ("delete", [&["a.txt"], &but("--actor")[..], &["--actor", " "]].concat()),
+        ("delete", [&["a.txt"], &agent[..]].concat()),
+        ("delete", [&["a.txt"], &agent[..], &["--model", "m", "--session", "s"]].concat()),
+        ("delete", [&["a.txt"], &agent[..], &["--model", "m", "--effort", "high", "--session", ""]].concat()),
+        ("set-mode", [&["a.txt", "rwx"], &who[..]].concat()),
+        ("commit", [&["again"], &who[..], &["--tested", "green"]].concat()),
+        ("revert", [&["01"], &who[..]].concat()),
+        ("export", [&["/nowhere.git", "--at", "zz"], &who[..]].concat()),
+        ("export", [&["/nowhere.git"], &agent[..]].concat()),
+        ("import-push", [&["/nowhere.git", "HEAD"], &who[..]].concat()),
+        ("read-range", vec!["a.txt", "one", "2"]),
+        ("grep", vec!["one", "--most", "all"]),
+        ("git-of", vec!["zz"]),
+        ("frontier-of", vec!["zz"]),
+        ("pattern", vec!["x", "--language", "cobol"]),
+    ] {
+        weave.no_call(verb, &words);
+        assert!(files_of(&data) == before, "{verb} {words:?} wrote in the vault");
+    }
+    for (verb, words) in [("head", &[][..]), ("read", &["a.txt"]), ("ls", &[])] {
+        let read = weave.read(verb, &[words, &["--read-only"]].concat());
+        assert!(files_of(&data) == before, "{verb} wrote in the vault");
+        assert!(verb != "head" || read["frontier"] == *first);
+    }
+
+    // The host that serves the vault goes while it is read, again and again: no read takes its place. A lock file that
+    // is gone is not made again.
+    vault.open();
+    let (stop, reads) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                assert_eq!(weave.read("head", &["--read-only"])["frontier"], *first);
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        for _ in 0..3 {
+            let seen = reads.load(std::sync::atomic::Ordering::SeqCst);
+            vault.close();
+            let holder = fs::read(data.join("oneiron.writer.lock")).unwrap();
+            while reads.load(std::sync::atomic::Ordering::SeqCst) < seen + 3 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(fs::read(data.join("oneiron.writer.lock")).unwrap(), holder, "a read wrote its own number in the lock");
+            vault.open();
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    vault.close();
+    fs::remove_file(data.join("oneiron.writer.lock")).unwrap();
+    let before = files_of(&data);
+    assert_eq!(weave.read("head", &["--read-only"])["frontier"], *first);
+    assert!(files_of(&data) == before);
 }
 
 #[test]

@@ -3,8 +3,8 @@
 //! An ACT opens the vault's store as its one writer, so it is refused while a host serves the vault
 //! (`store.writer_locked`). It names its actor and its intent, as every operation of the weave does, and no verb of
 //! the Gate judges it: whoever holds the vault's keys folder runs it. A READ takes no write handle. It holds the
-//! writer's lock of a closed vault; with `--read-only` it reads beside the host that holds it, at the moment on disk.
-//! An act given `--read-only` is refused before its first row.
+//! writer's lock of a closed vault; with `--read-only` it takes no lock and reads the moment on disk, also beside a host.
+//! An act given `--read-only` is no call: it is refused, as every word that does not read, before anything is opened.
 //!
 //! The observer and the ledger of the overlap advice open no vault: they read a checkout and a file.
 
@@ -180,11 +180,34 @@ fn number(word: &str) -> Result<usize> {
 }
 
 fn mode_of(word: &str) -> Result<u32> {
-    u32::from_str_radix(word, 8).map_err(|_| anyhow!("no mode: {word} (100644, 100755 or 120000)"))
+    let mode = u32::from_str_radix(word, 8).ok().filter(|mode| [MODE_FILE, MODE_EXEC, MODE_LINK].contains(mode));
+    mode.with_context(|| format!("no mode: {word} (100644, 100755 or 120000)"))
+}
+
+fn languages_of(word: Option<&str>) -> Result<Vec<Language>> {
+    Ok(match word {
+        None => vec![Language::Rust, Language::Script],
+        Some("rust") => vec![Language::Rust],
+        Some("script") => vec![Language::Script],
+        Some(other) => bail!("no language read here: {other} (rust or script)"),
+    })
 }
 
 fn commit_of(word: &str) -> Result<GitOid> {
     GitOid::parse(word).with_context(|| format!("no commit of Git: {word}"))
+}
+
+/// Whether a word reads as what its name in [`VERBS`] says it is: the name of a word, or of a flag without its dashes.
+fn reads_as(name: &str, word: &str) -> Result<()> {
+    match name {
+        "frontier" | "older-frontier" | "newer-frontier" | "at" => read_as::<FrontierId>(word, "a frontier").map(drop),
+        "receipt" | "tested" => read_as::<Id>(word, "a test receipt").map(drop),
+        "commit" | "old" => commit_of(word).map(drop),
+        "mode" => mode_of(word).map(drop),
+        "first-line" | "last-line" | "most" | "depth" => number(word).map(drop),
+        "language" => languages_of(Some(word)).map(drop),
+        _ => Ok(()),
+    }
 }
 
 impl<'a> Asked<'a> {
@@ -212,7 +235,11 @@ impl<'a> Asked<'a> {
                 Some(flag) => (flag == word).then_some((flag, true)),
                 None => (flag == word).then_some((flag, false)),
             }).with_context(|| format!("{} takes no {word}", verb.name))?;
-            let value = if valued { rest.next().with_context(|| format!("{flag} takes a value"))? } else { "" };
+            // A flag is never the value of another: `--actor --read-only` leaves the actor out, and is no write.
+            let value = if valued { rest.next().filter(|value| !value.starts_with("--")).with_context(|| format!("{flag} takes a value"))? } else { "" };
+            if valued {
+                reads_as(&flag[2..], value)?;
+            }
             ensure!(flags.insert(flag, value).is_none(), "{flag} is given twice");
         }
         let vault = if verb.opens == Opens::Nothing {
@@ -225,6 +252,10 @@ impl<'a> Asked<'a> {
         let needed = verb.words.split(' ').filter(|word| word.starts_with('<')).count();
         let most = if verb.words.ends_with("...") { usize::MAX } else { verb.words.split(' ').filter(|word| !word.is_empty()).count() };
         ensure!((needed..=most).contains(&words.len()), "{} takes other words", verb.name);
+        for (name, word) in verb.words.split(' ').zip(&words) {
+            reads_as(name.trim_matches(['<', '>', '[', ']', '.']), word)?;
+        }
+        ensure!(verb.opens != Opens::Act || !flags.contains_key("--read-only"), "{} writes, and --read-only opens the repository for reading alone", verb.name);
         let must = |flag: &str| flags.get(flag).copied().with_context(|| format!("{} needs {flag}", verb.name));
         let repository = vault.is_some().then(|| read_as(must("--repository")?, "a repository")).transpose()?;
         let act = if verb.opens == Opens::Act {
@@ -235,15 +266,18 @@ impl<'a> Asked<'a> {
                 other => bail!("no class of an actor: {other}"),
             };
             let own = |flag: &str| flags.get(flag).map(|said| (*said).to_owned());
-            ensure!(class != ActorClass::Agent || flags.contains_key("--session"), "an agent names its --session, its --model and its --effort");
-            Some((serde_json::from_str(must("--place")?).context("the place does not read")?, Provenance {
+            let place = serde_json::from_str(must("--place")?).context("the place does not read")?;
+            let by = Provenance {
                 actor: must("--actor")?.to_owned(),
                 class,
                 model: own("--model"),
                 effort: own("--effort"),
                 intent: must("--intent")?.to_owned(),
-                session_id: own("--session").unwrap_or_else(|| "command line".to_owned()),
-            }))
+                // An agent says its session itself: left out, it is missing.
+                session_id: own("--session").unwrap_or_else(|| if class == ActorClass::Agent { String::new() } else { "command line".to_owned() }),
+            };
+            by.check()?;
+            Some((place, by))
         } else {
             None
         };
@@ -262,18 +296,13 @@ impl<'a> Asked<'a> {
         let (Some((data, keys)), Some(repository)) = (self.vault, self.repository) else {
             return self.advice();
         };
-        let read_only = self.flags.contains_key("--read-only");
-        let Some((place, by)) = self.act.as_ref().filter(|_| !read_only) else {
+        let Some((place, by)) = &self.act else {
             // The lock of a closed vault is held until the answer is made: no host sweeps what is being read.
-            let (store, _lock) = open_reader(data, keys, read_only)?;
+            let (store, _lock) = open_reader(data, keys, self.flags.contains_key("--read-only"))?;
             let machine = read_storage_id(&store.snapshot()).context("the store names no machine")?;
-            // Only an act's rows stand at a place, and no act passes a weave that reads.
-            let mut weave = CodeWeave::open_read_only(store, Place::whole_world(repository), machine, repository)?;
-            let said = match &self.act {
-                Some((_, by)) => self.acted(&mut weave, by),
-                None => self.seen(&weave),
-            };
-            return Ok(Answer(said?, None));
+            // Only an act's rows stand at a place.
+            let weave = CodeWeave::open_read_only(store, Place::whole_world(repository), machine, repository)?;
+            return Ok(Answer(self.seen(&weave)?, None));
         };
         let (store, write) = open_writer(data, keys)?;
         let machine = read_storage_id(&store.snapshot()).context("the store names no machine")?;
@@ -281,7 +310,6 @@ impl<'a> Asked<'a> {
     }
 
     fn acted(&self, weave: &mut CodeWeave, by: &Provenance) -> Result<Value> {
-        weave.writing()?;
         let act = &Act { by: by.clone(), at: SystemClock.now().recording };
         let words = &self.words;
         Ok(match self.verb.name {
@@ -453,12 +481,7 @@ impl<'a> Asked<'a> {
                 })).collect()
             }
             "pattern" => {
-                let languages = match self.flag("--language") {
-                    None => vec![Language::Rust, Language::Script],
-                    Some("rust") => vec![Language::Rust],
-                    Some("script") => vec![Language::Script],
-                    Some(other) => bail!("no language read here: {other} (rust or script)"),
-                };
+                let languages = languages_of(self.flag("--language"))?;
                 let fs = pinned()?;
                 let mut found = Vec::new();
                 for language in languages {
@@ -656,7 +679,8 @@ mod cli_tests {
 
     #[test]
     fn code_weave_the_words_of_a_call_are_read_whole_before_anything_is_opened() {
-        let id = Id::of(core_base::fingerprint::Purpose::new("code.weave.test"), &[b"repository"]).to_hex();
+        let repository = Id::of(core_base::fingerprint::Purpose::new("code.weave.test"), &[b"repository"]);
+        let id = repository.to_hex();
         let read = |words: &str| Asked::read(&words.replace("ID", &id).split(' ').collect::<Vec<_>>()).map(|_| ()).map_err(|why| why.to_string().lines().next().unwrap().to_owned());
         for good in [
             "head d k --repository ID", "tree d k --repository ID --read-only", "tree d k src --depth 1 --repository ID", "grep d k --repository ID -- --flag",
@@ -672,10 +696,53 @@ mod cli_tests {
             ("head d k --repository ID --at ID", "head takes no --at"),
             ("head d k --repository ID --repository ID", "--repository is given twice"),
             ("grep d k x --repository ID --most", "--most takes a value"),
+            ("grep d k x --repository ID --glob --read-only", "--glob takes a value"),
+            ("grep d k x --repository ID --most few", "no number: few"),
+            ("read-range d k a 1 -2 --repository ID", "no number: -2"),
+            ("tree d k --repository ID --depth 1x", "no number: 1x"),
+            ("read d k a --repository ID --at 01", "no id of a frontier: 01"),
+            ("diff d k ID zz --repository ID", "no id of a frontier: zz"),
+            ("git-of d k zz --repository ID", "no id of a frontier: zz"),
+            ("frontier-of d k zz --repository ID", "no commit of Git: zz"),
+            ("pattern d k x --repository ID --language cobol", "no language read here: cobol (rust or script)"),
             ("delete d k a --repository ID --place {}", "the place does not read"),
             ("observer", "observer takes other words"),
         ] {
             assert_eq!(read(bad), Err(why.to_owned()), "{bad}");
+        }
+
+        let place = serde_json::to_string(&Place::whole_world(repository)).unwrap();
+        let act = |words: &str| read(&format!("{words} --repository ID --place {place}"));
+        let (who, agent) = ("--actor ada --intent why", "--actor ada --intent why --class agent");
+        for good in [
+            format!("set-mode d k a 100755 {who}"), format!("delete d k a {who} --class outside"), format!("import-push d k bare {} {who}", "ab".repeat(20)),
+            format!("delete d k a {agent} --model m --effort high --session s"), format!("commit d k words {who} --tested ID"),
+        ] {
+            assert_eq!(act(&good), Ok(()), "{good}");
+        }
+        let (names, agents) = ("an operation names its actor and its intent", "an agent's operation names its model, its effort and its session");
+        for (bad, why) in [
+            (format!("set-mode d k a 999 {who}"), "no mode: 999 (100644, 100755 or 120000)"),
+            (format!("set-mode d k a 100666 {who}"), "no mode: 100666 (100644, 100755 or 120000)"),
+            (format!("write d k a {who} --mode x"), "no mode: x (100644, 100755 or 120000)"),
+            (format!("commit d k words {who} --tested green"), "no id of a test receipt: green"),
+            (format!("revert d k 01 {who}"), "no id of a frontier: 01"),
+            (format!("mark-tested d k ID green {who}"), "no id of a test receipt: green"),
+            (format!("export d k bare {who} --at 01"), "no id of a frontier: 01"),
+            (format!("import-push d k bare HEAD {who}"), "no commit of Git: HEAD"),
+            (format!("import-push d k bare {} {who} --old 01", "ab".repeat(20)), "no commit of Git: 01"),
+            ("delete d k a --intent why --actor --read-only".to_owned(), "--actor takes a value"),
+            ("delete d k a --actor ada --intent --read-only".to_owned(), "--intent takes a value"),
+            (format!("delete d k a {who} --session --read-only"), "--session takes a value"),
+            (format!("delete d k a {who} --read-only"), "delete writes, and --read-only opens the repository for reading alone"),
+            ("delete d k a --actor ada".to_owned(), "delete needs --intent"),
+            ("delete d k a --intent why --actor ".to_owned(), names),
+            (format!("delete d k a {agent}"), agents),
+            (format!("delete d k a {agent} --model m --effort high"), agents),
+            (format!("delete d k a {agent} --model m --session s"), agents),
+            (format!("delete d k a {agent} --effort high --session s"), agents),
+        ] {
+            assert_eq!(act(&bad), Err(why.to_owned()), "{bad}");
         }
         assert!(read("nothing").unwrap_err().starts_with("no such verb: nothing"));
     }

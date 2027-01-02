@@ -155,7 +155,7 @@ pub enum ActorClass {
 
 impl Provenance {
     /// An agent says its model, its effort and its session; everyone says who they are and why.
-    fn check(&self) -> Woven<()> {
+    pub(super) fn check(&self) -> Woven<()> {
         let said = |text: &str| !text.trim().is_empty();
         if !said(&self.actor) || !said(&self.intent) {
             return Err(WeaveError::Provenance("an operation names its actor and its intent"));

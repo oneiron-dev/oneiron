@@ -183,6 +183,7 @@ fn a_draft_rides_with_the_word_that_the_one_it_replaces_is_gone_and_stands_in_th
     fed.tick(NOW, 9);
     assert_eq!((fed.item(text_four).state, fed.item(old).state), (ItemState::Landed, ItemState::Landed));
     assert!(!fed.items().contains_key(&sha256(text_three.as_bytes())), "a lower draft waits");
+    assert_eq!(fed.found("axolotl"), [fed.item(text_four).document.unwrap()]);
 
     fed.remove(four);
     fed.remove("old.md");
@@ -200,6 +201,7 @@ fn a_draft_rides_with_the_word_that_the_one_it_replaces_is_gone_and_stands_in_th
     assert_eq!((stands.state, stands.retracted_at), (ItemState::Landed, None));
     assert!(fed.document(&stands).text.contains("quokka"));
     assert!(fed.found("quokka").contains(&stands.document.unwrap()));
+    assert_eq!(fed.found("axolotl"), [], "the draft it replaces is found no more");
     assert_eq!(fed.item(old).state, ItemState::Retracted);
     assert_eq!(fed.tick(NOW + 3_000, 9).0.deltas, 0);
 }
@@ -217,6 +219,17 @@ fn the_command_line_feeds_a_folder_to_the_vault_behind_the_door() {
         assert_eq!(ended, code, "{out}{err}");
         serde_json::from_str(&out).unwrap()
     };
+    // A dry run asked for where a value is missing is no run at all.
+    let full = ["--folder", &folder, "--source", &source, "--place", &place, "--profile", "wonder"];
+    for (verb, more) in [
+        ("tick", &["--state", "--dry-run"][..]), ("run", &["--state", "--dry-run"]), ("tick", &["--state", &state, "--off", "--dry-run"]),
+        ("tick", &["--state", &state, "--as", "--dry-run"]), ("tick", &["--state", &state, "--now-ms", "--dry-run"]),
+    ] {
+        let (code, out, err) = program(&fed.vault.door, &[&["corpus-watch", verb], &full[..], more].concat());
+        assert_eq!((code, out.as_str()), (2, ""), "{verb} {more:?}: {err}");
+        assert!(err.contains("takes a value"), "{err}");
+    }
+    assert!(!fed.watch.state.exists() && fed.items().is_empty() && !Path::new("--dry-run").exists(), "the vault was told nothing");
     let dry = ticked(&["--dry-run"], 0);
     assert_eq!((dry.deltas, fed.watch.state.exists()), (1, false), "a dry run tells the vault nothing");
     let first = ticked(&["--now-ms", &now], 0);

@@ -775,6 +775,7 @@ pub fn tick(watch: &Watch, sink: &mut dyn Sink, now_ms: i64) -> io::Result<Ticke
         ticked.busy = true;
         return Ok(ticked);
     }
+    let _held = Held(lock);
     let state = State::load(&watch.state, watch.source);
     let cadence = i64::try_from(watch.profile.cadence.as_millis()).unwrap_or(i64::MAX);
     let verify = now_ms.saturating_sub(state.verified_ms) >= cadence;
@@ -819,8 +820,17 @@ pub fn tick(watch: &Watch, sink: &mut dyn Sink, now_ms: i64) -> io::Result<Ticke
             last.save(&watch.state)?;
         }
     }
-    drop(lock);
     Ok(ticked)
+}
+
+/// The lock of a state, let go by any end of its tick. Unlocked, not only closed: a child this process starts
+/// meanwhile holds a copy of the handle for a moment, and the next tick would find the lock taken.
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// The watcher's loop: a tick, then the profile's poll, until `stop` is set. `each` is told what every tick did.
@@ -853,9 +863,14 @@ pub fn run(
 /// The unit that runs a watcher under systemd, in place of the unit of the program it stands in for (which it
 /// conflicts with: the two never feed one folder together). `exec` is the command that runs [`run`] for this
 /// watch; the off file stops the unit from starting and each tick from reading. The unit names the command and
-/// the off file, nothing else of the machine.
-#[must_use]
-pub fn systemd_unit(watch: &Watch, exec: &[String], replaces: &[&str]) -> String {
+/// the off file, nothing else of the machine. Refused for an off file whose path no line of a unit can hold.
+pub fn systemd_unit(watch: &Watch, exec: &[String], replaces: &[&str]) -> Result<String, String> {
+    // A condition is read raw to the end of its line: quotes and escapes would be letters of the path, `%` alone is
+    // systemd's own there.
+    let off = watch.off_file.display().to_string();
+    if off.chars().any(char::is_control) || off.ends_with('\\') || off.trim() != off {
+        return Err(format!("no unit can name this off file: {off:?}"));
+    }
     let quoted = |text: &str| {
         if !text.is_empty()
             && text
@@ -864,9 +879,19 @@ pub fn systemd_unit(watch: &Watch, exec: &[String], replaces: &[&str]) -> String
         {
             text.to_owned()
         } else {
-            // `%` and `$` are systemd's own in a command line: doubled, each is itself.
-            let text = text.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("\"{}\"", text.replace('%', "%%").replace('$', "$$"))
+            let mut out = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '\\' | '"' => out.extend(['\\', c]),
+                    // `%` and `$` are systemd's own in a command line: doubled, each is itself.
+                    '%' | '$' => out.extend([c, c]),
+                    // A raw line break would end the setting in the middle of its word.
+                    c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
         }
     };
     let conflicts = if replaces.is_empty() {
@@ -874,7 +899,7 @@ pub fn systemd_unit(watch: &Watch, exec: &[String], replaces: &[&str]) -> String
     } else {
         format!("Conflicts={}\n", replaces.join(" "))
     };
-    format!(
+    Ok(format!(
         "[Unit]\n\
          Description=Oneiron corpus watch ({name}): a folder mirrored into the vault by folder deltas\n\
          {conflicts}\
@@ -890,13 +915,13 @@ pub fn systemd_unit(watch: &Watch, exec: &[String], replaces: &[&str]) -> String
          [Install]\n\
          WantedBy=default.target\n",
         name = watch.profile.name,
-        off = watch.off_file.display(),
+        off = off.replace('%', "%%"),
         exec = exec
             .iter()
             .map(|part| quoted(part))
             .collect::<Vec<_>>()
             .join(" "),
-    )
+    ))
 }
 
 /// The units of the two programs the shipped profiles stand in for.
@@ -1353,7 +1378,8 @@ mod tests {
             &watch,
             &["/usr/bin/oneiron".to_owned(), "corpus watch".to_owned()],
             replaced_units(&wonder_memory()),
-        );
+        )
+        .unwrap();
         assert!(unit.contains("ExecStart=/usr/bin/oneiron \"corpus watch\"\n"));
         assert!(unit.contains(
             "Conflicts=oneiron-wonder-memory-mirror.service oneiron-wonder-memory-mirror.timer\n"
@@ -1367,6 +1393,29 @@ mod tests {
             replaced_units(&akari_delta())[0],
             "oneiron-akari-delta-ingest.service"
         );
+    }
+
+    #[test]
+    fn every_word_of_a_unit_stays_on_its_own_line() {
+        let desk = Desk::new();
+        let mut watch = desk.watch(plain());
+        watch.off_file = "/srv/a folder/100% off".into();
+        let place = "{\n\t\"world\": \"$w\",\r\n \"path\": \"a\\b\"\n}".to_owned();
+        let unit = systemd_unit(&watch, &["/bin/true".to_owned(), "--place".to_owned(), place], &[]).unwrap();
+        assert!(unit.contains("\nConditionPathExists=!/srv/a folder/100%% off\n"), "{unit}");
+        let exec = r#"ExecStart=/bin/true --place "{\x0a\x09\"world\": \"$$w\",\x0d\x0a \"path\": \"a\\b\"\x0a}""#;
+        assert!(unit.lines().any(|line| line == exec), "{unit}");
+        // systemd's own reading of it, where this machine has systemd.
+        let file = desk.0.join("corpus-watch-proof.service");
+        fs::write(&file, &unit).unwrap();
+        if let Ok(out) = std::process::Command::new("systemd-analyze").args(["--user", "verify"]).arg(&file).output() {
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success() && !said.contains("corpus-watch-proof.service:"), "{said}");
+        }
+        for bad in ["/srv/off\nExecStart=/bin/false", "/srv/off\\", "/srv/off "] {
+            watch.off_file = bad.into();
+            assert!(systemd_unit(&watch, &["/bin/true".to_owned()], &[]).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1402,7 +1451,7 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         assert!(tick(&watch, &mut vault, NOW).unwrap().busy && vault.0.is_empty());
-        drop(lock);
+        lock.unlock().unwrap();
 
         // A delta the vault does not take leaves the state as it was: the same file is sent on the next tick.
         let mut refusing =

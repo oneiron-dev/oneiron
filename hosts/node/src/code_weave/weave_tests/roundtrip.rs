@@ -284,3 +284,37 @@ fn code_weave_two_files_that_could_each_be_the_moved_one_are_neither() {
     assert!(weave.meta(y).unwrap().unwrap().deleted);
     assert_eq!(tree_of(&weave, weave.head().unwrap()), on_disk(&work));
 }
+
+#[test]
+fn code_weave_neither_way_of_the_round_trip_takes_an_act_that_leaves_out_who_made_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut weave, tip) = seeded();
+    let (bare, clone, old) = exported(&mut weave, tip, tmp.path(), "out");
+    fs::write(clone.join("more.txt"), "more\n").unwrap();
+    peer(&clone, &["add", "-A"]);
+    peer(&clone, &["commit", "-q", "-m", "More"]);
+    peer(&clone, &["push", "-q", "origin", "HEAD:main"]);
+    let new = GitOid::parse(&peer(&clone, &["rev-parse", "HEAD"])).unwrap();
+
+    let moves = weave.head_moves().unwrap();
+    let no = tmp.path().join("no.git");
+    let whole = agent("ada", "push", 9);
+    let without = |change: fn(&mut Provenance)| {
+        let mut act = whole.clone();
+        change(&mut act.by);
+        act
+    };
+    for act in [
+        without(|by| by.actor = " ".into()),
+        without(|by| by.intent = String::new()),
+        without(|by| by.model = None),
+        without(|by| by.effort = Some(String::new())),
+        without(|by| by.session_id = String::new()),
+    ] {
+        assert!(matches!(weave.export(tip, &no, MAIN, &act), Err(WeaveError::Provenance(_))), "{act:?}");
+        assert!(matches!(weave.export_tested(tip, &no, MAIN, &act), Err(WeaveError::Provenance(_))), "{act:?}");
+        assert!(matches!(weave.import_push(&bare, Some(old), new, &act), Err(WeaveError::Provenance(_))), "{act:?}");
+    }
+    assert!(!no.exists() && weave.head() == Some(tip) && weave.head_moves().unwrap() == moves && weave.frontier_of(new).is_none());
+    weave.import_push(&bare, Some(old), new, &whole).unwrap();
+}

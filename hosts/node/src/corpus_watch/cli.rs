@@ -93,7 +93,8 @@ impl Asked {
             if !VALUED.iter().any(|(valued, of)| *valued == flag && of.contains(&name)) {
                 return Err(format!("{name} takes no {flag}"));
             }
-            let &value = rest.next().ok_or_else(|| format!("{flag} takes a value"))?;
+            // A flag is never the value of another: `--state --dry-run` leaves the state out, and tells the vault nothing.
+            let &value = rest.next().filter(|value| !value.starts_with("--")).ok_or_else(|| format!("{flag} takes a value"))?;
             if given.insert(flag, value).is_some() {
                 return Err(format!("{flag} is given twice"));
             }
@@ -156,7 +157,7 @@ impl Asked {
             return Ok(ExitCode::SUCCESS);
         };
         if matches!(self.verb, Verb::PrintUnits) {
-            print!("{}", systemd_unit(watch, &self.runs(watch)?, replaced_units(&self.profile)));
+            print!("{}", systemd_unit(watch, &self.runs(watch)?, replaced_units(&self.profile))?);
             return Ok(ExitCode::SUCCESS);
         }
         // A folder that is not there is not a folder whose pages all left: the scan says so too, and this says why.
@@ -237,6 +238,9 @@ mod cli_tests {
             format!("tick {whole} --now-ms -5"),
             format!("tick {whole} --door e"),
             format!("tick {whole} --off"),
+            format!("tick {whole} --off --dry-run"),
+            format!("run {whole} --as --dry-run"),
+            format!("tick {}", whole.replace("--state s/state.json", "--state --dry-run")),
             format!("tick {}", whole.replace("wonder", "other")),
             format!("tick {}", whole.replace("--source 01", "--source zz")),
             format!("tick {}", whole.replace("--folder f", "")),
