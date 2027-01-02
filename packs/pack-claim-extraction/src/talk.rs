@@ -175,6 +175,27 @@ fn note_speaker(row: &Row, body: &RecordBody) -> Speaker {
     }
 }
 
+/// An entity note's speaker, from the PROOF Memory gives of who wrote its text (`MemoryCalls::document_authorship`):
+/// every operation the text read was made of names ONE writer, of the class the vault's People hold for that person,
+/// under ONE label, and that label is the writer's own statement (a human's `UserStated`, an agent's `Generated`), as
+/// [`note_speaker`] reads a record's. So the Dreamer reads a note its Owner wrote as the Owner's words, and not by the
+/// stamp of the entity's row, which names whoever put that row last. A text an admitted writer wrote as a tool's
+/// output is a tool's. NO speaker (`Unknown`, which the consolidation holds as tainted evidence) where Memory proves
+/// none: a text two writers made (a person's note an agent edited, or the other way round), one under two labels, a
+/// writer whose class is not the one its rows name, an operation that does not prove itself, a label that is not the
+/// writer's own statement (`Observed`, `Inferred`, `Imported`, `PeerStated`), and a Memory that answers nothing.
+fn document_speaker(view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Speaker {
+    let Some(id) = Id::from_stored(&key.key) else {
+        return Speaker::Unknown;
+    };
+    match core.memory().document_authorship(view, EntityId(id)) {
+        Some((writer, Source::UserStated)) if writer.class == WriterClass::Human => Speaker::Person,
+        Some((writer, Source::Generated)) if writer.class == WriterClass::Agent => Speaker::Agent,
+        Some((_, Source::ToolOutput)) => Speaker::Tool,
+        _ => Speaker::Unknown,
+    }
+}
+
 /// The text pieces shown by the act's view. `heard` names the messages of this sweep's stretch.
 pub fn texts_of(
     view: &dyn View,
@@ -185,9 +206,10 @@ pub fn texts_of(
 ) -> Result<Vec<TextSeen>, NoText> {
     if key.table == TABLE_ENTITY {
         let (body, text) = read_entity_text(view, core, key, row)?;
-        // Keep notes' own-writer rule. An importer is not proof of a document's speaker.
+        // A note's speaker is PROVED from its document (child 2 §8.6, phase 2), whoever reads it. An importer is not
+        // proof of a document's speaker: every other entity names none.
         let speaker = if row.kind == theirs::NOTES_NOTE {
-            speaker_of(core.memory().writer().filter(|w| w.id == row.stamp.who).map(|w| w.class))
+            document_speaker(view, core, key)
         } else {
             Speaker::Unknown
         };

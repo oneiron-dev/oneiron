@@ -36,7 +36,7 @@ use pack_dreamer::{RECIPE_PATH, agent, files, jobs, keys, kinds, model as switch
 use pack_memory_consolidation::forms::{HeldWhy, ItemOutcome, SettleAsked, Settled};
 use pack_model_routing::forms::{CallKind, Locality, Part, Provider, RowsChanged, SlotRequest};
 use pack_model_routing::{keys as routing_keys, verbs as routing};
-use pack_notes::forms::{CreateArgs, Created, NoteNamed, NoteState, Overrides, RelayBriefView};
+use pack_notes::forms::{CreateArgs, Created, EditArgs, Edited, NoteNamed, NoteState, Overrides, RelayBriefView};
 use proofs_host::{Build, Vault, decode, done, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -431,28 +431,36 @@ fn phase_3_a_wake_settles_what_is_owed_passes_over_the_import_and_an_erase_takes
     v.ticks(2);
     assert!(dreamer.inbox(v).iter().any(|wake| wake.from == Some(recipe_row(files::CONTINUOUS))));
 
-    // What is owed, by the version the note's own read gave; then the candidates, the settlement and the marks.
+    // What is owed, by the version the note's own read gave.
     let sources = owed(&mut dreamer, v);
     assert!(sources.contains(&SourceAt { key: note.clone(), version }), "sealed, it is owed at the version its brief gave: {sources:?}");
-    let of_the_note: Vec<SourceAt> = sources.iter().filter(|source| source.key == note).cloned().collect();
-    let found: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &CandidatesAsked { sources: of_the_note.clone() });
+
+    // The Owner's own note, read by the Dreamer: Memory proves that every operation of its text is the Owner's, a
+    // person's own statement, whoever reads it. So its words are a person's, and what they say of Mira settles at once
+    // as a new claim; nothing waits for a person, and its span is done.
+    let of_the_owner = RowKey::by_id(TABLE_ENTITY, of_the_owner.note);
+    let his: Vec<SourceAt> = sources.iter().filter(|source| source.key == of_the_owner).cloned().collect();
+    let found: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &CandidatesAsked { sources: his.clone() });
     assert!(found.unread.is_empty() && found.candidates.len() == 1, "{found:?}");
+    assert_eq!(found.candidates[0].speaker, Speaker::Person, "the Owner wrote every word of it, and said so");
     assert!(matches!(&found.candidates[0].subject, Subject::Named { name, .. } if name == "Mira"));
     let settled: Settled = dreamer.does(v, pack_memory_consolidation::verbs::SETTLE, &SettleAsked { candidates: found.candidates });
     let ItemOutcome::NewClaim { claim } = &settled.items[0].outcome else { panic!("{settled:?}") };
     assert_eq!(claim_of_key(claim).map(|(subject, _)| RowKey::by_id(TABLE_ENTITY, subject.0)), Some(miriam), "the name is hers by her alias");
+    let marked: SpansChanged = dreamer.does(v, pack_claim_extraction::verbs::OWED_DONE, &SpansNamed { spans: his });
+    assert_eq!(marked.changed, 1);
+    assert!(!owed(&mut dreamer, v).iter().any(|source| source.key == of_the_owner), "settled, its span is owed no more");
+
+    // The Dreamer's own sealed note says the same of her: the candidates, the settlement and the marks. It is an
+    // agent's word beside the Owner's, so the claim keeps its author and gains one source.
+    let of_the_note: Vec<SourceAt> = sources.iter().filter(|source| source.key == note).cloned().collect();
+    let found: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &CandidatesAsked { sources: of_the_note.clone() });
+    assert!(found.unread.is_empty() && found.candidates.len() == 1, "{found:?}");
+    assert_eq!(found.candidates[0].speaker, Speaker::Agent, "the Dreamer wrote every word of its own note");
+    let beside: Settled = dreamer.does(v, pack_memory_consolidation::verbs::SETTLE, &SettleAsked { candidates: found.candidates });
+    assert_eq!(beside.items[0].outcome, ItemOutcome::Supported { head: claim.clone() }, "{beside:?}");
     let marked: SpansChanged = dreamer.does(v, pack_claim_extraction::verbs::OWED_DONE, &SpansNamed { spans: of_the_note });
     assert_eq!(marked.changed, 1);
-
-    // The Owner's own note, read by the Dreamer: extraction proves a note's speaker for its own writer's act alone, so
-    // what it says waits for a person, and its span stays owed.
-    let of_the_owner = RowKey::by_id(TABLE_ENTITY, of_the_owner.note);
-    let his: Vec<SourceAt> = sources.into_iter().filter(|source| source.key == of_the_owner).collect();
-    let found: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &CandidatesAsked { sources: his });
-    assert_eq!(found.candidates[0].speaker, Speaker::Unknown);
-    let waits: Settled = dreamer.does(v, pack_memory_consolidation::verbs::SETTLE, &SettleAsked { candidates: found.candidates });
-    assert_eq!(waits.items[0].outcome, ItemOutcome::Held { why: HeldWhy::TaintedEvidence });
-    assert!(owed(&mut dreamer, v).iter().any(|source| source.key == of_the_owner));
 
     // The pass over the import, with the note beside it: one note and one finding, both the pack's own writing.
     let finding = json!({"about": "Mira", "word": "dreamer.finding.change", "finding": "She moves to Osaka.",
@@ -471,11 +479,13 @@ fn phase_3_a_wake_settles_what_is_owed_passes_over_the_import_and_an_erase_takes
     assert_eq!((row.kind.clone(), row.read::<ClaimBody>().unwrap().predicate), (kinds::FINDING, Name::new("dreamer.finding.change")));
     assert!(bed.lines(EntityId(passed.note.0)).contains("on the move"));
 
-    // The erases: the private note takes the claim settled from it and the Dreamer's note; the message its finding.
+    // The erases: the private note takes every row that names it as a source, the claim it stood behind and the
+    // Dreamer's note among them; the message its finding.
     let v = &mut bed.vault;
     assert!([claim, found, &dreamt].iter().all(|key| stands(v, key)));
     v.erase(&note, home());
     assert!(![claim, &dreamt].iter().any(|key| stands(v, key)), "what was made from the note went with it");
+    assert!(stands(v, &of_the_owner), "the Owner's own note is no row of it");
     assert!(stands(v, found));
     v.erase(&message, home());
     assert!(!stands(v, found), "and the finding with its message");
@@ -487,4 +497,95 @@ fn phase_3_a_wake_settles_what_is_owed_passes_over_the_import_and_an_erase_takes
     }
     assert_eq!(acts.iter().filter(|receipt| receipt.verb.as_str() == "recall.ask").count(), 0);
     assert!(!agent::powers().contains(&Name::new("recall.ask")));
+}
+
+/// A note of kind `observation`, which is read unsealed, as `who` writes it (`None`: the Owner).
+fn observed(v: &mut Vault, who: Option<&proofs_host::LetIn>, text: &str, source: Source) -> RowKey {
+    let args = new_note("observation", text, source);
+    let created: Created = v.done_by(who.map(|who| who.key), pack_notes::verbs::CREATE, &args, home());
+    RowKey::by_id(TABLE_ENTITY, created.note)
+}
+
+fn edits(v: &mut Vault, who: Option<&proofs_host::LetIn>, note: &RowKey, text: &str) {
+    let note = core_pack_api::base::fingerprint::Id::from_stored(&note.key).expect("a note's key is its id");
+    let args = EditArgs { note, text: text.into() };
+    let edited: Edited = v.done_by(who.map(|who| who.key), pack_notes::verbs::EDIT, &args, home());
+    assert_eq!(edited.note, note);
+}
+
+/// The other side of the Owner's note of phase 3 (child 2 §8.6, phase 2, failing closed): a note whose text Memory
+/// cannot prove to be ONE person's own statement names no person to the Dreamer, whoever put its row and whatever a
+/// body says. Each is read as an unknown speaker's words (or a tool's), held as tainted evidence, and makes no claim.
+#[test]
+fn phase_3_a_note_that_is_not_proved_to_be_one_persons_own_statement_waits_for_a_person() {
+    let build = Build::default()
+        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(pack_agent_dispatch::declaration(), pack_agent_dispatch::body())
+        .with_pack(pack_entity_resolution::declaration(), pack_entity_resolution::body())
+        .with_pack(pack_memory_consolidation::declaration(), pack_memory_consolidation::body());
+    let mut bed = bed::Bed::beside(build);
+    let fields = BTreeMap::from([("alias.0".to_string(), "Mira".to_string())]);
+    let person = PutEntityInput {
+        kind: Name::new("memory.contact"),
+        origin: b"contact/one".to_vec(),
+        label: "Miriam Vale".into(),
+        fields,
+        level: level::PRIVATE,
+        written_from: vec![],
+    };
+    let miriam: RowKey = bed.vault.owner_at(PUT_ENTITY, &person, home());
+    let mut dreamer = Dreamer::admitted(&mut bed.vault);
+    // A second agent of the vault, a member at the notes' place: it may edit a note it reads there.
+    let v = &mut bed.vault;
+    let scribe = v.let_in_agent("Scribe", Some(home()));
+    v.name_agent(scribe.person);
+
+    // The Owner wrote it and an agent edited it: the row is still the Owner's, and the text is of two writers' making.
+    let edited = observed(v, None, "Mira rows on Sundays.", Source::UserStated);
+    edits(v, Some(&scribe), &edited, "Mira rows on Sundays. Mira owes the club a year of fees.");
+    // The other way round: an agent wrote it and the Owner edited it.
+    let corrected = observed(v, Some(&scribe), "Mira rows on Mondays, as far as the log shows.", Source::Generated);
+    edits(v, None, &corrected, "Mira rows on Tuesdays, as far as the log shows.");
+    // The Owner's own hand, and not the Owner's own statement: what a tool answered, and what was reasoned or brought in.
+    let fetched = observed(v, None, "Fetched from the club's page: Mira won the regatta.", Source::ToolOutput);
+    let inferred = observed(v, None, "Mira is probably the one who keeps the oars.", Source::Inferred);
+    let imported = observed(v, None, "From the old archive: Mira joined in the spring.", Source::Imported);
+    // An agent's hand under a label that is not its own statement either.
+    let relayed = observed(v, Some(&scribe), "A page says that Mira sold her boat to the club.", Source::ToolOutput);
+    bed.settle();
+
+    let v = &mut bed.vault;
+    let sources = owed(&mut dreamer, v);
+    let unproved = [
+        (&edited, Speaker::Unknown, "a person's note an agent edited"),
+        (&corrected, Speaker::Unknown, "an agent's note a person edited"),
+        (&fetched, Speaker::Tool, "a tool's output in a person's hand"),
+        (&inferred, Speaker::Unknown, "what a person inferred"),
+        (&imported, Speaker::Unknown, "what a person brought in"),
+        (&relayed, Speaker::Tool, "a tool's output in an agent's hand"),
+    ];
+    for (note, speaker, what) in &unproved {
+        let of_it: Vec<SourceAt> = sources.iter().filter(|source| source.key == **note).cloned().collect();
+        assert_eq!(of_it.len(), 1, "{what} is owed: {sources:?}");
+        let found: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &CandidatesAsked { sources: of_it });
+        assert!(found.unread.is_empty() && found.candidates.len() == 1, "{what}: {found:?}");
+        assert_eq!(found.candidates[0].speaker, *speaker, "{what}");
+        let waits: Settled = dreamer.does(v, pack_memory_consolidation::verbs::SETTLE, &SettleAsked { candidates: found.candidates });
+        assert_eq!(waits.items[0].outcome, ItemOutcome::Held { why: HeldWhy::TaintedEvidence }, "{what}");
+        assert!(owed(&mut dreamer, v).iter().any(|source| source.key == **note), "{what} stays owed");
+    }
+    let claims = |v: &mut Vault| v.rows_and_reopen().into_iter().filter(|(key, _)| key.table == TABLE_CLAIM).count();
+    assert_eq!(claims(v), 0, "none of them made a claim");
+
+    // Beside them, a note the Owner alone wrote, with no label named: a person's own statement, and a claim at once.
+    let plain = observed(v, None, "Mira rows on Sundays.", Source::Observed);
+    bed.settle();
+    let v = &mut bed.vault;
+    let of_it: Vec<SourceAt> = owed(&mut dreamer, v).into_iter().filter(|source| source.key == plain).collect();
+    let found: CandidatesFound = dreamer.does(v, pack_claim_extraction::verbs::CANDIDATES, &CandidatesAsked { sources: of_it });
+    assert_eq!(found.candidates[0].speaker, Speaker::Person);
+    let settled: Settled = dreamer.does(v, pack_memory_consolidation::verbs::SETTLE, &SettleAsked { candidates: found.candidates });
+    let ItemOutcome::NewClaim { claim } = &settled.items[0].outcome else { panic!("{settled:?}") };
+    assert_eq!(claim_of_key(claim).map(|(subject, _)| RowKey::by_id(TABLE_ENTITY, subject.0)), Some(miriam));
+    assert_eq!(claims(v), 1);
 }

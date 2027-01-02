@@ -1041,6 +1041,17 @@ impl MemoryCalls for ActMemory<'_> {
         let scanned = self.document_given_rows(entity)?;
         core_memory::text_ops::document_edited_scanned(self.0, entity, scanned)
     }
+    /// Child 2 §8.6, phase 2: over the act's own view, only where it gives the document whole, as [`Self::read_at`]
+    /// is. The rows prove the writer's id and the label (`core_memory::text_ops::document_authorship_scanned`); the
+    /// CLASS is proved here, from the vault's People as the act was judged on them: a row whose body names a class
+    /// that person does not hold (a forged `Human`, or an agent's words a person's act landed) answers `None`, so no
+    /// word of a stored body makes a person's statement of what a person did not write.
+    fn document_authorship(&self, _handed: &dyn View, entity: EntityId) -> Option<(Writer, Source)> {
+        let scanned = self.document_given_rows(entity)?;
+        let (writer, source) =
+            core_memory::text_ops::document_authorship_scanned(self.0, entity, scanned)?;
+        (self.0.class_of_person(writer.id) == writer.class).then_some((writer, source))
+    }
     /// Row m3-notes-reads-flat-in-old-vault (q111): [`Self::read_at`]'s version of the head and
     /// [`Self::document_edited`], judged as they are and over one scan of the document's rows.
     fn head_edited(

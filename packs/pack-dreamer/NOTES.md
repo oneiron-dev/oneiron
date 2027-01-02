@@ -17,10 +17,13 @@
   alone. Neither takes an offer paid by use.
 - STILL OPEN: `memory.write` in the Dreamer's Grant is narrowed to no kind by the core (CORE-WRITES-PACK-ROWS). Its
   definition holds it to its own kinds in words, and findings are written by the pass.
-- STILL OPEN: what the Dreamer extracts from a note ANOTHER writer wrote is held by `consolidate.settle`
-  (`TaintedEvidence`) and waits for a person: claim-extraction proves who speaks in a note only when the act is that
-  writer's own. Its own notes settle. To change that, extraction needs a proof of who wrote a document's text, as it
-  stands after its edits; the row's stamp is none, because an edit of the document does not move it.
+- WHO SPEAKS IN A NOTE ANOTHER WRITER WROTE (child 2 §8.6, phase 2): claim-extraction asks Memory who wrote the
+  note's text as it stands (`MemoryCalls::document_authorship`: every operation the text is made of, each proved by
+  its hash and its stamp, all by ONE writer under ONE label, the writer's class as the vault's People hold it). A
+  note its Owner wrote as his own words (`UserStated`) is a person's and settles (`NewClaim`); the Dreamer's own
+  (`Generated`) is an agent's. A note two writers wrote, one whose label is not the writer's own statement, and one
+  Memory cannot prove still wait for a person (`TaintedEvidence`): `tests/native_dreamer_cycle.rs`,
+  `phase_3_a_note_that_is_not_proved_to_be_one_persons_own_statement_waits_for_a_person`.
 - Tests: `tests/native_dreamer_cycle.rs` (the three phases), `src/fence.rs`, `tests/dreamer/main.rs`.
 
 ## The three numbers

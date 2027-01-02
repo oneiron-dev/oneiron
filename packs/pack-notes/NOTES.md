@@ -254,8 +254,11 @@ entry `"notes.note": notes`).
 
 - `notes.create`: `kind`, `title` and `text` alone make a note. The form's defaults act where the arguments are text
   (JSON) and a field is missing or `null`; the form's bytes are what they were and hold every field. A note whose
-  writer names no `source` is `Observed`: the label a person and an agent may both give their own words. A form is
-  not told who writes, so a machine or an outside writer still names one (`ToolOutput`), or Memory refuses the call.
+  writer names no `source` arrives as `Observed`, the label a person and an agent may both give their own words, and
+  the body writes it under the label that is its proved writer's own statement: a person's `UserStated`, an agent's
+  `Generated` (`source_at_birth`, as `notes.edit` labels by the writer), so who wrote a note can be proved from its
+  text later. A label the writer names stands as given. A form is not told who writes, so a machine or an outside
+  writer still names one (`ToolOutput`), or Memory refuses the call.
 - `notes.edit` (`note`, `text`) replaces the text by ONE change, of what differs between the two ends both texts share: a
   citation or an anchor outside it stays. It writes on the head as `documents.edit` does (the seal is asked in the
   body, by the sentence of the hook), with this verb's own power, which the member's preset holds. The entity's row

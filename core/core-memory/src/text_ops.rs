@@ -1312,6 +1312,73 @@ pub fn document_edited_scanned(
         .max_by_key(|(when, _)| *when)
 }
 
+/// Child 2 §8.6, phase 2 ([`core_rows::memory::MemoryCalls::document_authorship`]): the one writer and the one source
+/// label that EVERY operation of the head's text names, as each row itself proves them. The text of a version is made
+/// of every operation the version holds ([`closure`]): one that inserts, one that only deletes (a word taken out of
+/// another's sentence changes what it says), a join of another line and every operation that line brought. The caller
+/// establishes first that its reader is given the document whole (as for [`read_at`]), and proves the class of the
+/// writer answered: this crate reads no People.
+///
+/// `None`, failing closed:
+/// - no entity reads at the key, its head has no standing version, or that version holds no operation;
+/// - ANY row of the document at an operation's key is not the operation its key names: its body does not read, its
+///   hash is not its key's, or its words were redacted (an emptied or split row can no longer prove its id, nor its
+///   writer and source with it);
+/// - ANY row at an edit's key of the old door does not read as one, or names another entity or writer than its key;
+/// - ANY of those rows names a writer its stamp does not (the Gate writes the stamp);
+/// - an operation of the version is a link of the old door whose row is gone (deleted or erased);
+/// - two operations of the version differ in writer id, writer class or source.
+pub fn document_authorship_scanned(
+    view: &dyn View,
+    entity: EntityId,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> Option<(Writer, Source)> {
+    let (_, body) = crate::read_entity(view, &entity)?;
+    let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
+    let mut said: BTreeMap<OpId, (Writer, Source)> = BTreeMap::new();
+    let mut doc = ScannedDocument {
+        ops: BTreeMap::new(),
+        redaction_splits: HashMap::new(),
+        wholes: BTreeMap::new(),
+        edits: Vec::new(),
+        newest: None,
+    };
+    for (k, row) in rows {
+        let key = RowKey::new(TABLE_DOCUMENT, k);
+        if let Some((of, id)) = op_of_key(&key) {
+            let op = row.body::<OpRow>()?;
+            let unredacted = op.op.emptied == 0 && op.redaction_splits.is_empty();
+            let bound = of == entity && op.op.document.entity == entity && unredacted && op_id(&op) == id;
+            if !bound || op.writer.id != row.stamp.who {
+                return None;
+            }
+            if let Some(left) = op.whole {
+                doc.wholes.insert(id, (left, op.at));
+            }
+            said.insert(id, (op.writer, op.source));
+            doc.ops.insert(id, op.op);
+        } else if let Some((of, _, writer)) = crate::keys::document_key_parts(&key) {
+            let edit = row.body::<DocumentEdit>()?;
+            if of != entity || edit.entity != entity || edit.writer.id != writer || writer != row.stamp.who {
+                return None;
+            }
+            said.insert(link_id(&key.key), (edit.writer, edit.source));
+            doc.edits.push((key, edit));
+        }
+    }
+    let named = body.text_version.as_ref().and_then(Version::pin);
+    doc.link_legacy(view, entity);
+    let (version, _) = standing(view, &doc.ops, &doc.wholes, named, DocumentId::head(entity))?;
+    let mut of_all: Option<(Writer, Source)> = None;
+    for id in closure(&doc.ops, &version)? {
+        let one = *said.get(&id)?;
+        if *of_all.get_or_insert(one) != one {
+            return None;
+        }
+    }
+    of_all
+}
+
 /// Read the head version and newest edit stamp in one scan, without
 /// materializing the text. The caller must establish document visibility first.
 pub fn head_edited(view: &dyn View, entity: EntityId) -> (Option<Version>, Option<(Moment, Id)>) {

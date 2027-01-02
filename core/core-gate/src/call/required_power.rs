@@ -1661,6 +1661,13 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
     ) -> Option<(core_rows::scope::Moment, Id)> {
         self.inner.document_edited(view, entity)
     }
+    fn document_authorship(
+        &self,
+        view: &dyn View,
+        entity: core_rows::memory::EntityId,
+    ) -> Option<(Writer, core_rows::memory::Source)> {
+        self.inner.document_authorship(view, entity)
+    }
     fn cursor_offset(
         &self,
         view: &dyn View,
