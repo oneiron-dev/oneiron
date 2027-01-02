@@ -33,6 +33,12 @@ const __PAGED_VERBS = Object.freeze({
     "codemode.result.read": {
         inKey: "from", outKey: "total", listKey: "bytes", kind: "count", first: { from: 0, len: 65536 }
     },
+    "compute.exec.read": {
+        inKey: "from", outKey: "out_len", listKey: "out", kind: "count", first: { v: 1, from: 0, len: 65536 }
+    },
+    "compute.leases.list": {
+        inKey: "after", outKey: "lease", listKey: "leases", kind: "last", first: { v: 1, open_only: false }
+    },
     "consolidate.conflict.page": {
         inKey: "after", outKey: "next", listKey: "markers", kind: "token", first: { limit: 100 }
     },

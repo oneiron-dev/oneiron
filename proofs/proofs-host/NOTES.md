@@ -11,6 +11,7 @@ the same Gate as the behavior under test.
 | --- | --- | --- |
 | Host lifecycle, store inspection, subprocesses | `Machine`, `open`, `output_of` (ph-10) | [lib.rs](src/lib.rs) |
 | Calls, signatures, grants, held acts, settings and receipts | `Vault`, `Build`, `let_in`, `settled` | [vault.rs](src/vault.rs), [people.rs](src/people.rs), [openings.rs](src/openings.rs) |
+| A metered act's hold, run and close, and subscriptions | `with_gate`, `with_subscriber`: the host is closed meanwhile | [vault.rs](src/vault.rs) |
 | Persisted rows | `stored_rows` leaves the vault closed. `rows_and_reopen` returns a snapshot and reopens the vault. | [vault.rs](src/vault.rs) |
 | Replication or restoration | `pair_a_second_machine`, `exchange_with`, `restore_on_a_new_machine` | [second_machine.rs](src/second_machine.rs), [archive.rs](src/archive.rs) |
 | Power and role checks on a group of verbs | `Openings`, `overlaid`, `Steered` | [openings.rs](src/openings.rs), [steered.rs](src/steered.rs) |

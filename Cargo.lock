@@ -2190,6 +2190,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "forms-compute"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-pack-api",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "forms-dispatch"
 version = "0.0.1"
 dependencies = [
@@ -2852,6 +2865,7 @@ dependencies = [
  "pack-budget-presets",
  "pack-claim-extraction",
  "pack-code-mode",
+ "pack-compute-scheduler",
  "pack-context-board",
  "pack-context-folding",
  "pack-document-editing",
@@ -5510,6 +5524,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-compute-scheduler"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-gpu-jobs",
+ "pack-provider-standin",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-context-board"
 version = "0.0.1"
 dependencies = [
@@ -5894,6 +5928,27 @@ dependencies = [
  "pack-tasks",
  "postcard",
  "proofs-host",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-standin"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
  "serde",
  "serde_json",
 ]

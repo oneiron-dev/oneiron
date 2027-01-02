@@ -1,0 +1,34 @@
+[package]
+name = "pack-provider-standin"
+description = "TEST ONLY: a provider of the port `compute.rent`: boxes that do not exist, at a service the tests start on this machine."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core, and never the pack that offers the port
+# (`tools/check_order.py` holds this).
+[package.metadata.order]
+layer = "pack"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+forms-compute = { path = "../forms-compute" }
+forms-gpu = { path = "../forms-gpu" }
+postcard = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-line = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+# The offerer of the port, beside this pack in a vault.
+pack-compute-scheduler = { path = "../pack-compute-scheduler" }
+proofs-host = { workspace = true }
+proofs-outside-service = { workspace = true }
+proptest = { workspace = true }

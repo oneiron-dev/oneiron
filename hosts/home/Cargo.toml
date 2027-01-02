@@ -52,6 +52,7 @@ pack-context-folding = { path = "../../packs/pack-context-folding" }
 pack-themes = { path = "../../packs/pack-themes" }
 pack-claim-extraction = { path = "../../packs/pack-claim-extraction" }
 pack-code-mode = { path = "../../packs/pack-code-mode" }
+pack-compute-scheduler = { path = "../../packs/pack-compute-scheduler" }
 pack-document-editing = { path = "../../packs/pack-document-editing" }
 pack-entity-resolution = { path = "../../packs/pack-entity-resolution" }
 pack-experiment-loop = { path = "../../packs/pack-experiment-loop" }

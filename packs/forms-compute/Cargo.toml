@@ -1,0 +1,28 @@
+[package]
+name = "forms-compute"
+description = "The forms of a compute order and of the port `compute.rent`: what a workload needs, the offer of a provider, the lease and its meter, what the scheduler answers; with the names it publishes and the small pure helpers every provider shares."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-compute-scheduler"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+# The request of a machine is that of an order for one: embedded whole, never spelled again.
+forms-gpu = { path = "../forms-gpu" }
+postcard = { workspace = true }
+serde = { workspace = true }
+# RFC 3339 moments of the providers, read and written; no feature that reads a clock.
+chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
+
+# The kept bytes are read as this crate's form and as the publisher's type, and, from the text beside them, written again.
+[dev-dependencies]
+pack-compute-scheduler = { path = "../pack-compute-scheduler" }
+serde_json = { workspace = true }

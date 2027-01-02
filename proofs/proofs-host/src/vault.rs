@@ -29,12 +29,12 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
-use core_pack_api::{ActInput, CompiledBody, Declaration};
+use core_pack_api::{ActInput, CompiledBody, Declaration, PortOperation};
 use core_people::{PersonId, Presented};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use core_vault::SignedAct;
-use host_node::outside::{Address, Network, NoPath, Reached, SharedPath};
+use host_node::outside::{Address, HttpPort, Network, NoPath, Reached, SharedPath};
 use host_node::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
 use host_node::{Host, Opening};
 use serde::Serialize;
@@ -364,6 +364,47 @@ impl Vault {
         result
     }
 
+    /// The Gate on this machine's folders, with the build's packs and the ports through which
+    /// their requests leave, filled as the host fills them. The host must be closed.
+    fn raw_gate(&self, keys: Keystore) -> core_gate::Gate {
+        use core_gate::open::{OpenArgs, StoreAt};
+
+        let build = &self.build;
+        let mut ports = core_gate::host::Ports {
+            outside: build.outside.clone(),
+            ..Default::default()
+        };
+        if !build.network.leads_to.is_empty() {
+            let http = Arc::new(HttpPort::new(build.network.clone()));
+            for port in build.compiled.iter().flat_map(|pack| &pack.ports_offered) {
+                if port.operations.iter().any(PortOperation::leaves_vault) {
+                    let filled = ports.outside.entry(port.name.clone());
+                    filled.or_insert_with(|| http.clone());
+                }
+            }
+        }
+        let (data, opened) = (self.machine.data(), self.machine.clock.now());
+        OpenArgs::new(StoreAt::Folder(data), keys, opened)
+            .start(Start::OwnersKey)
+            .compiled(build.compiled.clone())
+            .bodies(build.bodies.clone())
+            .ports(ports)
+            .open()
+            .expect("open the vault's Gate")
+    }
+
+    /// Lend the Gate itself at the machine's present moment, to hold, pay and close a metered
+    /// act as a host does. The host only lends it immutably, so it is closed meanwhile.
+    pub fn with_gate<T>(
+        &mut self,
+        act: impl FnOnce(&mut core_gate::Gate, core_gate::Times) -> T,
+    ) -> T {
+        self.with_closed_keys(|vault, keys| {
+            let mut gate = vault.raw_gate(keys);
+            act(&mut gate, vault.machine.clock.now())
+        })
+    }
+
     /// Bind the first machine's Owner (`None`) or a device for a subscription. The host only
     /// lends the Gate immutably, so close it while reading subscriptions on its folders.
     pub fn with_subscriber<T>(
@@ -371,17 +412,9 @@ impl Vault {
         who: Option<&KeyHandle>,
         read: impl FnOnce(&mut core_gate::Gate, &core_gate::call::BoundKey, core_gate::Times) -> T,
     ) -> T {
-        use core_gate::open::{OpenArgs, StoreAt};
-
         assert!(self.origin == Origin::Rooted);
         self.with_closed_keys(|vault, keys| {
-            let opened = vault.machine.clock.now();
-            let mut gate = OpenArgs::new(StoreAt::Folder(vault.machine.data()), keys, opened)
-                .start(Start::OwnersKey)
-                .compiled(vault.build.compiled.clone())
-                .bodies(vault.build.bodies.clone())
-                .open()
-                .expect("open the subscription's Gate");
+            let mut gate = vault.raw_gate(keys);
             // A handshake must be newer than the last open.
             let call = vault.step();
             let times = vault.machine.clock.now();
