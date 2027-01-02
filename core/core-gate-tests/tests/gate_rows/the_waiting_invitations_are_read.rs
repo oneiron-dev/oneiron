@@ -112,7 +112,7 @@ fn a_withdrawn_accepted_declined_or_ended_invitation_is_not_read() {
 
     let args = InvitationArgs { invitation };
     let denied = lab.call(&reader_only, WITHDRAW, &args);
-    lab.assert_asks_an_owner(denied, &WITHDRAW);
+    assert_eq!(refused(denied).word, core_grant::words::MISSING_POWER);
     let state = |lab: &Lab, id| read_invitation(&lab.rows(), &id).unwrap().0.state;
     assert_eq!(state(&lab, invitation), Waiting);
     lab.owner(WITHDRAW, &args);

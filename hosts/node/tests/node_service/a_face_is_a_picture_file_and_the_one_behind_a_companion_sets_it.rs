@@ -144,8 +144,7 @@ fn a_person_sets_a_picture_as_their_face_and_another_member_reads_its_bytes_at_t
     guest.close();
 
     let pip = pip(&home, &alice);
-    let owner_key = home.owner_key("owner-ws");
-    let mut owner = WsClient::connect(&home, &owner_key);
+    let mut owner = WsClient::connect(&home, &home.owner_key("owner-ws"));
     let pip_bytes = b"\x89PNG\r\n\x1a\npip companion portrait";
     let portrait = writer.upload(&home, "pip.png", pip_bytes);
     writer.set_directly(json!({"person": pip.id, "face": portrait}));
@@ -153,18 +152,11 @@ fn a_person_sets_a_picture_as_their_face_and_another_member_reads_its_bytes_at_t
 
     let rename = reader
         .ask(json!({"verb": "people.rename", "args": {"person": pip.id, "label": "Hijacked"}}));
-    assert_eq!(rename["result"]["answer"], "held", "{rename}");
-    for face in [json!(9), portrait.clone(), Value::Null] {
-        let ask = reader.set(json!({"person": pip.id, "face": face}));
-        assert_eq!(ask["result"]["answer"], "held", "{ask}");
-        reader.check_picture(&home, &pip, &portrait, "pip.png", pip_bytes);
+    assert_eq!(word(&rename), "grant.missing_power");
+    for face in [json!(9), portrait, Value::Null] {
+        let refused = reader.set(json!({"person": pip.id, "face": face}));
+        assert_eq!(word(&refused), word(&rename));
     }
-    let waiting = home.asks_of(&owner_key);
-    assert_eq!(waiting.len(), 4);
-    for ask in waiting {
-        output(home.answer_power_ask_as(&owner_key, &ask, "Deny"));
-    }
-    reader.check_picture(&home, &pip, &portrait, "pip.png", pip_bytes);
     output(owner.set(json!({"person": pip.id, "face": null})));
     assert!(face_of(&reader.people(&home.place), &pip.id).is_none());
     owner.close();

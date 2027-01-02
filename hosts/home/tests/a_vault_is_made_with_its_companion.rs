@@ -318,10 +318,10 @@ fn a_caller_outside_the_board_is_held_or_refused_and_nothing_half_done_is_left()
     let refused = stopped(Some(nova), false, "project.holds_no_seat");
     assert_eq!(step(&home, &admin, by_id), refused);
 
-    let refused = stopped(None, false, "grant.missing_power");
-    assert_eq!(step(&home, &member, ["--name", "Vera"]), refused);
-    let held = stopped(None, false, "held: people.accept");
-    assert_eq!(step(&home, &admin, ["--name", "Vera"]), held);
+    for caller in [&member, &admin] {
+        let refused = stopped(None, false, "grant.missing_power");
+        assert_eq!(step(&home, caller, ["--name", "Vera"]), refused);
+    }
     assert_eq!((who_is_in(&home), root_seats(&home)), before);
 
     home.stop();
@@ -333,7 +333,7 @@ fn a_caller_outside_the_board_is_held_or_refused_and_nothing_half_done_is_left()
     let not_in: Vec<_> = states
         .filter(|state| *state != InvitationState::Accepted)
         .collect();
-    assert_eq!(not_in, [InvitationState::Waiting]);
+    assert_eq!(not_in, [InvitationState::Withdrawn]);
 }
 
 #[test]

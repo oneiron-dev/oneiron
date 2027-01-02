@@ -24,7 +24,6 @@ use core_checkin::{
 };
 use core_decls::grant::{GrantId, Holder, Reach};
 use core_decls::setting::Value;
-use core_gate_read::missing_power::{CoreWritePolicy, core_write_policy, is_standing_core_power};
 use core_gate_read::opening::{OpeningSource, normalize_reach};
 use core_grant::judge::{is_owner, is_owner_grant, setting_key_power};
 use core_grant::{Allowed, Basis, Under};
@@ -69,10 +68,7 @@ pub(crate) fn target_power(read: &ReadState, verb: &VerbDecl) -> Result<TargetPo
             legacy_key: None,
         });
     }
-    let risky = matches!(
-        core_write_policy(&verb.name),
-        Some(CoreWritePolicy::RunsAsRequester { risky: true, .. })
-    ) || verb.effects.iter().any(|e| {
+    let risky = verb.effects.iter().any(|e| {
         GuardedEffect::of_name(e).is_some()
             || read.tables.effects.get(e).is_some_and(|decl| decl.guarded)
     }) || matches!(
@@ -102,9 +98,6 @@ pub(crate) fn decode_legacy_key_power(
     key: &Name,
 ) -> Result<TargetPower, Refusal> {
     let Some(desc) = crate::judge::resolve_requested_act_power(read, key) else {
-        if let Some(asked) = standing_core_power(read, key) {
-            return Ok(asked);
-        }
         return Err(Refusal::new(
             req_words::OPENING_KEY_INVALID,
             format!("{key} is not an active registered act power"),
@@ -119,15 +112,6 @@ pub(crate) fn decode_legacy_key_power(
         },
         legacy_key: None,
     })
-}
-
-/// The ordinary power of a core write that a standing request may name (`checkin.request_opening`): the verb's own name,
-/// where Always allow is offered for it (`missing_power::is_standing_core_power`).
-pub(crate) fn standing_core_power(read: &ReadState, key: &Name) -> Option<TargetPower> {
-    if !is_standing_core_power(read, key) {
-        return None;
-    }
-    target_power(read, &read.verbs.get(key)?.entry.decl).ok()
 }
 
 /// Typed missing-power hold metadata frozen directly on an ordinary [`HeldAct`]'s [`FrozenOrigin`].
@@ -182,11 +166,6 @@ pub(crate) struct ResolvedPowerHold {
 impl ResolvedPowerHold {
     pub(crate) fn requires_owner(&self) -> bool {
         self.cause.is_risky() || self.legacy_key.is_some()
-    }
-
-    /// True when the yes commits the frozen call as the approving Owner's own act (`call::owner_commit`).
-    pub(crate) fn owner_commits(&self) -> bool {
-        self.cause == RiskCause::OwnerCommits
     }
 }
 
@@ -312,7 +291,7 @@ pub(crate) fn plan_and_ladder(
                 [ProofKind::HolderKey].into(),
             ));
         }
-        RiskCause::RiskyPower | RiskCause::OwnerCommits => Vec::new(),
+        RiskCause::RiskyPower => Vec::new(),
         RiskCause::MissingPower => {
             let chain = judge::parent_chain_of(read, place)?;
             let after = judge::pause_after(read, &chain).unwrap_or(Value::Absent);
@@ -630,16 +609,6 @@ pub(crate) fn hold_for_power(
             );
             return refuse(gate, f, None, r, Stage::Judging, times);
         }
-        Err(crate::kinds::opening::Error::TooManyWaiting) => {
-            let r = Refusal::new(
-                req_words::OPENING_REQUEST_WAITS,
-                format!(
-                    "{} asks of this caller already wait for an Owner; ask again when one is answered",
-                    crate::kinds::opening::ASKS_WAITING_AT_ONCE
-                ),
-            );
-            return refuse(gate, f, None, r, Stage::Judging, times);
-        }
         Err(crate::kinds::opening::Error::TooSoon) => {
             let why = match opening::next_ask_moment_after_denial(
                 &read.snapshot,
@@ -794,11 +763,7 @@ pub(crate) fn is_direct_once_power_resume(read: &ReadState, held: &HeldAct) -> b
     let Some(meta) = held.origin.power_hold_meta() else {
         return false;
     };
-    if meta.reheld_ordinary
-        || !meta.attached
-        || meta.legacy_key.is_some()
-        || meta.cause == RiskCause::OwnerCommits
-    {
+    if meta.reheld_ordinary || !meta.attached || meta.legacy_key.is_some() {
         return false;
     }
     let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, held.ask) else {

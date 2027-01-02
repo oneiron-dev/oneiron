@@ -151,13 +151,8 @@ fn the_one_word_brings_the_stock_packs_to_a_bare_vault_once_and_leaves_another_v
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let refusal = String::from_utf8(refused.stdout).unwrap();
     assert_eq!(refusal.lines().count(), STOCK_PACKS.len());
-    for (n, (line, pack)) in refusal.lines().zip(STOCK_PACKS).enumerate() {
-        let expected = if n < 8 {
-            format!("{pack}: held")
-        } else {
-            format!("{pack}: refused (checkin.opening_request_waits")
-        };
-        assert!(line.starts_with(&expected), "{line}");
+    for (line, pack) in refusal.lines().zip(STOCK_PACKS) {
+        assert!(line.starts_with(&format!("{pack}: refused (")), "{line}");
     }
     assert_eq!(installs(&home), 0);
     stock(&home, false);

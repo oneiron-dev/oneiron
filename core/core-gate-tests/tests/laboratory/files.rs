@@ -156,20 +156,3 @@ pub fn file_probe_pack(pack: Name, probe_verb: Name) -> Pack {
         Ok(says(&place))
     })
 }
-
-/// A resident with one readable, versioned file in a pack with custom field names.
-pub fn portrait() -> (super::Lab, super::Device, FilePack, Id) {
-    let pack = FilePack::cabinet();
-    let mut lab = super::Lab::with_packs(vec![pack.build()]);
-    let alice = lab.let_in(
-        "Alice",
-        &[
-            powers::READ,
-            pack.read_verb.clone(),
-            pack.upload_verb.clone(),
-            pack.archive_verb.clone(),
-        ],
-    );
-    let file = lab.read(&alice, pack.upload_verb.clone(), &b"picture".to_vec());
-    (lab, alice, pack, file)
-}

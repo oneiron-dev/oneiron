@@ -181,10 +181,7 @@ fn company_order_steer() {
     let set = Name::new("setting.set");
     v.give(Holder::person(other.person), None, &[set], Reach::Vault);
     let enrols = v.set(Some(other.key), keys::STEER_WORLDS, worlds(&["a", "b"]));
-    assert!(
-        matches!(enrols, core_gate::CallAnswer::Held { .. }),
-        "the Owner is asked: {enrols:?}"
-    );
+    assert_eq!(refused(enrols).word.as_str(), "setting.risky_needs_owner");
     v.put_setting(keys::STEER_WORLDS, worlds(&["a", "b"]));
     let key: CallerKey = b"mine".to_vec();
     let [mine, theirs] = [(lead, here), (other, there)].map(|(who, at)| {

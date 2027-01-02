@@ -229,17 +229,13 @@ fn the_key_that_lets_a_settlement_lift_a_restriction_is_false_and_is_changed_by_
     assert_eq!(key.default, Value::Bool(false));
     let bea = vault.let_in("Bea", Some(home()));
     // She may set a NORMAL key of the pack (the Owner gives her the core's `setting.set`); her set of the risky
-    // one waits for the Owner and cannot apply on its own.
+    // one is refused by its exact word.
     vault.give(Holder::person(bea.person.0), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
     let normal = vault.set_signed(Some(bea.key), keys::COHORT_FLOOR, Value::Int(800));
     assert!(!matches!(normal, CallAnswer::Refused { .. }), "her change of a normal key is admitted: {normal:?}");
-    let asked = vault.set_signed(Some(bea.key), keys::MAY_LIFT_RESTRICTION, Value::Bool(true));
-    proofs_host::held(asked);
-    assert_eq!(
-        changes_of(&mut vault, &keys::MAY_LIFT_RESTRICTION),
-        0,
-        "a change only asked for is not in the list of changes"
-    );
+    let refusal = refused(vault.set_signed(Some(bea.key), keys::MAY_LIFT_RESTRICTION, Value::Bool(true)));
+    assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{refusal:?}");
+    assert_eq!(changes_of(&mut vault, &keys::MAY_LIFT_RESTRICTION), 0, "her refused change is not in the list of changes");
     vault.put_setting(keys::MAY_LIFT_RESTRICTION, Value::Bool(true));
     assert_eq!(changes_of(&mut vault, &keys::MAY_LIFT_RESTRICTION), 1, "the Owner's change stands in the list of changes");
 }

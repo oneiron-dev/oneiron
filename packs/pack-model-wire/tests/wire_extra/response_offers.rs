@@ -10,7 +10,7 @@ use core_pack_api::outside::socket::SocketTerms;
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
 use pack_model_wire::{Wire, body, declaration, socket_offers::load};
-use proofs_host::{Build, Service, SettingPlace, Vault, decode, done, setting_key_power};
+use proofs_host::{Build, Service, SettingPlace, Vault, decode, done, refused, setting_key_power};
 use std::collections::BTreeMap;
 
 const DATA: &str = include_str!("../../src/socket_offers.json");
@@ -128,13 +128,9 @@ fn risky_writes_need_the_owner_or_a_grant_naming_this_map() {
     let initial = servers(offers["openai"], offers["xai"]);
     let edited = servers(offers["xai"], offers["openai"]);
     let who = Some(member.key);
-    // Nothing changes by the member's own call: the Owner is asked.
     let denied = |vault: &mut Vault, key: &Name, value: &Value| {
-        let asked = vault.set_signed(who, key.clone(), value.clone());
-        assert!(
-            matches!(asked, core_gate::CallAnswer::Held { .. }),
-            "{asked:?}"
-        );
+        let refusal = refused(vault.set_signed(who, key.clone(), value.clone()));
+        assert_eq!(refusal.word, Name::new("setting.risky_needs_owner"));
     };
     denied(&mut vault, &key, &initial);
     let before = write(&mut vault, None, key.clone(), initial);
@@ -159,8 +155,7 @@ fn risky_writes_need_the_owner_or_a_grant_naming_this_map() {
     assert_eq!(mark, SetBy::Normal);
     let ordinary = write(&mut vault, who, other, edited);
     assert_eq!(ordinary.mark, Some(SetBy::Normal));
-    // Only what was asked of him above waits, and nothing of it is in force.
-    assert_eq!(vault.open_asks().len(), 3);
+    assert!(vault.open_asks().is_empty());
     vault.ticks(3);
     assert!(service.seen().is_empty());
 }

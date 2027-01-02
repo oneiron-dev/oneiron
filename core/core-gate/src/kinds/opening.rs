@@ -1,6 +1,4 @@
-//! One reservation per requester, opening key and judged reach on the deciding copy. A held core write is reserved by its
-//! frozen request too, so two installs of two packs are two asks while the same call made again is one; at most
-//! [`ASKS_WAITING_AT_ONCE`] such asks of one requester wait at a time.
+//! One reservation per requester, opening key and judged reach on the deciding copy.
 //! The Gate commits these batches with the ask. Approval is evidence, not power.
 
 use crate::{HeldId, ReceiptId};
@@ -14,11 +12,6 @@ use serde::{Deserialize, Serialize};
 
 const TABLE: Name = Name::new("gate.opening");
 const SLOT: Purpose = Purpose::new("gate.opening.slot");
-const CALL_SLOT: Purpose = Purpose::new("gate.opening.call_slot");
-
-/// How many held core writes of one requester wait for an answer at a time: enough for a set of packs asked for
-/// together, and an end to a requester that varies its arguments.
-pub const ASKS_WAITING_AT_ONCE: usize = 8;
 
 pub(super) fn declaration() -> KindDecl {
     let mut kind = KindDecl::new(TABLE, TABLE, Shape::Table)
@@ -39,16 +32,7 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// A core write held under its own ordinary power, never an act power (`x.power.y`) and never a pack's verb.
-    fn of_a_core_write(&self) -> bool {
-        self.attached && core_gate_read::missing_power::is_power_of_a_held_core_write(&self.key)
-    }
-
     fn slot(&self) -> Result<Id, Error> {
-        if self.of_a_core_write() {
-            let of = (self.requester, &self.key, self.reach, self.request);
-            return Id::of_record(CALL_SLOT, &of).map_err(|_| Error::Damaged);
-        }
         Id::of_record(SLOT, &(self.requester, &self.key, self.reach)).map_err(|_| Error::Damaged)
     }
 }
@@ -56,8 +40,6 @@ impl Binding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Occupied,
-    /// The requester has [`ASKS_WAITING_AT_ONCE`] held core writes waiting already.
-    TooManyWaiting,
     TooSoon,
     Mismatch,
     Decided,
@@ -181,16 +163,6 @@ fn retry(at: Moment, now: Moment, reask_ms: Option<i64>) -> Result<(), Error> {
     Ok(())
 }
 
-fn waiting_core_writes(view: &dyn View, requester: PersonId) -> usize {
-    view.scan(&TABLE, &[])
-        .into_iter()
-        .filter_map(|(_, row)| inspect_slot(&row))
-        .filter(|slot| {
-            matches!(slot, SlotSnapshot::Waiting(of) if of.requester == requester && of.of_a_core_write())
-        })
-        .count()
-}
-
 pub fn reserve(
     view: &dyn View,
     binding: &Binding,
@@ -200,12 +172,6 @@ pub fn reserve(
     reask_ms: Option<i64>,
 ) -> Result<Batch, Error> {
     let entry = Entry::get(view, binding.slot()?);
-    if entry.row.is_none()
-        && binding.of_a_core_write()
-        && waiting_core_writes(view, binding.requester) >= ASKS_WAITING_AT_ONCE
-    {
-        return Err(Error::TooManyWaiting);
-    }
     let prior = match entry.read()? {
         None => None,
         Some(Slot::Held(..)) => return Err(Error::Occupied),

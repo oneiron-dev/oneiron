@@ -359,15 +359,6 @@ pub fn done(answer: CallAnswer, verb: &Name) -> (Vec<u8>, Receipt) {
     }
 }
 
-/// The call waits for somebody's yes (`CallAnswer::Held`): the held act. The test stops at any other answer.
-#[track_caller]
-pub fn held(answer: CallAnswer) -> core_gate::HeldId {
-    match answer {
-        CallAnswer::Held { held, .. } => held,
-        other => panic!("the call is not held: {other:?}"),
-    }
-}
-
 /// The refusal of a call that must be refused.
 #[track_caller]
 pub fn refused(answer: CallAnswer) -> Refusal {

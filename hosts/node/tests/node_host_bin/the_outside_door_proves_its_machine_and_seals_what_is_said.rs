@@ -498,9 +498,9 @@ fn a_plain_caller_beyond_loopback_is_refused_by_a_word_naming_the_setting_and_ad
             "value": {"Bool": true},
         }),
     );
-    assert_eq!(
-        non_owner_set["result"]["answer"], "held",
-        "a non-owner only asks the Owner to set risky {setting_name}: {non_owner_set}"
+    assert!(
+        non_owner_set.get("error").is_some(),
+        "non-owner must be refused setting risky {setting_name}: {non_owner_set}"
     );
 
     let loopback_addr = home.ws_door();

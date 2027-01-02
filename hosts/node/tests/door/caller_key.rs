@@ -157,11 +157,7 @@ fn m2_member_can_renounce_its_own_grant() {
             json!({"grant": grant}),
         )
     };
-    let of_another = gives_up(&his);
-    assert_eq!(
-        of_another["result"]["answer"], "held",
-        "the Owner is asked: {of_another}"
-    );
+    assert_eq!(word(&gives_up(&his)), "grant.missing_power");
     output(gives_up(&hers));
     assert_eq!((standing(&mia).1, standing(&jules).1), (false, true));
     assert!(home.call_as(&mia, &Value::Null, "grant.show", Value::Null)["error"].is_object());

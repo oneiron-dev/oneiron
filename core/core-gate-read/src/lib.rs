@@ -9,7 +9,6 @@ pub mod folded;
 pub mod jobs;
 pub mod judge;
 pub mod memory_door;
-pub mod missing_power; // which core writes park a Check-in when the caller lacks their power
 pub mod model_routes;
 pub mod opening;
 pub mod overlay;

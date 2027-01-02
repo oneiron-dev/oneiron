@@ -11,5 +11,4 @@ mod opening_owner_decision;
 mod opening_program_confirm;
 mod opening_proposal_standing;
 mod opening_request_and_hold;
-mod owner_acts_checkin_hold;
 mod quorum_holders;

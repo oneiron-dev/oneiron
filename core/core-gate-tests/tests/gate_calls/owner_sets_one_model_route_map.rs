@@ -8,6 +8,7 @@ use core_decls::setting::{SetBy, SlotValue, Value};
 use core_gate::core_body::part_a::setting::{CLEAR, MOVE_MARK, MarkMove, SET, Slot};
 use core_gate::core_body::part_b::grant::TAKE_BACK;
 use core_gate::open::vault_place;
+use core_gate::words::SIGN_THIS_FIRST;
 use core_gate_read::model_routes::{self, Destination, Endpoint, KEY_MODEL_ROUTES};
 use core_grant::fold::TakeBack;
 use core_grant::judge::setting_key_power;
@@ -101,8 +102,7 @@ fn owner_sets_one_model_route_map() {
     lab.exchange(&mut peer);
     assert_eq!(read(&peer, HOST), carry("a", level::SEALED));
 
-    lab.set(core_checkin::keys::OPENING_REASK_MS, Value::Int(0));
-    // Whoever holds the verbs is no Owner: the change is asked of one. His Grant that names this key makes them one for it, while it stands.
+    // Whoever holds the verbs is no Owner; his Grant that names this key makes them one for it, while it stands.
     let hers = slot(vault, carries("b", None));
     let clear = Slot {
         key: KEY_MODEL_ROUTES,
@@ -113,14 +113,13 @@ fn owner_sets_one_model_route_map() {
         to,
     };
     let closed = |lab: &mut Lab| {
-        let set = lab.call(&mina, SET, &hers);
-        lab.assert_asks_an_owner(set, &SET);
-        let cleared = lab.call(&mina, CLEAR, &clear);
-        lab.assert_asks_an_owner(cleared, &CLEAR);
+        for answer in [lab.call(&mina, SET, &hers), lab.call(&mina, CLEAR, &clear)] {
+            assert_eq!(refused(answer).word, words::RISKY_NEEDS_OWNER);
+        }
     };
     closed(&mut lab);
-    let moves = lab.call(&mina, MOVE_MARK, &mark(SetBy::Normal));
-    lab.assert_asks_an_owner(moves, &MOVE_MARK);
+    let moves = refused(lab.call(&mina, MOVE_MARK, &mark(SetBy::Normal)));
+    assert_eq!(moves.word, words::MARK_NEEDS_OWNER);
     let other = setting_key_power(&core_setting::KEY_UNDO_SEND_WINDOW_MS).unwrap();
     lab.give(mina.holder(), &[other]);
     closed(&mut lab);
@@ -136,8 +135,9 @@ fn owner_sets_one_model_route_map() {
     let signed = lab.signed_in_advance(&mina, &request);
     lab.gate.hand_signed_acts(request.call, signed);
     done(lab.call(OWNER, TAKE_BACK, &TakeBack { grant }));
-    let late = lab.tell(&mina, &request);
-    lab.assert_asks_an_owner(late, &SET);
+    let late = refused(lab.tell(&mina, &request));
+    assert_ne!(late.word, SIGN_THIS_FIRST);
+    assert_eq!(late.word, words::RISKY_NEEDS_OWNER);
     closed(&mut lab);
     assert_eq!(read(&lab.gate, HOST), carry("b", level::PRIVATE));
 

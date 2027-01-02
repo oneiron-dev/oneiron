@@ -384,14 +384,11 @@ pub enum RiskCause {
     MissingPower,
     /// Sole-Owner caller-program confirmation on the Owner's own holder key (carries the risky mark).
     ProgramOwnProof,
-    /// The act counts only under an Owner's own signature, so its one yes commits the frozen call as the approving
-    /// Owner's act (carries the risky mark; never a standing Grant).
-    OwnerCommits,
 }
 
 impl RiskCause {
     pub fn is_risky(self) -> bool {
-        matches!(self, RiskCause::RiskyPower | RiskCause::ProgramOwnProof | RiskCause::OwnerCommits)
+        matches!(self, RiskCause::RiskyPower | RiskCause::ProgramOwnProof)
     }
 }
 

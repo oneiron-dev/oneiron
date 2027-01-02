@@ -70,7 +70,6 @@ pub mod nested;
 pub(crate) mod nested;
 pub(crate) mod opening;
 pub(crate) mod owner_access;
-pub(crate) mod owner_commit;
 mod paid;
 mod plain_read;
 mod read_handle;
@@ -912,9 +911,6 @@ pub(crate) struct FromOuter {
     pub(crate) program_opening: Option<nested::opening::ProgramOpeningOrigin>,
     /// Resumed claim-setting proposal committing under the approving current holder's authority.
     setting_proposal_commit: Option<Box<(setting_proposal::SettingProposalRecord, Id)>>,
-    /// A held act of `RiskCause::OwnerCommits`, running now as the act of the Owner who approved it: its answer, made
-    /// under the Owner's sight, is kept for nobody.
-    pub(crate) owner_commit: bool,
     /// The verified `(Challenge, Presented)` of a top-level host call, carried so a shallow
     /// machine can forward the caller's exact cryptographic proof to a peer on demand.
     pub(crate) peer_auth: Option<(Challenge, core_people::Presented)>,
@@ -6377,8 +6373,7 @@ fn write(
         && floor.is_none()
         // ApproveOnce is single-use: repeating its CallId returns the terminal end only.
         && !is_once_opening
-        && f.from_outer.setting_proposal_commit.is_none()
-        && !f.from_outer.owner_commit;
+        && f.from_outer.setting_proposal_commit.is_none();
     let direct_only_program = program_opening_meta.is_some_and(|meta| meta.direct_only);
     let hands_answer = !direct_only_program
         && (judged.verb.answer_not_kept
@@ -6536,7 +6531,6 @@ fn write(
         }
         batch = batch.and(opening::release_if_held(&read.snapshot, held));
         batch = batch.and(pack_batch_once::clear_record(&read.snapshot, &held.id));
-        batch = batch.and(owner_commit::clear_record(&read.snapshot, &held.id));
         batch = batch.and(crate::meter::release_quote_hold(&read.snapshot, &held.id));
         if held::is_policy_hold(&read.snapshot, held) {
             batch = batch.and(held::clear_policy_hold(&read.snapshot, &held.id));
@@ -7144,7 +7138,6 @@ fn end_awaited_inner(
         .and(release_opening)
         .and(clear_pack_batch_once)
         .and(clear_setting_proposal)
-        .and(owner_commit::clear_record(&read.snapshot, &held.id))
         .and(release_quote)
         .and(clear_hook_asks)
         .expect(key.clone(), Expected::Version(*version))
@@ -7998,7 +7991,6 @@ pub(crate) fn drop_held_clearing(
         .and(opening::release_if_held(&read.snapshot, &row))
         .and(pack_batch_once::clear_record(&read.snapshot, &row.id))
         .and(setting_proposal::clear_record(&read.snapshot, &row.id))
-        .and(owner_commit::clear_record(&read.snapshot, &row.id))
         .and(held::clear_hook_asks(&read.snapshot, &row.id))
         .and(crate::meter::release_quote_hold(&read.snapshot, &row.id));
     let key = held_key(&row.id);

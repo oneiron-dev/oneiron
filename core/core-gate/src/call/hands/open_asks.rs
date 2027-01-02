@@ -113,18 +113,6 @@ pub(super) fn show_held(
     if let Some((key, shown)) = origin.run_bound().and_then(|b| b.subject.as_ref()) {
         push_named_unique(ask, key.clone(), *shown);
     }
-    // What a held core write names, read from its frozen input: the pack and its pin, the key and its value, the Grant.
-    if read
-        .verbs
-        .get(&held.verb)
-        .is_some_and(|row| row.owner == core_pack::CORE)
-    {
-        let operands =
-            crate::core_body::held_operands::held_operands(read, &held.verb, &held.input);
-        for (what, text) in operands.into_iter().flatten() {
-            push_named_unique(ask, RowKey::new(what, text.into_bytes()), None);
-        }
-    }
     // Non-secret egress target metadata for policy holds and model.slot / wire_*.serve calls.
     if let Some(target) = crate::call::held::read_policy_hold_target(&read.snapshot, held) {
         if let Some(provider) = target.provider {

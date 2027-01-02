@@ -639,7 +639,7 @@ pub(crate) fn try_hold_program_power(
     };
     let hold = crate::call::held::power::PowerHold {
         requester: po.owner,
-        power: shortfall.power.clone(),
+        power: shortfall.descriptor.branch_power().clone(),
         cause: core_checkin::RiskCause::ProgramOwnProof,
         legacy_key: None,
         effective_place: shortfall.effective_place,

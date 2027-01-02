@@ -1,7 +1,6 @@
 //! Core verbs return proposed batches and unsigned drafts. The Gate decides whether
 //! to sign and commit them. Some effects depend on the arguments (see [`reaches`]).
 
-pub mod held_operands;
 pub mod opening;
 pub mod part_a;
 pub mod part_b;

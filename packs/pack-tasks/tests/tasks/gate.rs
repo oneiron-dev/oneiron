@@ -52,10 +52,7 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
         keys::ASK_SECRET_LABEL_GUARD,
         Value::Bool(false),
     );
-    assert!(
-        matches!(hers, core_gate::CallAnswer::Held { .. }),
-        "the Owner is asked: {hers:?}"
-    );
+    assert_eq!(refused(hers).word.as_str(), "setting.risky_needs_owner");
     t.v.put_setting(keys::ASK_SECRET_LABEL_GUARD, Value::Bool(false));
     let asked: Asked = t.call(None, verbs::ASK, &args);
     assert_eq!(asked.state, TaskState::Asked);

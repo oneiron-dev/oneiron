@@ -259,8 +259,7 @@ fn an_address_that_is_not_loopback_is_refused_and_nothing_binds() {
         "setting.set",
         setting(&addr.to_string()),
     );
-    // Nothing changes: the Owner is asked.
-    assert_eq!(refused["result"]["answer"], "held", "{refused}");
+    assert_eq!(word(&refused), "setting.risky_needs_owner", "{refused}");
     unbound(&home, addr);
 }
 

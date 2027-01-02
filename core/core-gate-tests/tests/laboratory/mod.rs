@@ -853,17 +853,6 @@ impl Lab {
         self.clock += 86_400_001;
     }
 
-    /// An ordinary core write waits for its declared power; deny it without advancing the clock.
-    #[track_caller]
-    pub fn assert_asks_an_owner(&mut self, answer: CallAnswer, verb: &Name) {
-        let (h, _) = held(answer);
-        let ask = self.ask_of(h);
-        let all = core_gate::core_body::all();
-        let entry = all.iter().find(|v| v.decl.name == *verb).unwrap();
-        assert_eq!(ask.missing_power(), Some(&entry.decl.power), "{verb}");
-        self.deny_ask(ask.id);
-    }
-
     #[track_caller]
     pub fn assert_needs_power<T: Serialize>(&mut self, who: &Device, verb: Name, args: &T) {
         let answer = self.call(who, verb.clone(), args);
@@ -1249,18 +1238,10 @@ pub enum Inner {
 }
 
 pub fn probe() -> Pack {
-    relaying(PROBE, &[RELAY])
-}
-
-/// A pack named `name` whose every verb does what [`RELAY`] does, each under a power of its own.
-pub fn relaying(name: Name, verbs: &[Name]) -> Pack {
-    let form = Name::parse(&format!("{name}.form")).unwrap();
-    let mut d = Declaration::new(name, Version::new(1, 0, 0));
+    let mut d = Declaration::new(PROBE, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
-    d.verbs = verbs
-        .iter()
-        .map(|verb| VerbDecl::read(verb.clone(), form.clone(), form.clone()))
-        .collect();
+    let form = Name::new("probe.form");
+    d.verbs = vec![VerbDecl::read(RELAY, form.clone(), form)];
     pack_with_select_power(
         d,
         |run| {

@@ -141,7 +141,8 @@ fn lead_can_tighten_but_not_retarget_or_remove_protections_or_owner_references()
     v.give(holder, None, &[READ, PUT], Reach::At(place()));
     v.give(holder, None, &[Name::new("setting.set")], Reach::Vault);
     v.never_ask_for_reversible_work();
-    let _asked = proofs_host::held(v.set_signed(Some(lead.key), BUDGET, Value::Int(100)));
+    let widen = v.set_signed(Some(lead.key), BUDGET, Value::Int(100));
+    assert_eq!(refused(widen).word.as_str(), "setting.risky_needs_owner");
 
     let mut p = plan();
     let mut second = entry("second");

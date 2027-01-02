@@ -9,7 +9,7 @@ use pack_lens::wire::bounds::LensLimits;
 use pack_lens::wire::generated_ui::*;
 use pack_lens::wire::wire_ids::LensRenderId;
 use pack_lens::{keys, verbs};
-use proofs_host::{Build, Vault, log_place};
+use proofs_host::{Build, Vault, log_place, refused};
 use serde_json::{Value, json};
 
 const APRIL: Moment = Moment(1_743_465_600_000); // 2025-04-01 00:00 UTC
@@ -364,6 +364,7 @@ fn only_authorized_changes_reach_the_viewer_and_revocation_masks_the_next_read()
     vault.install(&declaration);
     let place = log_place();
     let reader = vault.let_in("reader", Some(place));
+    let outsider = vault.let_in("outsider", None);
     let holder = Holder::person(reader.person);
     let draw =
         |v: &mut Vault| -> Rendered { v.done_by(Some(reader.key), verbs::RENDER, &about(), place) };
@@ -398,13 +399,8 @@ fn only_authorized_changes_reach_the_viewer_and_revocation_masks_the_next_read()
     for (key, default, value) in settings.into_iter().chain(flags) {
         let declared = declaration.keys.iter().find(|k| k.name == key).unwrap();
         assert_eq!(declared.default, default);
-        // One asker a key: at most eight asks of one caller wait at a time.
-        let asker = vault.let_in(key.as_str(), None);
-        let asked = vault.set_signed(Some(asker.key), key.clone(), value.clone());
-        assert!(
-            matches!(asked, core_gate::CallAnswer::Held { .. }),
-            "{asked:?}"
-        );
+        let denied = vault.set_signed(Some(outsider.key), key.clone(), value.clone());
+        assert_eq!(refused(denied).word, core_grant::words::MISSING_POWER);
         let before = draw(&mut vault).isolated_theme().unwrap();
         assert_eq!(before, previous);
         vault.put_setting(key.clone(), value);
