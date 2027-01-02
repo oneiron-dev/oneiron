@@ -17,4 +17,4 @@ pub mod roundtrip;
 pub mod weave;
 
 #[cfg(test)]
-mod tests;
+mod weave_tests;
