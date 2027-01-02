@@ -556,6 +556,213 @@ fn code_weave_a_push_that_cannot_join_an_uncommitted_document_is_refused_and_hid
     assert_eq!((weave.live(), weave.head()), (&live, head));
 }
 
+/// One commit of the peer: each path written, or taken away.
+fn commit_of(work: &Path, files: &[(&str, Option<&[u8]>)]) {
+    for (path, bytes) in files {
+        match bytes {
+            Some(bytes) => fs::write(work.join(path), bytes).unwrap(),
+            None => fs::remove_file(work.join(path)).unwrap(),
+        }
+    }
+    peer(work, &["add", "-A"]);
+    peer(work, &["commit", "-qm", "theirs"]);
+}
+
+/// The push of `work` is refused for `path`, and the vault opened again stands as it stood.
+fn refused(mut weave: CodeWeave, bare: &Path, work: &Path, old: GitOid, path: &str) -> CodeWeave {
+    let (live, head) = (weave.live().clone(), weave.head());
+    let answer = push(&mut weave, bare, work, old);
+    assert!(
+        matches!(&answer, Err(WeaveError::PathTaken(taken)) if taken == path),
+        "{answer:?}"
+    );
+    let weave = reopened(weave);
+    assert_eq!((weave.live(), weave.head()), (&live, head));
+    weave
+}
+
+/// The bytes the vault holds at a path that is no document.
+fn live_bytes(weave: &CodeWeave, path: &str) -> Vec<u8> {
+    match weave.live()[path] {
+        Live::Bytes { hash, .. } => weave.blob(&hash).unwrap(),
+        document => panic!("bytes stand at {path}: {document:?}"),
+    }
+}
+
+#[test]
+fn code_weave_a_push_to_a_path_where_the_vault_put_other_bytes_over_bytes_is_refused_and_one_elsewhere_lands()
+ {
+    let mine = b"\x00of the vault".as_slice();
+    let start = |root: &Path| {
+        let mut weave = vault();
+        let file = ("p.bin", MODE_FILE, b"\x00first".as_slice());
+        weave
+            .bring_in([file], &person("olga", "import", 1))
+            .unwrap();
+        let tip = weave
+            .commit("start", Some(id("green")), &person("olga", "commit", 2))
+            .unwrap();
+        let (bare, clone, old) = exported(&mut weave, tip, root, "w");
+        weave
+            .write_file("p.bin", MODE_FILE, mine, &agent("ada", "mine", 5))
+            .unwrap();
+        (weave, bare, clone, old)
+    };
+    for theirs in [Some(b"\x00of the peer".as_slice()), Some(b"text\n"), None] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (weave, bare, work, old) = start(tmp.path());
+        // The last commit says nothing of the path: the one before it does.
+        commit_of(&work, &[("p.bin", theirs), ("other.txt", Some(b"more\n"))]);
+        commit_of(&work, &[("other.txt", Some(b"and more\n"))]);
+        let weave = refused(weave, &bare, &work, old, "p.bin");
+        assert_eq!(live_bytes(&weave, "p.bin"), mine);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (weave, bare, work, old) = start(tmp.path());
+    fs::set_permissions(work.join("p.bin"), fs::Permissions::from_mode(0o755)).unwrap();
+    peer(&work, &["commit", "-qam", "a mode alone"]);
+    refused(weave, &bare, &work, old, "p.bin");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut weave, bare, work, old) = start(tmp.path());
+    commit_of(&work, &[("other.txt", Some(b"more\n"))]);
+    push(&mut weave, &bare, &work, old).unwrap();
+    assert_eq!(live_bytes(&reopened(weave), "p.bin"), mine);
+}
+
+#[test]
+fn code_weave_a_push_to_a_path_where_the_vault_put_bytes_in_place_of_a_document_is_refused() {
+    let mine = b"\x00of the vault".as_slice();
+    for theirs in [Some(b"\x00of the peer".as_slice()), Some(b"text\n"), None] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut weave, bare, work, old) = cloned(tmp.path());
+        weave
+            .write_file("x.txt", MODE_FILE, mine, &agent("ada", "mine", 5))
+            .unwrap();
+        commit_of(&work, &[("x.txt", theirs)]);
+        let weave = refused(weave, &bare, &work, old, "x.txt");
+        assert_eq!(live_bytes(&weave, "x.txt"), mine);
+    }
+}
+
+#[test]
+fn code_weave_a_push_that_adds_a_path_and_takes_it_away_again_is_refused_where_the_vault_has_a_new_file()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut weave, bare, work, old) = cloned(tmp.path());
+    let mine = b"\x00of the vault".as_slice();
+    weave
+        .write_file("new.bin", MODE_FILE, mine, &agent("ada", "mine", 5))
+        .unwrap();
+    commit_of(&work, &[("new.bin", Some(b"\x00of the peer"))]);
+    commit_of(&work, &[("new.bin", None)]);
+    let weave = refused(weave, &bare, &work, old, "new.bin");
+    assert_eq!(live_bytes(&weave, "new.bin"), mine);
+}
+
+#[test]
+fn code_weave_an_uncommitted_document_moves_with_its_file_and_a_later_file_at_the_old_path_is_another()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut weave, bare, work, old) = brought_in_and_edited(tmp.path());
+    let p = weave.file_at("p.txt").unwrap();
+    peer(&work, &["mv", "p.txt", "q.txt"]);
+    peer(&work, &["commit", "-qm", "move"]);
+    let (edited, other) = ("one\ntwo\nthree\nfour\n", "a file of its own\n");
+    commit_of(
+        &work,
+        &[
+            ("q.txt", Some(edited.as_bytes())),
+            ("p.txt", Some(other.as_bytes())),
+        ],
+    );
+    push(&mut weave, &bare, &work, old).unwrap();
+
+    let weave = reopened(weave);
+    let text = |file| weave.read(file, None).unwrap().text;
+    assert_eq!(weave.file_at("q.txt"), Some(p), "the file that moved");
+    assert_eq!(text(p), "one\ntwo of the vault\nthree\nfour\n");
+    let new = weave.file_at("p.txt").expect("the new file is live");
+    assert_ne!(new, p);
+    assert_eq!(text(new), other, "nothing of the vault's edit is in it");
+    assert_eq!(tree_of(&weave, weave.head().unwrap()), on_disk(&work));
+}
+
+#[test]
+fn code_weave_a_push_that_leaves_an_uncommitted_document_no_path_is_refused_before_it_writes() {
+    let (edited, other) = (
+        b"one\ntwo\nthree\nfour\n".as_slice(),
+        b"a file of its own\n".as_slice(),
+    );
+    // The file is taken away and another is made at its path; the same, merged with a line that still has the file,
+    // whichever of the two comes first; and the file is edited, which joins the document, and then taken away.
+    for (first, second, merged_into) in [
+        (None, Some(other), None),
+        (None, Some(other), Some("main")),
+        (None, Some(other), Some("side")),
+        (Some(edited), None, None),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (weave, bare, work, old) = brought_in_and_edited(tmp.path());
+        let p = weave.file_at("p.txt").unwrap();
+        peer(&work, &["branch", "side"]);
+        commit_of(&work, &[("p.txt", first)]);
+        commit_of(&work, &[("p.txt", second)]);
+        if let Some(into) = merged_into {
+            peer(&work, &["checkout", "-q", "side"]);
+            commit_of(&work, &[("side.txt", Some(b"side\n"))]);
+            peer(&work, &["checkout", "-q", into]);
+            let from = if into == "main" { "side" } else { "main" };
+            peer(&work, &["merge", "-q", "--no-ff", "-m", "both", from]);
+        }
+        let weave = refused(weave, &bare, &work, old, "p.txt");
+        assert_eq!(
+            weave.read(p, None).unwrap().text,
+            "one\ntwo of the vault\nthree\n"
+        );
+    }
+    // Taken away and nothing in its place: the document has the path to itself.
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut weave, bare, work, old) = brought_in_and_edited(tmp.path());
+    let p = weave.file_at("p.txt").unwrap();
+    commit_of(&work, &[("p.txt", None), ("other.txt", Some(other))]);
+    push(&mut weave, &bare, &work, old).unwrap();
+    assert_eq!(reopened(weave).file_at("p.txt"), Some(p));
+}
+
+#[test]
+fn code_weave_a_pushed_merge_leaves_an_uncommitted_document_where_the_side_that_moved_its_file_has_it()
+ {
+    // The merge drops the old path, or keeps the file there too.
+    for keeps in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut weave, bare, work, old) = brought_in_and_edited(tmp.path());
+        let p = weave.file_at("p.txt").unwrap();
+        peer(&work, &["checkout", "-qb", "side"]);
+        peer(&work, &["mv", "p.txt", "q.txt"]);
+        commit_of(&work, &[("q.txt", Some(b"one\ntwo\nthree\nfour\n"))]);
+        peer(&work, &["checkout", "-q", "main"]);
+        commit_of(&work, &[("other.txt", Some(b"more\n"))]);
+        peer(&work, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        if keeps {
+            peer(&work, &["checkout", "HEAD", "--", "p.txt"]);
+        }
+        peer(&work, &["commit", "-qm", "both"]);
+        push(&mut weave, &bare, &work, old).unwrap();
+
+        let weave = reopened(weave);
+        assert_eq!(weave.file_at("q.txt"), Some(p), "{keeps}");
+        assert_eq!(
+            weave.read(p, None).unwrap().text,
+            "one\ntwo of the vault\nthree\nfour\n"
+        );
+        if keeps {
+            assert_eq!(live_bytes(&weave, "p.txt"), b"one\ntwo\nthree\n");
+        }
+        assert_eq!(tree_of(&weave, weave.head().unwrap()), on_disk(&work));
+    }
+}
+
 #[test]
 fn code_weave_a_pushed_merge_that_keeps_one_file_at_two_paths_makes_it_two_documents() {
     let (ours, theirs) = (

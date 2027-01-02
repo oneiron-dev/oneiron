@@ -750,6 +750,8 @@ fn shipped_sourced(
     })
 }
 
+/// What a source gives a run, or the plan of one, each item as the source's rules route it: both hash an item from the
+/// same words. (What a delta feeds is routed as it is read: a rolling draft is routed by its own name.)
 fn sourced(
     act: &Act,
     source: &SourceRow,
@@ -781,6 +783,11 @@ fn sourced(
     };
     Ok(sourced.map(|mut sourced| {
         keep_readers(&mut sourced.gathered);
+        if let Some(set) = act.route_of(source) {
+            for given in &mut sourced.gathered.items {
+                dress(&set, given);
+            }
+        }
         sourced
     }))
 }
@@ -1040,15 +1047,7 @@ fn run_at(
             }
         }
         None => match sourced(act, &source, &args, &ledger, true)? {
-            Ok(mut sourced) => {
-                // What a delta feeds is routed as it is read (a rolling draft is routed by its own name).
-                if let Some(set) = act.route_of(&source) {
-                    for given in &mut sourced.gathered.items {
-                        dress(&set, given);
-                    }
-                }
-                sourced
-            }
+            Ok(sourced) => sourced,
             Err(held) => return Ok(Err(held)),
         },
     };

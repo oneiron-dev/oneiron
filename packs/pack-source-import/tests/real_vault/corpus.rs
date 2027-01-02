@@ -13,9 +13,9 @@ use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_source_import::forms::{
     Adapter, Attach, BatchNamed, ChunkSeen, Counts, FolderDelta, FolderItem, Format, ItemSeen,
-    ItemState, LeftOutWhy, Ran, Read, ReadAnswer, RepoBind, RepoListAsked, RepoListed, RetractMode,
-    RouteField, RouteMatch, RoutePreset, RouteRule, RouteTest, SearchAsked, SearchHits,
-    SourceRoute, SourceStated, Undone,
+    ItemState, LeftOutWhy, Planned, Ran, Read, ReadAnswer, RepoBind, RepoListAsked, RepoListed,
+    RetractMode, RouteField, RouteMatch, RoutePreset, RouteRule, RouteTest, SearchAsked,
+    SearchHits, SourceRoute, SourceStated, Undone,
 };
 use pack_source_import::normalized::sha256;
 use pack_source_import::{keys, kinds, receipts, verbs, words};
@@ -1080,6 +1080,98 @@ fn a_sources_own_rules_and_the_vaults_route_a_page_and_a_member_of_another_place
         refused(vault.owner_answer(verbs::SEARCH, &empty, home())).word,
         words::INPUT_UNREADABLE
     );
+}
+
+/// What `import.plan` says of an upload. A run spends its upload, so the same bytes are handed in again.
+fn planned(vault: &mut Vault, source: Id, bytes: &[u8]) -> Counts {
+    let args = request(source, Some(upload(vault, bytes)), None);
+    vault.owner::<_, Planned>(verbs::PLAN, &args, home()).counts
+}
+
+const LEDGER_PAGES: [(&str, &[u8]); 3] = [
+    (
+        "eng-plan.md",
+        b"# Plan\n\nThe journal is compacted at night.\n",
+    ),
+    (
+        "ferry.md",
+        b"---\ntype: fact\n---\nThe ferry timetable changed.\n",
+    ),
+    ("grants.md", b"The grant report is due in May.\n"),
+];
+
+/// The vault's own rules: a page whose text holds `grant` goes to `project`.
+fn grants_go_to(vault: &mut Vault, project: &str) {
+    let rule = [
+        ("field", "text"),
+        ("contains", "grant"),
+        ("project", project),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), Value::Text(value.to_owned())))
+    .collect();
+    vault.put_setting(keys::ROUTE_RULES, Value::List(vec![Value::Map(rule)]));
+}
+
+#[test]
+fn a_plan_of_a_routed_source_knows_the_pages_that_stand_and_names_the_one_that_changed() {
+    let own = SourceRoute {
+        rules: vec![RouteRule {
+            when: vec![RouteTest {
+                field: RouteField::Name,
+                is: RouteMatch::StartsWith,
+                values: vec!["eng-".to_owned()],
+                not: false,
+            }],
+            project: Some("Oneiron Engine".to_owned()),
+            tags: vec!["team:engine".to_owned()],
+        }],
+        ..SourceRoute::default()
+    };
+    for route in [preset(RoutePreset::MemoryMirror).unwrap(), own] {
+        let mut vault = installed();
+        let adapter = Adapter::Routed {
+            format: Format::TextFolder,
+            route,
+        };
+        let source = attach(&mut vault, adapter, true);
+        let archive = zip_of(&LEDGER_PAGES, &[]);
+        let first = run(&mut vault, source, &archive, None);
+        assert_eq!(first.counts, counts(3, 3, 0, 0, 0));
+        let known = counts(3, 0, 3, 0, 0);
+        assert_eq!(planned(&mut vault, source, &archive), known);
+        assert_eq!(run(&mut vault, source, &archive, None).counts, known);
+
+        let mut pages = LEDGER_PAGES;
+        pages[0].1 = b"# Plan\n\nThe journal is compacted at noon.\n";
+        let changed = zip_of(&pages, &[]);
+        assert_eq!(planned(&mut vault, source, &changed), counts(3, 0, 2, 1, 0));
+    }
+}
+
+#[test]
+fn a_plan_of_a_shipped_source_knows_the_pages_the_vaults_rules_routed() {
+    let mut vault = installed();
+    grants_go_to(&mut vault, "Jobs & Grants");
+    let source = folder(&mut vault, true);
+    let archive = zip_of(&LEDGER_PAGES, &[]);
+    let first = run(&mut vault, source, &archive, None);
+    assert_eq!(first.counts, counts(3, 3, 0, 0, 0));
+    assert_eq!(planned(&mut vault, source, &archive), counts(3, 0, 3, 0, 0));
+}
+
+#[test]
+fn a_plan_after_a_change_of_the_vaults_rules_names_the_pages_a_run_then_supersedes() {
+    let mut vault = installed();
+    grants_go_to(&mut vault, "Jobs & Grants");
+    let source = folder(&mut vault, true);
+    let archive = zip_of(&LEDGER_PAGES, &[]);
+    run(&mut vault, source, &archive, None);
+
+    grants_go_to(&mut vault, "Harbour Works");
+    let plan = planned(&mut vault, source, &archive);
+    assert_eq!(plan, counts(3, 0, 2, 1, 0), "the one page they route anew");
+    assert_eq!(run(&mut vault, source, &archive, None).counts, plan);
 }
 
 #[test]

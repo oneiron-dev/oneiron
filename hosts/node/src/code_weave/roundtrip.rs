@@ -8,13 +8,15 @@
 //! that stood as a document is edited by the smallest change, under the PUSHER's name; one whose path moved keeps its
 //! document; a mode, a deletion and a file of bytes are each one operation. The raw commit is kept, so an export of
 //! what was pushed writes the very commit the peer made. What a writer of the vault has not committed stays beside what
-//! is pushed, in the one document of its file, and a merge that keeps one file at two paths makes it two documents.
+//! is pushed, in the one document of its file, or the push is refused: it never gives way in silence. A merge that keeps
+//! one file at two paths makes it two documents.
 //!
 //! THE MAP (`git.map`): a frontier and its commit, both ways, and the vault's hash of a file and Git's.
 //!
 //! A push is checked whole before its first operation. Its frontiers land one by one and the head moves once, last: a
 //! failure of the disk in between leaves operations nobody's head names, never a head that names half a push.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::git_object::{self, GitOid, ObjectKind, ObjectWriter, TreeEntry};
 use super::weave::{
-    Act, CodeWeave, Entry, Frontier, FrontierId, FrontierKind, MetaChange, RenameOp,
+    Act, CodeWeave, Entry, Frontier, FrontierId, FrontierKind, Live, MetaChange, RenameOp,
     TABLE_GIT_BLOB, TABLE_GIT_COMMIT, WeaveError, Woven, check_path, text_of,
 };
 
@@ -71,11 +73,61 @@ pub struct Landed {
 struct Touched {
     files: BTreeSet<EntityId>,
     paths: BTreeSet<String>,
-    /// The documents a writer of the vault opened for files the head holds as something else and has not committed,
-    /// by path, each at the version that reads as the head does: what is pushed to the path joins it from there.
-    opened: BTreeMap<String, (EntityId, Version)>,
+    /// The documents a writer of the vault opened for files the head holds as bytes, by path.
+    opened: BTreeMap<String, Opened>,
     /// The path each document is at in the commit that is landing: one document never stands at two.
     claimed: BTreeMap<EntityId, String>,
+}
+
+/// A document a writer of the vault opened for a file the head holds as bytes, and has not committed.
+struct Opened {
+    file: EntityId,
+    /// The version that reads as the head does: what is pushed to the path joins the document from there.
+    version: Version,
+    /// The file as the head holds it.
+    over: Entry,
+}
+
+impl Touched {
+    /// The document opened for the bytes at `at`, while a parent of the commit that lands still holds them as the head
+    /// did and no parent holds another document there. Once a commit of the push deleted those bytes, moved them or
+    /// made them a document, what stands at the path is another file.
+    fn opened_at(&self, at: &str, before: &[BTreeMap<String, Entry>]) -> Option<EntityId> {
+        let opened = self.opened.get(at)?;
+        let held = || before.iter().filter_map(|side| side.get(at));
+        let stands = held().any(|entry| *entry == opened.over)
+            && held().all(|entry| entry.file().is_none_or(|file| file == opened.file));
+        stands.then_some(opened.file)
+    }
+}
+
+/// Where a commit has the file a writer of the vault opened a document for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Kept {
+    /// At its path, as the bytes the head holds: nothing joined the document.
+    AsHeld,
+    /// At this path, as the document.
+    At(String),
+    Nowhere,
+}
+
+/// A commit as [`CodeWeave::keeps_opened`] follows such a file, opened at one path, from parent to child.
+struct Side<'a> {
+    files: Cow<'a, BTreeMap<String, TreeEntry>>,
+    kept: Kept,
+    /// The path holds another file here, and that one may be a document.
+    other: bool,
+}
+
+impl Side<'_> {
+    /// Whether what stands at `at` is the file that was opened at `path`.
+    fn has_it(&self, at: &str, path: &str) -> bool {
+        match &self.kept {
+            Kept::AsHeld => at == path,
+            Kept::At(kept) => kept == at,
+            Kept::Nowhere => false,
+        }
+    }
 }
 
 /// A pushed commit, read and checked.
@@ -299,9 +351,10 @@ impl CodeWeave {
             .transpose()?
             .map(|head| head.entries)
             .unwrap_or_default();
-        let tip = pushed.last().map(|commit| &commit.files);
+        // One that a later commit takes away again is no exception: its path is settled all the same.
         if let Some(path) = self.live().keys().find(|path| {
-            !held.contains_key(*path) && tip.is_some_and(|files| files.contains_key(*path))
+            let brings = |commit: &Pushed| commit.files.contains_key(*path);
+            !held.contains_key(*path) && pushed.iter().any(brings)
         }) {
             return Err(WeaveError::PathTaken(path.clone()));
         }
@@ -323,28 +376,37 @@ impl CodeWeave {
         Ok(landed)
     }
 
-    /// The documents a writer of the vault opened at paths the head holds otherwise and has not committed: the first
-    /// edit of a file kept as bytes opens one. What is pushed to such a path joins the document where it reads as the
-    /// head does. A document that never read so, and a pushed file that is no text, have nothing to join: the push is
-    /// refused, for neither may hide the other.
+    /// The documents a writer of the vault opened for files the head holds as bytes and has not committed: the first
+    /// edit of such a file opens one. What is pushed to its path joins the document where it reads as the head does.
+    /// Anything else a writer left at a path of the head has nothing to join: bytes, a document that never read so, one
+    /// the pushed commits leave no room for. A push that reaches it is refused, for neither may hide the other.
     fn opened_over(
         &mut self,
         held: &BTreeMap<String, Entry>,
         bare: &Path,
         pushed: &[Pushed],
         act: &Act,
-    ) -> Woven<BTreeMap<String, (EntityId, Version)>> {
+    ) -> Woven<BTreeMap<String, Opened>> {
         let mut opened = BTreeMap::new();
         for (path, entry) in held {
-            let Some(file) = self
-                .file_at(path)
-                .filter(|file| entry.file() != Some(*file))
+            let Some(live) = self
+                .live()
+                .get(path)
+                .copied()
+                .filter(|live| !stands_as(live, entry))
             else {
                 continue;
             };
             let stands = TreeEntry {
                 mode: entry.mode(),
                 oid: self.blob_oid(entry, act)?,
+            };
+            let Live::Document { file, .. } = live else {
+                let same = |commit: &Pushed| commit.files.get(path) == Some(&stands);
+                if pushed.iter().all(same) {
+                    continue;
+                }
+                return Err(WeaveError::PathTaken(path.clone()));
             };
             let put: Vec<TreeEntry> = pushed
                 .iter()
@@ -359,15 +421,91 @@ impl CodeWeave {
             let texts = put
                 .iter()
                 .all(|put| text_of(put.mode, &blobs[&put.oid]).is_some());
-            match self.first_read_as(file, entry.hash())? {
-                Some(version) if texts => {
-                    opened.insert(path.clone(), (file, version));
+            // In place of a document of the head stands another file, whatever it once read as.
+            let version = match entry {
+                Entry::Bytes { .. } => self.first_read_as(file, entry.hash())?,
+                Entry::Document { .. } => None,
+            };
+            let has = |commit: &Pushed| commit.files.contains_key(path);
+            let comes_back = pushed.last().is_some_and(has) && !pushed.iter().all(has);
+            match version {
+                Some(version) if texts && self.keeps_opened(bare, path, entry, pushed)? => {
+                    let over = entry.clone();
+                    opened.insert(
+                        path.clone(),
+                        Opened {
+                            file,
+                            version,
+                            over,
+                        },
+                    );
                 }
-                _ if put.is_empty() => {}
+                None if put.is_empty() && !comes_back => {}
                 _ => return Err(WeaveError::PathTaken(path.clone())),
             }
         }
         Ok(opened)
+    }
+
+    /// Whether a push leaves room for the document a writer opened at `path` over the bytes `over`: its last commit
+    /// has the document, or no commit takes it and the path is free in the last. Asked before the first operation, by
+    /// following the file through the commits as [`CodeWeave::land_commit`] lands them. Where the parents of a merge
+    /// hold several files that could each be it, the answer is no.
+    fn keeps_opened(
+        &self,
+        bare: &Path,
+        path: &str,
+        over: &Entry,
+        pushed: &[Pushed],
+    ) -> Woven<bool> {
+        let (mut sides, mut joined) = (BTreeMap::<GitOid, Side<'_>>::new(), false);
+        for commit in pushed {
+            for parent in &commit.parents {
+                if sides.contains_key(parent) {
+                    continue;
+                }
+                let held = self
+                    .frontier_of(*parent)
+                    .ok_or(WeaveError::UnknownParent(*parent))?;
+                let entries = self.frontier(held)?.entries;
+                let entry = entries.get(path);
+                let files = git_object::list_tree(bare, *parent)?
+                    .into_iter()
+                    .filter_map(|(path, file)| Some((String::from_utf8(path).ok()?, file)))
+                    .collect();
+                let side = Side {
+                    files: Cow::Owned(files),
+                    kept: if entry == Some(over) {
+                        Kept::AsHeld
+                    } else {
+                        Kept::Nowhere
+                    },
+                    other: entry.and_then(Entry::file).is_some(),
+                };
+                sides.insert(*parent, side);
+            }
+            let parents: Vec<&Side<'_>> = commit.parents.iter().map(|oid| &sides[oid]).collect();
+            let Some(kept) = follow(bare, path, &commit.files, &parents)? else {
+                return Ok(false);
+            };
+            joined |= matches!(kept, Kept::At(_));
+            // Bytes the first parent holds stay bytes, unless another parent made them a document.
+            let as_before = parents
+                .first()
+                .is_some_and(|first| first.files.get(path) == commit.files.get(path))
+                && !parents.iter().any(|side| side.other);
+            let mut side = Side {
+                files: Cow::Borrowed(&commit.files),
+                kept,
+                other: false,
+            };
+            side.other = commit.files.contains_key(path) && !side.has_it(path, path) && !as_before;
+            sides.insert(commit.oid, side);
+        }
+        Ok(pushed.last().is_none_or(|last| {
+            let untouched = !joined && !last.files.contains_key(path);
+            sides[&last.oid].kept != Kept::Nowhere || untouched
+        }))
     }
 
     /// The earliest version of a document that reads as the bytes with this hash, from its opening on. (A long first
@@ -541,33 +679,39 @@ impl CodeWeave {
                 .chain(changed.iter().map(|(path, _)| (*path).clone())),
         );
         // A merge may keep one file at two paths. Its document stays at the path the first parent holds it at, or else
-        // at the first path that takes it, and the other path opens a document of its own.
+        // at the first path that takes it, and the other path opens a document of its own. One the vault opened stays
+        // where any parent has it, and only else is at the path it was opened for.
         touched.claimed = entries
             .iter()
             .filter_map(|(path, entry)| Some((entry.file()?, path.clone())))
             .collect();
-        for (path, _) in &changed {
-            if let Some((file, _)) = touched.opened.get(*path) {
-                touched
-                    .claimed
-                    .entry(*file)
-                    .or_insert_with(|| (*path).clone());
+        for (nth, side) in before.iter().enumerate() {
+            for (path, file) in &changed {
+                let Some(held) = side.get(*path).and_then(Entry::file) else {
+                    continue;
+                };
+                if nth > 0 && !touched.opened.values().any(|opened| opened.file == held) {
+                    continue;
+                }
+                let bytes = blobs
+                    .get(&file.oid)
+                    .ok_or(WeaveError::Unreadable("a pushed file"))?;
+                let sides = sides_at(&before, path, path);
+                if text_of(file.mode, bytes).is_some()
+                    && document_of(&sides, file.mode, file_hash(bytes)) == Some(held)
+                {
+                    touched
+                        .claimed
+                        .entry(held)
+                        .or_insert_with(|| (*path).clone());
+                }
             }
         }
-        for (path, file) in &changed {
-            let Some(held) = first.get(*path).and_then(Entry::file) else {
-                continue;
-            };
-            let bytes = blobs
-                .get(&file.oid)
-                .ok_or(WeaveError::Unreadable("a pushed file"))?;
-            let sides = sides_at(&before, path, path);
-            if text_of(file.mode, bytes).is_some()
-                && document_of(&sides, file.mode, file_hash(bytes)) == Some(held)
-            {
+        for (path, _) in &changed {
+            if let Some(file) = touched.opened_at(path, &before) {
                 touched
                     .claimed
-                    .entry(held)
+                    .entry(file)
                     .or_insert_with(|| (*path).clone());
             }
         }
@@ -625,12 +769,9 @@ impl CodeWeave {
         let same = sides
             .iter()
             .find(|entry| entry.hash() == hash && entry.mode() == file.mode);
-        // What a writer of the vault has open at this path is the file; then what the parents say; then what he has
-        // open where the file came from.
-        let open_at = |at: &str| {
-            let (file, _) = touched.opened.get(at)?;
-            free(*file).then_some(*file)
-        };
+        // What a writer of the vault has open over the bytes at this path is the file; then what the parents say; then
+        // what he has open where the file came from.
+        let open_at = |at: &str| touched.opened_at(at, before).filter(|file| free(*file));
         let document = open_at(path)
             .or_else(|| document_of(&sides, file.mode, hash))
             .or_else(|| open_at(from));
@@ -691,9 +832,9 @@ impl CodeWeave {
             }
         }
         // A document no commit holds yet is at no parent: the push is made on what it read where the head holds the file.
-        let opened = touched.opened.values().find(|(file, _)| *file == stands);
+        let opened = touched.opened.values().find(|opened| opened.file == stands);
         let base = match opened {
-            Some((_, at)) if causes.is_empty() => at.clone(),
+            Some(opened) if causes.is_empty() => opened.version.clone(),
             _ => Version::of(causes),
         };
         let version = self.edit_document(stands, &base, text, act)?;
@@ -749,8 +890,7 @@ impl CodeWeave {
         self.bytes_op(path, Some((mode, bytes)), from, act)
     }
 
-    /// Which added path is which gone one: first the same bytes, then the most lines kept. Two files that could each
-    /// be it are neither: a history is never given to the wrong file.
+    /// [`moved_paths`] of the files a parent held.
     fn renames(
         &mut self,
         gone: &[(&String, &Entry)],
@@ -758,9 +898,8 @@ impl CodeWeave {
         blobs: &BTreeMap<GitOid, Vec<u8>>,
         act: &Act,
     ) -> Woven<BTreeMap<String, String>> {
-        let mut pairs = BTreeMap::new();
         if gone.is_empty() || added.is_empty() {
-            return Ok(pairs);
+            return Ok(BTreeMap::new());
         }
         let mut olds = Vec::new();
         for (path, entry) in gone {
@@ -770,45 +909,156 @@ impl CodeWeave {
                 self.bytes_of(entry)?,
             ));
         }
-        let score = |old: &(&str, GitOid, Vec<u8>), new: &(&String, TreeEntry)| -> f64 {
-            let bytes = &blobs[&new.1.oid];
-            if old.2.is_empty() || bytes.is_empty() {
-                0.0
-            } else if old.1 == new.1.oid {
-                2.0
-            } else {
-                lines_kept(&old.2, bytes)
-            }
+        Ok(moved_paths(&olds, added, blobs))
+    }
+}
+
+/// Whether the vault stands at a path as the head holds it, but for what was typed in the same document.
+fn stands_as(live: &Live, entry: &Entry) -> bool {
+    match (live, entry) {
+        (Live::Document { file, .. }, Entry::Document { file: held, .. }) => file == held,
+        (Live::Bytes { hash, mode, .. }, Entry::Bytes { .. }) => {
+            *hash == entry.hash() && *mode == entry.mode()
+        }
+        _ => false,
+    }
+}
+
+/// Where a commit of `files` has the file that was opened at `path`, by what its `parents` have; see
+/// [`CodeWeave::keeps_opened`]. `None`: it cannot be said.
+fn follow(
+    bare: &Path,
+    path: &str,
+    files: &BTreeMap<String, TreeEntry>,
+    parents: &[&Side<'_>],
+) -> Woven<Option<Kept>> {
+    let read = |oids: BTreeSet<GitOid>| git_object::read_objects(bare, ObjectKind::Blob, &oids);
+    // Where a parent has the document, if that path is kept and no other parent's file is the one that stays there.
+    for (nth, side) in parents.iter().enumerate() {
+        let Kept::At(at) = &side.kept else {
+            continue;
         };
-        let table: Vec<Vec<f64>> = olds
+        let Some(file) = files.get(at) else {
+            continue;
+        };
+        let same = parents.iter().find(|side| side.files.get(at) == Some(file));
+        let stays = same.is_none_or(|side| side.has_it(at, path))
+            && parents[..nth]
+                .iter()
+                .all(|side| !side.files.contains_key(at) || side.has_it(at, path))
+            && (side.files.get(at) == Some(file)
+                || text_of(file.mode, &read(BTreeSet::from([file.oid]))?[&file.oid]).is_some());
+        return Ok(stays.then(|| side.kept.clone()));
+    }
+    // At its own path, over the bytes a parent still holds there.
+    if let Some(file) = files.get(path)
+        && parents.iter().any(|side| side.kept == Kept::AsHeld)
+    {
+        let untouched = parents
             .iter()
-            .map(|old| added.iter().map(|new| score(old, new)).collect())
-            .collect();
-        // The one best partner of each side, where it is one.
-        let best = |scores: &mut dyn Iterator<Item = f64>| -> Option<usize> {
-            let (mut at, mut top, mut tied) = (None, 0.0, false);
-            for (index, score) in scores
-                .enumerate()
-                .filter(|(_, score)| *score >= RENAME_KEEPS)
-            {
-                if score > top {
-                    (at, top, tied) = (Some(index), score, false);
-                } else if score == top {
-                    tied = true;
-                }
-            }
-            at.filter(|_| !tied)
-        };
-        for (row, old) in olds.iter().enumerate() {
-            let Some(column) = best(&mut table[row].iter().copied()) else {
-                continue;
-            };
-            if best(&mut table.iter().map(|scores| scores[column])) == Some(row) {
-                pairs.insert(added[column].0.clone(), old.0.to_owned());
+            .all(|side| side.kept == Kept::AsHeld && side.files.get(path) == Some(file));
+        return Ok(if untouched {
+            Some(Kept::AsHeld)
+        } else if parents.iter().any(|side| side.other) {
+            None
+        } else {
+            Some(Kept::At(path.to_owned()))
+        });
+    }
+    // Moved from where the first parent has it, or gone.
+    let Some(first) = parents.first() else {
+        return Ok(Some(Kept::Nowhere));
+    };
+    if parents
+        .iter()
+        .any(|side| matches!(side.kept, Kept::At(_)) && side.kept != first.kept)
+    {
+        return Ok(None);
+    }
+    let from = match &first.kept {
+        Kept::AsHeld => path,
+        Kept::At(at) => at.as_str(),
+        Kept::Nowhere => return Ok(Some(Kept::Nowhere)),
+    };
+    let gone: Vec<(&String, &TreeEntry)> = first
+        .files
+        .iter()
+        .filter(|(at, _)| !files.contains_key(*at))
+        .collect();
+    let added: Vec<(&String, TreeEntry)> = files
+        .iter()
+        .filter(|(at, _)| !first.files.contains_key(*at))
+        .map(|(at, file)| (at, *file))
+        .collect();
+    let blobs = read(
+        gone.iter()
+            .map(|(_, file)| file.oid)
+            .chain(added.iter().map(|(_, file)| file.oid))
+            .collect(),
+    )?;
+    let olds: Vec<(&str, GitOid, &[u8])> = gone
+        .iter()
+        .map(|(at, file)| (at.as_str(), file.oid, blobs[&file.oid].as_slice()))
+        .collect();
+    let text = |at: &String| text_of(files[at].mode, &blobs[&files[at].oid]).is_some();
+    let Some((to, _)) = moved_paths(&olds, &added, &blobs)
+        .into_iter()
+        .find(|(to, was)| was == from && text(to))
+    else {
+        return Ok(Some(Kept::Nowhere));
+    };
+    let clear = parents[1..].iter().all(|side| {
+        !side.files.contains_key(&to) && (!side.files.contains_key(from) || side.has_it(from, path))
+    });
+    Ok(clear.then_some(Kept::At(to)))
+}
+
+/// Which added path is which gone one: first the same bytes, then the most lines kept. Two files that could each be it
+/// are neither: a history is never given to the wrong file.
+fn moved_paths<B: AsRef<[u8]>>(
+    gone: &[(&str, GitOid, B)],
+    added: &[(&String, TreeEntry)],
+    blobs: &BTreeMap<GitOid, Vec<u8>>,
+) -> BTreeMap<String, String> {
+    let score = |old: &(&str, GitOid, B), new: &(&String, TreeEntry)| -> f64 {
+        let (held, bytes) = (old.2.as_ref(), &blobs[&new.1.oid]);
+        if held.is_empty() || bytes.is_empty() {
+            0.0
+        } else if old.1 == new.1.oid {
+            2.0
+        } else {
+            lines_kept(held, bytes)
+        }
+    };
+    let table: Vec<Vec<f64>> = gone
+        .iter()
+        .map(|old| added.iter().map(|new| score(old, new)).collect())
+        .collect();
+    // The one best partner of each side, where it is one.
+    let best = |scores: &mut dyn Iterator<Item = f64>| -> Option<usize> {
+        let (mut at, mut top, mut tied) = (None, 0.0, false);
+        for (index, score) in scores
+            .enumerate()
+            .filter(|(_, score)| *score >= RENAME_KEEPS)
+        {
+            if score > top {
+                (at, top, tied) = (Some(index), score, false);
+            } else if score == top {
+                tied = true;
             }
         }
-        Ok(pairs)
+        at.filter(|_| !tied)
+    };
+    let mut pairs = BTreeMap::new();
+    for (row, old) in gone.iter().enumerate() {
+        let Some(column) = best(&mut table[row].iter().copied()) else {
+            continue;
+        };
+        if best(&mut table.iter().map(|scores| scores[column])) == Some(row) {
+            pairs.insert(added[column].0.clone(), old.0.to_owned());
+        }
     }
+    pairs
 }
 
 /// What each parent holds at `path`, or else where the file came from.
