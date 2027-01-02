@@ -418,7 +418,7 @@ proptest! {
 
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.10.0 77fcb3d4b5c7efc2c6a42850ad47f8d8c5e4d9294d3bbae35088041a9e9a18f1");
+    declaration_pin::holds(&[crate::declaration()], "0.11.0 311ea861e54aafdc592549e1257e34a2946cf1bae03eb0846b0b4b3556f7ca9e");
 }
 
 #[path = "../../declaration_pin.rs"]
