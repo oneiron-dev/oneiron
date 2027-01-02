@@ -342,6 +342,36 @@ fn program_results_expose_outcomes_without_stdout_or_commands() {
         );
         assert!(door.calls_to("program.stop").is_empty());
     }
+
+    let mut not_started = run("work");
+    not_started["program.receipts"]["result"]["output"][0] = json!({
+        "work":"work","receipt":"0111","who":id(1),"number":1,"state":"Ended","exit":null,
+        "millis":0,"seconds":0,"reads":"not started","not_started":"gate.send_failed",
+        "printed":false,"passed":false,
+    });
+    let (door, result, cancel) = poll_and_cancel(&task, not_started);
+    assert_eq!(result["lastUpdatedAt"], result["createdAt"]);
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["error"]["code"], -32603);
+    assert!(result.get("result").is_none());
+    assert_eq!(
+        cancel["error"],
+        json!({
+            "code":-32602,"message":"cannot cancel task: program run has already ended"
+        })
+    );
+    assert!(door.calls_to("program.stop").is_empty());
+
+    let cut = super::detailed_task(
+        &task,
+        &super::parse_outcome(&json!({"state":"Cut"}), "work", "0111").unwrap(),
+        1_000,
+        1_000,
+        None,
+    );
+    assert_eq!(cut["status"], "failed");
+    assert_eq!(cut["error"]["code"], -32603);
+    assert!(cut.get("result").is_none());
 }
 
 fn builder(state: Value) -> Value {
