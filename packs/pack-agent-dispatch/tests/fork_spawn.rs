@@ -10,6 +10,8 @@ mod context;
 mod definitions;
 #[path = "fork_spawn/kagebunshin.rs"]
 mod kagebunshin;
+#[path = "fork_spawn/saved_apart.rs"]
+mod saved_apart;
 #[path = "runs/seat.rs"]
 pub mod seat;
 #[path = "fork_spawn/substitution.rs"]

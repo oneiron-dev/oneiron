@@ -772,11 +772,11 @@ impl Reads<'_> {
     // Both power selection and the eventual save must validate the named base
     // even when the patch follows the newest version at launch.
     fn template(&self, change: &Patch) -> Result<(Base, Vec<Link>), Refusal> {
-        let exact = match change.base {
-            Some(base) => self.stands(&base.definition)?.exact(base.version),
-            None => self.own_version()?,
+        let named = match change.base {
+            Some(base) => self.labelled(&base)?,
+            None => self.version(&self.own_version()?)?,
         };
-        let named = self.version(&exact)?;
+        let exact = named.exact.clone();
         let pin = change.pin;
         let leaf = if pin {
             named

@@ -211,6 +211,11 @@ output, an import), and a fetched definition is `Source::Imported`.
   saved last: no arrival decides. What has to stay what it was is not read by a label: a fork and a pin keep the cut they
   were made at, a `made` row the cuts and the digest the agent was admitted with, and a recorded run is read back at the
   cuts that give the digest the Gate recorded.
+- AN AGENT THAT HOLDS ITS DEFINITION BY THE BINDING ALONE (bound at the vault, with its powers at one project) is given
+  the cuts its `made` row keeps and nothing else of the document. The Gate holds to that at the door to Memory
+  (`core-gate-read`, `view/own_definition.rs`): the document as it stands, a save made beside its own under one number
+  and a later save are not shown. So every read answers it that cut, the one that names no version too, and `Cuts`
+  tells it of its own save alone. Who may read the document in Memory reads all of it, as before.
 - TWO SAVES OF ONE VERSION on two machines are joined entry by entry, and inside one entry word by word: what either
   took out is out, what either put in is in. A list (models with their names, connectors, skills, verbs, places) is one
   value: one of the two stands, on every machine the same one, and the save that joins them can be saved over again.

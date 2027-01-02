@@ -2,7 +2,9 @@
 //! A definition may also be read from an enclosing place, but only through the call's view.
 
 use super::admit::made_key;
-use super::document::{self, Exact, Sheet, VersionRow, document_key, labels_id, line_of, together};
+use super::document::{
+    self, Exact, Sheet, VersionRow, document_key, is_in, labels_id, line_of, together,
+};
 use super::projection::Fit;
 use super::resolve::content_of;
 use super::{
@@ -277,6 +279,40 @@ impl<'a> Reads<'a> {
         made.filter(|made| made.from == *version)
     }
 
+    /// Whether the call is given the document of a definition as it stands. An agent that holds it by its binding alone
+    /// is not: the Gate gives it the cuts it was made from and no other.
+    pub(super) fn is_live(&self, definition: &Id) -> bool {
+        self.document(definition, None).is_ok()
+    }
+
+    /// The exact version the caller is bound to under this label: of the definition it was made from, or, where its
+    /// binding alone gives it the document, of one that definition stands on.
+    pub(super) fn bound(&self, version: &VersionRef) -> Option<Exact> {
+        if let Some(made) = self.made_caller(version) {
+            return made.versions().pop();
+        }
+        if self.is_live(&version.definition) {
+            return None;
+        }
+        let caller = self.cx.actor.id;
+        self.made_rows(b"")
+            .filter(|(_, made)| made.made == caller)
+            .flat_map(|(_, made)| made.versions())
+            .find(|exact| exact.version == *version && exact.cut.is_some())
+    }
+
+    /// What a label stands for to this call: all that was saved under it, or for an agent that holds the definition by
+    /// its binding alone the one cut it is bound to.
+    pub(super) fn labelled(&self, version: &VersionRef) -> Result<Link, Refusal> {
+        let exact = self.stands(&version.definition)?.exact(version.version);
+        match self.version(&exact) {
+            Err(refusal) if refusal.word == words::NO_SUCH_DEFINITION && exact.cut.is_some() => {
+                self.version(&self.bound(version).ok_or(refusal)?)
+            }
+            read => read,
+        }
+    }
+
     /// What a label stands for: the version saved under it, after every version it takes its words from. An agent is
     /// given the versions it was made from as they were then, whatever has been saved under their labels since.
     pub(super) fn under_label(&self, version: &VersionRef, fit: Fit) -> Result<Vec<Link>, Refusal> {
@@ -287,8 +323,7 @@ impl<'a> Reads<'a> {
                 .map(|exact| self.version(exact))
                 .collect();
         }
-        let exact = self.stands(&version.definition)?.exact(version.version);
-        self.chain(self.version(&exact)?, fit)
+        self.chain(self.labelled(version)?, fit)
     }
 
     /// A definition as it stands, under its newest label. Two saves that did not know of each other are both in it.
@@ -306,15 +341,30 @@ impl<'a> Reads<'a> {
     fn current(&self, stands: &Stands, version: &VersionRef) -> Result<Link, Refusal> {
         let mut exact = stands.exact(version.version);
         // Where a later save is not shown to this call, the document as it stands says that save's words too: what is
-        // shown is then what stood under this label.
-        if exact.cut.is_none() || stands.newest() != version.version {
+        // shown is then what stood under this label, and to an agent made from it what it was made from. So it is
+        // where the Gate gives the document at the agent's own cuts alone: a save made beside its own is not in it.
+        let live = if exact.cut.is_none() {
+            None
+        } else if stands.newest() != version.version {
+            exact = self.bound(version).unwrap_or(exact);
+            None
+        } else {
+            match self.document(&version.definition, None) {
+                Ok(document) => Some(document),
+                Err(refusal) if refusal.word == words::NO_SUCH_DEFINITION => {
+                    exact = self.bound(version).ok_or(refusal)?;
+                    None
+                }
+                Err(refusal) => return Err(refusal),
+            }
+        };
+        let Some(document) = live else {
             let link = self.version(&exact)?;
             return Ok(Link {
                 followed: true,
                 ..link
             });
-        }
-        let document = self.document(&version.definition, None)?;
+        };
         let sheet = self.sheet(&document)?;
         exact.cut = Some(document.cut);
         Ok(Link {
@@ -324,11 +374,41 @@ impl<'a> Reads<'a> {
         })
     }
 
-    /// Who saved what stands under a label, and when: of several saves the last.
-    fn saved(&self, stands: &Stands, made: &VersionRef) -> Result<(Id, Moment), Refusal> {
-        let last = stands
-            .under(made.version)
-            .max_by_key(|save| (save.saved_at, save.act));
+    /// The definition as it stands, after every version it takes its words from. Where that is the cut the caller is
+    /// bound to and not the live document, each version before it is at the cut the caller is bound to as well.
+    fn standing(&self, stands: &Stands) -> Result<Vec<Link>, Refusal> {
+        let leaf = self.latest(stands)?;
+        let version = leaf.exact.version;
+        let bound = self.made_caller(&version).map(|made| made.versions());
+        let bound = bound.filter(|bound| {
+            leaf.exact.cut.is_some()
+                && bound.last() == Some(&leaf.exact)
+                && (stands.newest() != version.version || !self.is_live(&version.definition))
+        });
+        match bound {
+            Some(bound) => bound.iter().map(|exact| self.version(exact)).collect(),
+            None => self.chain(leaf, Fit::Rest),
+        }
+    }
+
+    /// Who saved what was read of a label, and when: of several saves the last. To an agent that is given the cut it
+    /// was made from, the save of that cut.
+    fn saved(&self, stands: &Stands, read: &Exact) -> Result<(Id, Moment), Refusal> {
+        let made = &read.version;
+        let when = |save: &&VersionRow| (save.saved_at, save.act);
+        let bound = self
+            .made_caller(made)
+            .and_then(|made| made.versions().pop());
+        let bound = bound
+            .filter(|bound| bound == read)
+            .and_then(|bound| bound.cut);
+        let of_the_bound = bound.and_then(|bound| {
+            let saves = stands.under(made.version);
+            saves
+                .filter(|save| is_in(&save.cut, &bound))
+                .max_by_key(when)
+        });
+        let last = of_the_bound.or_else(|| stands.under(made.version).max_by_key(when));
         if let Some(save) = last {
             return Ok((save.saved_by, save.saved_at));
         }
@@ -375,13 +455,13 @@ impl AgentDefinitionsBody {
         });
         let chain = match labelled {
             Some(version) => reads.under_label(&version, Fit::Rest)?,
-            None => reads.chain(reads.latest(&stands)?, Fit::Rest)?,
+            None => reads.standing(&stands)?,
         };
         let leaf = chain
             .last()
             .ok_or_else(|| no_such_definition(&definition))?;
         let made = leaf.exact.version;
-        let (saved_by, saved_at) = reads.saved(&stands, &made)?;
+        let (saved_by, saved_at) = reads.saved(&stands, &leaf.exact)?;
         // The seat as saved (none when the version names none), so a get, edit, save round trip pins no default; the
         // seat resolved with `agentdef.default_seat` is `agentdef.seat_of`'s answer alone.
         let fields = content_of(&chain, Fit::Rest)?.answered();

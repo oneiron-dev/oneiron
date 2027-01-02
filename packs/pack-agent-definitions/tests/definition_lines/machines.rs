@@ -7,14 +7,18 @@ use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_agent_definitions::definition_forms::{Patch, ResolveAnswer, ResolveInput, Resolved};
+use pack_agent_definitions::definition_forms::{
+    CutSeen, Patch, ResolveAnswer, ResolveInput, Resolved,
+};
 use pack_agent_definitions::forms::{
-    Admitted, Bound, Definition, DefinitionSeen, SwitchArgs, Switched, VersionRef,
+    Admitted, Bound, Definition, DefinitionSeen, GetArgs, SeatOf, SeatOfArgs, SwitchArgs, Switched,
+    VersionRef,
 };
 use pack_agent_definitions::rules::tree::Entry;
-use pack_agent_definitions::{verbs, version_key};
-use proofs_host::{LetIn, Vault};
+use pack_agent_definitions::{verbs, version_key, words};
+use proofs_host::{LetIn, Vault, refused};
 use serde::Serialize;
 
 fn peer(here: &mut Vault) -> Vault {
@@ -287,6 +291,261 @@ fn peer_edits_of_a_pinned_fork_keep_both_words_and_independent_metadata() {
             let third = save(&mut here, None, &entries(Some(next), fields, &expected)).made;
             here.exchange_with(&mut there);
             assert_eq!(inspect(&mut there, Some(&member), third).entries, expected);
+        }
+    }
+}
+
+/// A resident that is a member of one project and holds nothing above it, asking at that project.
+struct AtItsProject {
+    resident: LetIn,
+    project: Place,
+}
+
+impl AtItsProject {
+    fn of(v: &mut Vault, name: &str) -> AtItsProject {
+        let project = v.start_project(name, world());
+        let resident = v.let_in_agent("Resident", Some(project));
+        AtItsProject { resident, project }
+    }
+
+    fn bound_to(&self, v: &mut Vault, made: VersionRef) {
+        let bound = bind(self.resident.person.0, made);
+        let bound = v.owner_answer(verbs::BIND, &bound, home());
+        v.done_or_confirmed(bound, &verbs::BIND);
+    }
+
+    fn get(&self, v: &mut Vault, definition: Id, version: Option<u32>) -> DefinitionSeen {
+        let args = GetArgs {
+            definition,
+            version,
+        };
+        v.done_by(Some(self.resident.key), verbs::GET, &args, self.project)
+    }
+
+    fn ask(&self, v: &mut Vault, question: &ResolveInput) -> ResolveAnswer {
+        v.done_by(
+            Some(self.resident.key),
+            verbs::RESOLVE,
+            question,
+            self.project,
+        )
+    }
+
+    fn resolved(&self, v: &mut Vault, question: &ResolveInput) -> Resolved {
+        match self.ask(v, question) {
+            ResolveAnswer::Resolved(Some(resolved)) => resolved,
+            other => panic!("{question:?} resolves: {other:?}"),
+        }
+    }
+
+    fn cuts(&self, v: &mut Vault, version: VersionRef) -> Vec<CutSeen> {
+        match self.ask(v, &ResolveInput::Cuts { version }) {
+            ResolveAnswer::Cuts(cuts) => cuts,
+            other => panic!("the cuts of a label: {other:?}"),
+        }
+    }
+
+    fn is_shown_nothing(&self, v: &mut Vault, question: &ResolveInput) {
+        let answer = v.call_as(&self.resident.key, verbs::RESOLVE, question, self.project);
+        assert_eq!(
+            refused(answer).word,
+            words::NO_SUCH_DEFINITION,
+            "{question:?}"
+        );
+    }
+}
+
+fn select(own: VersionRef, one_shot: Option<Patch>) -> ResolveInput {
+    ResolveInput::Select {
+        own,
+        kind: "solo".into(),
+        template: None,
+        one_shot,
+    }
+}
+
+fn following(base: VersionRef) -> Patch {
+    Patch {
+        base: Some(base),
+        pin: false,
+        ..Patch::default()
+    }
+}
+
+fn all_cuts(v: &mut Vault, who: &LetIn, version: VersionRef) -> Vec<CutSeen> {
+    match ask(v, Some(who), &ResolveInput::Cuts { version }) {
+        ResolveAnswer::Cuts(cuts) => cuts,
+        other => panic!("the cuts of a label: {other:?}"),
+    }
+}
+
+#[test]
+fn a_resident_with_its_project_alone_is_given_its_own_save_and_none_made_beside_or_after_it() {
+    let mut here = vault();
+    let agent = member(&mut here, "Rewriter");
+    let person = here.let_in("a member", Some(home()));
+    let bound = AtItsProject::of(&mut here, "Shore");
+    let mut said = heron_counter();
+    said.seat = Some(Name::new("loop"));
+    let first = save(&mut here, None, &entries(None, said.clone(), &at_first())).made;
+    let definition = first.definition;
+    let mut there = peer(&mut here);
+
+    let [once, north] = at_first();
+    let south = entry("where", "at the south shore");
+    let twice = entry("how", "count them twice");
+    let ours = [once, south.clone()];
+    let mut elsewhere = said.clone();
+    elsewhere.seat = Some(Name::new("another"));
+    elsewhere.name = "Their counter".into();
+    let theirs = entries(Some(first), elsewhere, &[twice.clone(), north]);
+    let second = entries(Some(first), said.clone(), &ours);
+    let second = save(&mut here, Some(&agent), &second).made;
+    assert_eq!(save(&mut there, Some(&person), &theirs).made, second);
+    bound.bound_to(&mut here, second);
+    let alone = bound.get(&mut here, definition, None);
+    let words = "count them once\nat the south shore";
+    assert_eq!(alone.fields.instructions, words);
+    assert_eq!(alone.saved_by, agent.person.0);
+    here.exchange_with(&mut there);
+
+    let is_ours = |v: &mut Vault, newest: u32| {
+        for version in [None, Some(second.version)] {
+            let got = bound.get(v, definition, version);
+            // Whether the definition is on is told of it whole: a save beside that gives it another seat stops it.
+            let now = DefinitionSeen {
+                newest,
+                on: got.on,
+                ..alone.clone()
+            };
+            assert_eq!(got, now);
+        }
+        let agent = bound.resident.person.0;
+        let who = Some(bound.resident.key);
+        let seat: SeatOf = v.done_by(who, verbs::SEAT_OF, &SeatOfArgs { agent }, bound.project);
+        assert_eq!((seat.version, seat.seat), (2, Name::new("loop")));
+
+        let own = bound.cuts(v, second);
+        let all = all_cuts(v, &person, second);
+        assert_eq!((own.len(), all.len()), (1, 2));
+        assert_eq!(own[0].saved_by, alone.saved_by);
+        let cut = own[0].cut.clone();
+        let beside = all.into_iter().find(|saved| saved.cut != cut).unwrap().cut;
+        for question in [
+            ResolveInput::Inspect { version: second },
+            ResolveInput::InspectCut {
+                version: second,
+                cut: cut.clone(),
+            },
+            select(second, None),
+            select(second, Some(following(second))),
+        ] {
+            let read = bound.resolved(v, &question);
+            assert_eq!(read.entries, ours, "{question:?}");
+            assert_eq!(read.fields, alone.fields, "{question:?}");
+        }
+        let blocks = |cut| ResolveInput::Blocks {
+            version: second,
+            cut,
+        };
+        let whole = bound.ask(v, &blocks(None));
+        assert_eq!(whole, bound.ask(v, &blocks(Some(cut.clone()))));
+        assert!(!format!("{whole:?}").contains("twice"));
+        bound.is_shown_nothing(v, &blocks(Some(beside.clone())));
+        // Half of its own cut is no cut of its own.
+        let mut mixed = [cut.clone(), cut];
+        mixed[0].at.text = beside.at.text.clone();
+        mixed[1].at.layout = beside.at.layout.clone();
+        let mixed = mixed.into_iter().filter(|mixed| *mixed != own[0].cut);
+        for cut in mixed.chain([beside]) {
+            bound.is_shown_nothing(
+                v,
+                &ResolveInput::InspectCut {
+                    version: second,
+                    cut,
+                },
+            );
+        }
+    };
+    for v in [&mut here, &mut there] {
+        is_ours(v, 2);
+        // Who reads at the vault reads both together, as before.
+        let now = get(v, Some(&person), definition, None);
+        assert_eq!(
+            now.fields.instructions,
+            "count them twice\nat the south shore"
+        );
+    }
+
+    // And a later version, saved on what both said.
+    let third = [twice, entry("where", "at the south shore, at dawn")];
+    let third = entries(Some(second), said, &third);
+    let third = save(&mut there, Some(&person), &third).made;
+    assert_eq!(third.version, 3);
+    here.exchange_with(&mut there);
+    for v in [&mut here, &mut there] {
+        is_ours(v, 3);
+        bound.is_shown_nothing(v, &ResolveInput::Inspect { version: third });
+        bound.is_shown_nothing(v, &ResolveInput::Cuts { version: third });
+        let now = get(v, Some(&person), definition, None);
+        assert_eq!(now.made, third);
+    }
+}
+
+#[test]
+fn a_resident_of_a_fork_is_given_what_the_fork_stood_on_when_it_was_bound() {
+    for pin in [true, false] {
+        let mut here = vault();
+        let person = here.let_in("a member", Some(home()));
+        let bound = AtItsProject::of(&mut here, "Shore");
+        let base = save(
+            &mut here,
+            None,
+            &entries(None, heron_counter(), &at_first()),
+        )
+        .made;
+        let patch = Patch {
+            pin,
+            ..following(base)
+        };
+        let fork = save(&mut here, None, &partial(None, "Forked counter", patch)).made;
+        let mut there = peer(&mut here);
+
+        let [once, north] = at_first();
+        let twice = entry("how", "count them twice");
+        let south = entry("where", "at the south shore");
+        let ours = entries(Some(base), heron_counter(), &[once, south]);
+        let theirs = entries(Some(base), heron_counter(), &[twice, north]);
+        let next = save(&mut here, None, &ours).made;
+        assert_eq!(save(&mut there, Some(&person), &theirs).made, next);
+        bound.bound_to(&mut here, fork);
+        let stood = if pin {
+            "count them once\nat the north shore"
+        } else {
+            "count them once\nat the south shore"
+        };
+        here.exchange_with(&mut there);
+        for v in [&mut here, &mut there] {
+            for version in [None, Some(fork.version)] {
+                let got = bound.get(v, fork.definition, version);
+                assert_eq!(got.fields.instructions, stood, "{pin} {version:?}");
+            }
+            let base = if pin { base } else { next };
+            let questions = [
+                select(fork, None),
+                select(fork, Some(following(fork))),
+                select(fork, Some(following(base))),
+                ResolveInput::Inspect { version: fork },
+                ResolveInput::Inspect { version: base },
+            ];
+            for question in questions.into_iter().take(if pin { 4 } else { 5 }) {
+                let read = bound.resolved(v, &question);
+                assert_eq!(read.fields.instructions, stood, "{pin} {question:?}");
+            }
+            assert_eq!(bound.cuts(v, base).len(), 1);
+            let now = get(v, Some(&person), fork.definition, None);
+            let together = "count them twice\nat the south shore";
+            assert_eq!(now.fields.instructions, if pin { stood } else { together });
         }
     }
 }

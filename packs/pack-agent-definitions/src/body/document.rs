@@ -126,6 +126,14 @@ pub(super) fn together<'c>(cuts: impl IntoIterator<Item = &'c Cut>) -> Option<Cu
     }))
 }
 
+/// Whether `cut` is `whole`, or one of the cuts that [`together`] made `whole` of.
+pub(super) fn is_in(cut: &Cut, whole: &Cut) -> bool {
+    let all = |one: &Version, of: &Version| one.heads.iter().all(|head| of.heads.contains(head));
+    cut.line == whole.line
+        && all(&cut.at.layout, &whole.at.layout)
+        && all(&cut.at.text, &whole.at.text)
+}
+
 // ---------------------------------------------------------------------------------------------
 // What a document says
 // ---------------------------------------------------------------------------------------------
