@@ -1495,12 +1495,17 @@ mod tests {
             Vec::<()>::new(),
             Vec::<()>::new(),
             vec![project],
+            BTreeMap::<String, Vec<Id>>::new(),
         ))
         .unwrap();
         assert_eq!(
             forms.rpc_result_value(&LIST, &empty),
             Some(json!({
-                "endpoint":null,"connections":[],"requests":[],"locked":[project]
+                "endpoint": null,
+                "connections": [],
+                "requests": [],
+                "locked": [project],
+                "resident_projects": {}
             }))
         );
     }

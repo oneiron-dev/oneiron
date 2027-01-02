@@ -533,3 +533,483 @@ fn duplicate_subjects_disable_both_seats_even_when_their_projects_differ() {
     let token = token(&live.connection, &first, Event::Use);
     assert_refused(&mut vault, BRIDGE, token);
 }
+
+mod autosupersede_and_resident_tiles_tests {
+    use super::*;
+    use crate::core_body::part_a::project::{DRAFT_REVISION, REVISE, Revised};
+    use core_project::Revision;
+
+    fn begin_for(ticket: &str, client_id: &str, redirect_uri: &str, seats: &[Seat]) -> Change {
+        Change::Begin(Incoming {
+            registration: registration(seats),
+            ticket: ticket.into(),
+            client: format!("client {client_id}"),
+            client_id: client_id.into(),
+            redirect_uri: redirect_uri.into(),
+            redirect_host: "example.test".into(),
+            scope: "mcp".into(),
+        })
+    }
+
+    fn ask_waiting(bench: &Bench, request: &Request) -> bool {
+        ck::read_ask(&bench.view(), ck::AskId(request.ask.unwrap()))
+            .unwrap()
+            .0
+            .state
+            .is_waiting()
+    }
+
+    fn request_for<'a>(listing: &'a Listing, client_id: &str, redirect_uri: &str) -> &'a Request {
+        listing
+            .requests
+            .iter()
+            .find(|r| r.client_id == client_id && r.redirect_uri == redirect_uri)
+            .expect("expected matching waiting request")
+    }
+
+    fn resident_key(tag: u8) -> core_secret::PublicKey {
+        let mut stored = [tag; 33];
+        stored[0] = core_secret::SIGNATURE_FORMAT;
+        core_secret::PublicKey::from_stored(&stored).unwrap()
+    }
+
+    #[test]
+    fn autosupersede_approve_closes_stale_waiting_for_same_client_only() {
+        let mut f = Fixture::new();
+        let seats = [f.seat.clone()];
+
+        // An already-Approved request for client-a must stay untouched when a later
+        // request for client-a is approved.
+        f.call(
+            BRIDGE,
+            begin_for("a-prev", "client-a", "https://a.test/prev", &seats),
+        )
+        .unwrap();
+        let prev = request_for(&f.list(), "client-a", "https://a.test/prev").clone();
+        let prev_link = f.approve(&prev, f.user.id, f.project).unwrap();
+
+        // Two Waiting requests for client-a with different redirect_uris + one Waiting for client-b.
+        f.call(
+            BRIDGE,
+            begin_for("a-1", "client-a", "https://a.test/cb1", &seats),
+        )
+        .unwrap();
+        f.call(
+            BRIDGE,
+            begin_for("a-2", "client-a", "https://a.test/cb2", &seats),
+        )
+        .unwrap();
+        f.call(
+            BRIDGE,
+            begin_for("b-1", "client-b", "https://b.test/cb", &seats),
+        )
+        .unwrap();
+
+        let before = f.list();
+        assert_eq!(before.requests.len(), 3);
+        let req_a1 = request_for(&before, "client-a", "https://a.test/cb1").clone();
+        let req_a2 = request_for(&before, "client-a", "https://a.test/cb2").clone();
+        let req_b1 = request_for(&before, "client-b", "https://b.test/cb").clone();
+        assert!(ask_waiting(&f.bench, &req_a1));
+        assert!(ask_waiting(&f.bench, &req_a2));
+        assert!(ask_waiting(&f.bench, &req_b1));
+
+        let link_a2 = f.approve(&req_a2, f.user.id, f.project).unwrap();
+
+        // Approving a-2 closes both a-2's ask and stale a-1's ask, while leaving b-1 open.
+        assert!(!ask_waiting(&f.bench, &req_a1));
+        assert!(!ask_waiting(&f.bench, &req_a2));
+        assert!(ask_waiting(&f.bench, &req_b1));
+
+        let after = f.list();
+        assert_eq!(after.requests.len(), 1);
+        assert_eq!(after.requests[0].request, req_b1.request);
+
+        // Superseded a-1 refuses APPROVE and DENY, reports ready, and finishes with connection: None.
+        assert_eq!(
+            f.approve(&req_a1, f.user.id, f.project)
+                .err()
+                .expect("expected refusal")
+                .word,
+            REFUSED
+        );
+        assert_eq!(
+            f.call(
+                DENY,
+                Deny {
+                    request: req_a1.request.clone(),
+                },
+            )
+            .unwrap_err()
+            .word,
+            REFUSED
+        );
+        let status_a1: Reply = decode(
+            &f.call(
+                STATUS,
+                Probe {
+                    ticket: Some("a-1".into()),
+                },
+            )
+            .unwrap(),
+        );
+        assert!(status_a1.ready);
+        let finished_a1 = f.finish("a-1", None).unwrap();
+        assert!(finished_a1.ready);
+        assert!(finished_a1.connection.is_none());
+
+        // Approved a-2 and already-Approved a-prev remain deliverable; client-b stays Waiting.
+        assert_eq!(
+            f.finish("a-2", None).unwrap().connection.as_ref(),
+            Some(&link_a2.connection)
+        );
+        assert_eq!(
+            f.finish("a-prev", None).unwrap().connection.as_ref(),
+            Some(&prev_link.connection)
+        );
+        let status_b1: Reply = decode(
+            &f.call(
+                STATUS,
+                Probe {
+                    ticket: Some("b-1".into()),
+                },
+            )
+            .unwrap(),
+        );
+        assert!(!status_b1.ready);
+        assert!(ask_waiting(&f.bench, &req_b1));
+        let link_b1 = f.approve(&req_b1, f.user.id, f.project).unwrap();
+        assert_eq!(
+            f.finish("b-1", None).unwrap().connection.as_ref(),
+            Some(&link_b1.connection)
+        );
+    }
+
+    #[test]
+    fn autosupersede_begin_closes_prior_waiting_for_same_client_and_redirect_only() {
+        let mut f = Fixture::new();
+        let seats = [f.seat.clone()];
+
+        // Already-Approved request for (client-a, cb1).
+        f.call(
+            BRIDGE,
+            begin_for("a-approved", "client-a", "https://a.test/cb1", &seats),
+        )
+        .unwrap();
+        let approved_req = request_for(&f.list(), "client-a", "https://a.test/cb1").clone();
+        let approved_link = f.approve(&approved_req, f.user.id, f.project).unwrap();
+
+        // Waiting requests: exact match (client-a, cb1), different redirect_uri (client-a, cb2),
+        // and different client_id (client-b, cb1).
+        f.call(
+            BRIDGE,
+            begin_for("a-cb1-old", "client-a", "https://a.test/cb1", &seats),
+        )
+        .unwrap();
+        f.call(
+            BRIDGE,
+            begin_for("a-cb2", "client-a", "https://a.test/cb2", &seats),
+        )
+        .unwrap();
+        f.call(
+            BRIDGE,
+            begin_for("b-cb1", "client-b", "https://a.test/cb1", &seats),
+        )
+        .unwrap();
+
+        let before = f.list();
+        assert_eq!(before.requests.len(), 3);
+        let old_req = request_for(&before, "client-a", "https://a.test/cb1").clone();
+        let diff_uri_req = request_for(&before, "client-a", "https://a.test/cb2").clone();
+        let diff_client_req = request_for(&before, "client-b", "https://a.test/cb1").clone();
+
+        // A rejected Begin (duplicate ticket) mutates nothing and does not supersede old_req.
+        assert_eq!(
+            f.call(
+                BRIDGE,
+                begin_for("a-cb1-old", "client-a", "https://a.test/cb1", &seats),
+            )
+            .unwrap_err()
+            .word,
+            REFUSED
+        );
+        assert!(ask_waiting(&f.bench, &old_req));
+        assert_eq!(f.list().requests.len(), 3);
+
+        // Fresh Begin for the same (client-a, cb1) supersedes old_req only.
+        f.call(
+            BRIDGE,
+            begin_for("a-cb1-new", "client-a", "https://a.test/cb1", &seats),
+        )
+        .unwrap();
+
+        assert!(!ask_waiting(&f.bench, &old_req));
+        assert!(ask_waiting(&f.bench, &diff_uri_req));
+        assert!(ask_waiting(&f.bench, &diff_client_req));
+
+        let after = f.list();
+        let ids: BTreeSet<&str> = after.requests.iter().map(|r| r.request.as_str()).collect();
+        assert_eq!(after.requests.len(), 3);
+        assert!(!ids.contains(old_req.request.as_str()));
+        assert!(ids.contains(diff_uri_req.request.as_str()));
+        assert!(ids.contains(diff_client_req.request.as_str()));
+        let new_req = request_for(&after, "client-a", "https://a.test/cb1");
+        assert_ne!(new_req.request, old_req.request);
+        assert!(ask_waiting(&f.bench, new_req));
+
+        // Superseded old_req refuses APPROVE/DENY and finishes with connection: None.
+        assert_eq!(
+            f.approve(&old_req, f.user.id, f.project)
+                .err()
+                .expect("expected refusal")
+                .word,
+            REFUSED
+        );
+        assert_eq!(
+            f.call(
+                DENY,
+                Deny {
+                    request: old_req.request.clone(),
+                },
+            )
+            .unwrap_err()
+            .word,
+            REFUSED
+        );
+        assert!(f.finish("a-cb1-old", None).unwrap().connection.is_none());
+
+        // Already-Approved request for the same (client-a, cb1) stays ready and deliverable.
+        let status_approved: Reply = decode(
+            &f.call(
+                STATUS,
+                Probe {
+                    ticket: Some("a-approved".into()),
+                },
+            )
+            .unwrap(),
+        );
+        assert!(status_approved.ready);
+        assert_eq!(
+            f.finish("a-approved", None).unwrap().connection.as_ref(),
+            Some(&approved_link.connection)
+        );
+    }
+
+    #[test]
+    fn per_resident_project_eligibility_tracks_list_begin_and_revocation() {
+        let (mut b, owner, root) = Bench::with_project_root();
+        let resident_a = b.person("resident-a", PersonKind::Agent);
+        let resident_b = b.person("resident-b", PersonKind::Agent);
+        let key_a = resident_key(1);
+        let key_b = resident_key(2);
+        b.folded.people.bind_key(PersonId(resident_a.id), key_a);
+        b.folded.people.bind_key(PersonId(resident_b.id), key_b);
+
+        let project_a = b.start_project(owner, root, "project-a", &[PersonId(resident_a.id)]);
+        let project_b = b.start_project(owner, root, "project-b", &[PersonId(resident_b.id)]);
+        let project_priv = b.start_project(
+            owner,
+            root,
+            "project-priv",
+            &[PersonId(resident_a.id), PersonId(resident_b.id)],
+        );
+        let set_private = |b: &mut Bench, project: Id| {
+            let (row, mut body) = read_entity(&b.view(), &EntityId(project)).unwrap();
+            body.level = level::PRIVATE;
+            let entity = RowKey::by_id(core_rows::memory::TABLE_ENTITY, project);
+            b.apply(
+                owner.id,
+                Batch::new().put(Draft::of(entity, row.kind, row.place, &body)),
+            )
+            .unwrap();
+        };
+        set_private(&mut b, project_priv.0);
+
+        let seat_a = Seat {
+            subject: "seat-a".into(),
+            key: key_a.id(),
+            place: world(),
+        };
+        let seat_b = Seat {
+            subject: "seat-b".into(),
+            key: key_b.id(),
+            place: world(),
+        };
+        let seats = [seat_a.clone(), seat_b.clone()];
+
+        let reply: Reply = decode(
+            &b.call(
+                &BRIDGE,
+                owner,
+                world(),
+                &begin_for("tiles-1", "client-a", "https://a.test/cb", &seats),
+            )
+            .unwrap(),
+        );
+        let locked_in_reply: BTreeSet<Id> = reply
+            .projects
+            .iter()
+            .filter(|t| t.locked)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(locked_in_reply, BTreeSet::from([root.0, project_priv.0]));
+        assert_eq!(reply.residents.len(), 2);
+        assert_eq!(reply.residents[0].subject, "seat-a");
+        assert_eq!(reply.residents[0].projects, vec![project_a.0]);
+        assert_eq!(reply.residents[1].subject, "seat-b");
+        assert_eq!(reply.residents[1].projects, vec![project_b.0]);
+        for r in &reply.residents {
+            assert!(r.projects.iter().all(|id| !locked_in_reply.contains(id)));
+        }
+
+        let listing: Listing = decode(&b.call(&LIST, owner, world(), &()).unwrap());
+        let locked_set: BTreeSet<Id> = listing.locked.iter().copied().collect();
+        assert_eq!(locked_set, BTreeSet::from([root.0, project_priv.0]));
+        assert_eq!(
+            listing.resident_projects,
+            BTreeMap::from([
+                (resident_a.id.to_hex(), vec![project_a.0]),
+                (resident_b.id.to_hex(), vec![project_b.0]),
+            ])
+        );
+
+        // Multiple seats for the same resident deduplicate in Listing.resident_projects.
+        let seat_a_project = Seat {
+            subject: "seat-a-project".into(),
+            key: key_a.id(),
+            place: Place {
+                project: Axis::One(project_a.0),
+                ..world()
+            },
+        };
+        let multi_seats = [seat_a.clone(), seat_a_project, seat_b.clone()];
+        let multi_reply: Reply = decode(
+            &b.call(
+                &BRIDGE,
+                owner,
+                world(),
+                &begin_for("tiles-dup", "client-a", "https://a.test/cb", &multi_seats),
+            )
+            .unwrap(),
+        );
+        assert_eq!(multi_reply.residents.len(), 3);
+        assert_eq!(multi_reply.residents[0].projects, vec![project_a.0]);
+        assert_eq!(multi_reply.residents[1].projects, vec![project_a.0]);
+        assert_eq!(multi_reply.residents[2].projects, vec![project_b.0]);
+        let multi_listing: Listing = decode(&b.call(&LIST, owner, world(), &()).unwrap());
+        assert_eq!(
+            multi_listing.resident_projects,
+            BTreeMap::from([
+                (resident_a.id.to_hex(), vec![project_a.0]),
+                (resident_b.id.to_hex(), vec![project_b.0]),
+            ])
+        );
+
+        // Revoke resident_a's access to project_a by removing it from the project's seats.
+        let mut next: Revision = b.ask(&DRAFT_REVISION, owner, world(), &project_a);
+        next.seats.members.retain(|m| *m != PersonId(resident_a.id));
+        let place_a = next.place;
+        b.call(&REVISE, owner, place_a, &Revised::Unsigned(next))
+            .unwrap();
+
+        let after_revoke_reply: Reply = decode(
+            &b.call(
+                &BRIDGE,
+                owner,
+                world(),
+                &begin_for("tiles-2", "client-a", "https://a.test/cb", &seats),
+            )
+            .unwrap(),
+        );
+        assert_eq!(after_revoke_reply.residents[0].projects, Vec::<Id>::new());
+        assert_eq!(after_revoke_reply.residents[1].projects, vec![project_b.0]);
+        let after_revoke_locked: BTreeSet<Id> = after_revoke_reply
+            .projects
+            .iter()
+            .filter(|t| t.locked)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(
+            after_revoke_locked,
+            BTreeSet::from([root.0, project_priv.0, project_a.0])
+        );
+        for r in &after_revoke_reply.residents {
+            assert!(
+                r.projects
+                    .iter()
+                    .all(|id| !after_revoke_locked.contains(id))
+            );
+        }
+
+        let after_revoke: Listing = decode(&b.call(&LIST, owner, world(), &()).unwrap());
+        assert_eq!(
+            after_revoke.locked.iter().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([root.0, project_priv.0, project_a.0])
+        );
+        assert_eq!(
+            after_revoke.resident_projects,
+            BTreeMap::from([
+                (resident_a.id.to_hex(), Vec::new()),
+                (resident_b.id.to_hex(), vec![project_b.0]),
+            ])
+        );
+
+        // Setting project_b to level::PRIVATE removes it from both Listing and Begin.
+        set_private(&mut b, project_b.0);
+        let after_private_reply: Reply = decode(
+            &b.call(
+                &BRIDGE,
+                owner,
+                world(),
+                &begin_for("tiles-3", "client-a", "https://a.test/cb", &seats),
+            )
+            .unwrap(),
+        );
+        assert!(after_private_reply.projects.iter().all(|t| t.locked));
+        assert!(
+            after_private_reply
+                .residents
+                .iter()
+                .all(|r| r.projects.is_empty())
+        );
+        let after_private: Listing = decode(&b.call(&LIST, owner, world(), &()).unwrap());
+        assert_eq!(
+            after_private
+                .locked
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([root.0, project_priv.0, project_a.0, project_b.0])
+        );
+        assert_eq!(
+            after_private.resident_projects,
+            BTreeMap::from([
+                (resident_a.id.to_hex(), Vec::new()),
+                (resident_b.id.to_hex(), Vec::new()),
+            ])
+        );
+    }
+
+    #[test]
+    fn per_resident_non_owner_list_returns_default_empty_resident_projects() {
+        let mut f = Fixture::new();
+        f.begin("non-owner-check");
+        let owner_listing = f.list();
+        assert_eq!(
+            owner_listing.resident_projects,
+            BTreeMap::from([(f.user.id.to_hex(), vec![f.project])])
+        );
+
+        let raw = f.bench.call(&LIST, f.user, world(), &()).unwrap();
+        assert_eq!(
+            raw.output,
+            postcard::to_allocvec(&Listing::default()).unwrap()
+        );
+        let decoded: Listing = decode(&raw);
+        assert!(decoded.endpoint.is_none());
+        assert!(decoded.connections.is_empty());
+        assert!(decoded.requests.is_empty());
+        assert!(decoded.locked.is_empty());
+        assert!(decoded.resident_projects.is_empty());
+    }
+}

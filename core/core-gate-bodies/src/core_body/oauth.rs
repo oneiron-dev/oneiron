@@ -19,7 +19,7 @@ use core_rows::memory::{EntityId, read_entity};
 use core_rows::scope::{Axis, Moment, Place, level};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const LIST: Name = Name::new("mcp.oauth.list");
 pub const APPROVE: Name = Name::new("mcp.oauth.approve");
@@ -156,6 +156,7 @@ struct Listing {
     connections: Vec<Connection>,
     requests: Vec<Request>,
     locked: Vec<Id>,
+    resident_projects: BTreeMap<String, Vec<Id>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +236,8 @@ struct Tile {
 struct Resident {
     subject: String,
     name: String,
+    #[serde(default)]
+    projects: Vec<Id>,
 }
 #[derive(Serialize, Deserialize)]
 struct Session {
@@ -434,6 +437,11 @@ fn permitted_places(
         .collect()
 }
 
+struct Eligibility<'a> {
+    held: Vec<(ProjectId, bool)>,
+    seats: Vec<(&'a Seat, Id, Vec<Id>)>,
+}
+
 impl Ledger {
     fn seat_by_subject(&self, subject: &str) -> Option<&Seat> {
         unique(self.seats.iter().filter(|s| s.subject == subject))
@@ -490,23 +498,23 @@ impl Ledger {
             .filter(|person| seen.insert(*person))
             .collect()
     }
-    fn tiles(&self, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Tile> {
-        let seats: Vec<_> = self.usable_seats(facts).collect();
-        core_project::read::held_projects(view)
-            .into_iter()
-            .map(|p| {
-                let locked = !seats
-                    .iter()
-                    .any(|&(seat, person)| permitted(view, facts, seat, person, p.0).is_some());
-                Tile {
-                    id: p.0,
-                    locked,
-                    name: core_project::read_project(view, p)
-                        .and_then(|seen| seen.name)
-                        .unwrap_or_default(),
+    fn eligibility<'a>(&'a self, view: &dyn View, facts: &CoreFacts<'_>) -> Eligibility<'a> {
+        let mut seats: Vec<(&Seat, Id, Vec<Id>)> = self
+            .usable_seats(facts)
+            .map(|(seat, person)| (seat, person, Vec::new()))
+            .collect();
+        let mut held = Vec::new();
+        for p in core_project::read::held_projects(view) {
+            let mut unlocked = false;
+            for (seat, person, projects) in &mut seats {
+                if permitted(view, facts, seat, *person, p.0).is_some() {
+                    unlocked = true;
+                    projects.push(p.0);
                 }
-            })
-            .collect()
+            }
+            held.push((p, !unlocked));
+        }
+        Eligibility { held, seats }
     }
     fn index(&self, connection: &str) -> Result<usize, Refusal> {
         self.sessions
@@ -636,23 +644,28 @@ impl Ledger {
             return Err(refused());
         }
         let (seat, _) = self.validate(view, facts, choice.person, &choice.projects, subject)?;
-        let batch = close(view, row, &here(cx, facts))?;
+        let here_ctx = here(cx, facts);
+        let batch = close(view, row, &here_ctx)?;
         let connection = cx.act.to_hex();
+        let approved_client_id = row.client_id.clone();
+        let resource = row.resource.clone();
+        let client = row.client.clone();
+        let host = self.pending[i].host.clone();
         // A sign-in always gets a fresh id. Reusing a signed-out id would resurrect old bearers.
         self.sessions.retain(|s| {
             !(s.row.state == State::SignedOut
                 && s.row.person == choice.person
-                && s.row.client_id == row.client_id
-                && s.resource == row.resource)
+                && s.row.client_id == approved_client_id
+                && s.resource == resource)
         });
         self.sessions.push(Session {
             seat,
-            resource: row.resource.clone(),
+            resource,
             row: Connection {
                 connection: connection.clone(),
-                client: row.client.clone(),
-                client_id: row.client_id.clone(),
-                redirect_host: Some(self.pending[i].host.clone()),
+                client,
+                client_id: approved_client_id.clone(),
+                redirect_host: Some(host),
                 person: choice.person,
                 projects: choice.projects,
                 length: choice.length,
@@ -664,7 +677,26 @@ impl Ledger {
             },
         });
         self.pending[i].decision = Decision::Approved(connection.clone());
-        Ok((Link { connection }, batch))
+        let superseded = self.supersede_waiting(view, &here_ctx, |j, p| {
+            j != i && p.row.client_id == approved_client_id
+        })?;
+        Ok((Link { connection }, batch.and(superseded)))
+    }
+
+    fn supersede_waiting(
+        &mut self,
+        view: &dyn View,
+        here_ctx: &ck::Here,
+        mut should_supersede: impl FnMut(usize, &Pending) -> bool,
+    ) -> Result<Batch, Refusal> {
+        let mut batch = Batch::new();
+        for (idx, p) in self.pending.iter_mut().enumerate() {
+            if matches!(p.decision, Decision::Waiting) && should_supersede(idx, p) {
+                batch = batch.and(close(view, &p.row, here_ctx)?);
+                p.decision = Decision::Denied;
+            }
+        }
+        Ok(batch)
     }
 
     fn token(
@@ -716,21 +748,27 @@ fn list(
         });
     }
     let (book, _) = load(cx, view, facts)?;
-    let locked = book
-        .tiles(view, facts)
+    let Eligibility { held, seats } = book.eligibility(view, facts);
+    let locked = held
         .into_iter()
-        .filter(|t| t.locked)
-        .map(|t| t.id)
+        .filter_map(|(p, locked)| locked.then_some(p.0))
         .collect();
-    let residents = book.residents(facts);
+    let mut resident_sets: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+    for (_, person, projects) in seats {
+        resident_sets.entry(person).or_default().extend(projects);
+    }
     let requests = book
         .pending
         .into_iter()
         .filter(|p| matches!(p.decision, Decision::Waiting) && p.row.ends_at > cx.at.0)
         .map(|mut p| {
-            p.row.residents.retain(|id| residents.contains(id));
+            p.row.residents.retain(|id| resident_sets.contains_key(id));
             p.row
         })
+        .collect();
+    let resident_projects = resident_sets
+        .into_iter()
+        .map(|(person, projects)| (person.to_hex(), projects.into_iter().collect()))
         .collect();
     let connections = book
         .sessions
@@ -748,6 +786,7 @@ fn list(
             requests,
             connections,
             locked,
+            resident_projects,
         }),
         ..CoreAnswer::default()
     })
@@ -926,15 +965,30 @@ fn change(
             let person = *residents.first().ok_or_else(refused)?;
             let end = now.saturating_add(WAIT_MS);
             let (ask, batch) = post(cx, view, facts, person, end)?;
-            side = batch;
-            reply.projects = book.tiles(view, facts);
-            for (seat, id) in book.usable_seats(facts) {
+            let here_ctx = here(cx, facts);
+            let superseded = book.supersede_waiting(view, &here_ctx, |_, p| {
+                p.row.client_id == a.client_id && p.row.redirect_uri == a.redirect_uri
+            })?;
+            side = batch.and(superseded);
+            let Eligibility { held, seats } = book.eligibility(view, facts);
+            reply.projects = held
+                .into_iter()
+                .map(|(p, locked)| Tile {
+                    id: p.0,
+                    locked,
+                    name: core_project::read_project(view, p)
+                        .and_then(|seen| seen.name)
+                        .unwrap_or_default(),
+                })
+                .collect();
+            for (seat, id, projects) in seats {
                 let name = (facts.person_labels_of)(&PersonId(id))
                     .and_then(|p| p.0)
                     .unwrap_or_default();
                 reply.residents.push(Resident {
                     subject: seat.subject.clone(),
                     name,
+                    projects,
                 });
             }
             book.pending.push(Pending {
