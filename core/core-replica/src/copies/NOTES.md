@@ -131,8 +131,9 @@ Every function is pure over a view and answers with values and batches; the call
   row made again on each machine, and a row that does not sync but must come back (Schedule's due rows: his ruling brings his
   schedules back live). Built: from the owner's own archive each kind follows its `FromOwnArchive` (so due rows come back and
   are rebased, and a `sync: install` Setting value would come back too; the report says `same_install`); into an empty place
-  from an image, every kind that stays on one machine stays out, as the brief says (due rows and custody rows included). The
-  declaration needs a class of its own for "a choice of one install".
+  from an image, every kind that stays on one machine stays out (custody rows included), except the due rows: a one-time
+  deadline is written once and no open arms it again, so an image that dropped them lost it for good. They land, are rebased
+  and wait for the join. The declaration needs a class of its own for "a choice of one install".
 - **replica-copies-12** "home machine is A, and A cannot be reached | pick another": with the home away nothing can prove the
   pick full against the home. Built: judged against the copy that writes the pick.
 - **replica-copies-13** A `Batch` carries no stamp, so a row brought back is stamped by the act that brings it; the first stamp

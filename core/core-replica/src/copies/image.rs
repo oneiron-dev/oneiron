@@ -1087,6 +1087,10 @@ fn policy_revision_stated(act: &SignedAct) -> Option<u64> {
 /// Lands a saved image into an empty place (step 3, 1.13, the second row): the image's rows
 /// without this machine's old id and without the choices of one install: a row whose kind stays
 /// on one machine does not come back (RP-16), and the copy is "restored, not joined" (RP-12).
+/// Schedule's due rows are the one exception: they do not sync, but they are work the vault owes and no
+/// other copy can make them again (a one-time deadline is written once), so they land and
+/// [`RestoreStep::Schedules`] rebases them. They keep the copy they were armed on, so none starts before the
+/// join (SC-5).
 /// Rows of kinds this machine does not know land untouched; the Store shows them to nobody.
 pub fn land_into_empty(
     view: &dyn WholeView,
@@ -1136,7 +1140,9 @@ pub fn land_into_empty(
             Some(d) if d.over_live == OverLive::NotImaged => {
                 count(&mut plan.report.made_again, &row.kind)
             }
-            Some(d) if !d.travels() => count(&mut plan.report.install_choices_left_out, &row.kind),
+            Some(d) if !d.travels() && row.kind != core_schedule::KIND_DUE => {
+                count(&mut plan.report.install_choices_left_out, &row.kind)
+            }
             Some(_) => plan.take(key, row, None),
         }
     }

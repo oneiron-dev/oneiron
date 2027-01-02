@@ -9,6 +9,7 @@ use crate::walk::paired::{compare,disk,hand_lane,interrupted_pack_work,land,offe
 use crate::walk::verbs::verbs;
 use crate::fold::{FoldOutcome, fold_run};
 
+mod restored_schedule;
 mod switch_drill;
 mod switch_signatures;
 

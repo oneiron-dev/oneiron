@@ -142,6 +142,12 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         Err(r) => pass.refuse(r),
     }
+    if gate.copy.joined && !had_joined {
+        match crate::open::after_join(gate, pass.times) {
+            Ok(armed) => armed.into_iter().for_each(|receipt| pass.receipt(receipt)),
+            Err(r) => pass.refuse(r),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

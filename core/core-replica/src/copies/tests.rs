@@ -528,6 +528,54 @@ fn image_with_blobs_respects_erase_and_delete_marks() {
 }
 
 #[test]
+fn an_image_into_an_empty_place_brings_the_repeating_job_and_the_pending_deadline_back() {
+    let s = source(); // `test.job`, every 1000 ms from moment 0, armed on the copy "source"
+    let mut wh = s.wh;
+    let once = core_decls::schedule::JobDecl::new(Name::new("test.once"), core_decls::schedule::When::PerArming);
+    let arming = core_schedule::Arming { now: Moment(0), place: place(), this_copy: id("source"), armed_by: None };
+    let (late, ahead) = (id("late"), id("ahead"));
+    for (subject, at) in [(late, 7_000), (ahead, 90_000)] {
+        let trigger = Some(core_schedule::Trigger::At(Moment(at)));
+        let armed = core_schedule::arm(&s.store.snapshot(), &once, Some(subject), trigger, &BTreeMap::new(), &arming).expect("arm");
+        apply(&mut wh, armed);
+    }
+    let before: BTreeMap<_, _> = s.store.snapshot().scan(&core_schedule::TABLE_DUE, b"").into_iter().collect();
+    assert_eq!(before.len(), 3);
+
+    let key = FileKey::generate();
+    let image = image_of(&s.store, &key);
+    let (target, mut twh) = new_store("target");
+    let (kinds, custody) = (kinds_here(), KeyCustody::default());
+    let now = Moment(10_000);
+    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now, by: id("owner"), zones: &core_schedule::NO_ZONE };
+    let restored = land_into_empty(&target.snapshot(), &image, &key, &facts).expect("the image lands");
+    assert_eq!(restored.report.taken[&core_schedule::KIND_DUE], 3);
+    assert!(!restored.report.install_choices_left_out.contains_key(&core_schedule::KIND_DUE));
+    commit_image(&target, &mut twh, &restored);
+
+    let view = target.snapshot();
+    let after: BTreeMap<_, _> = view.scan(&core_schedule::TABLE_DUE, b"").into_iter().collect();
+    assert_eq!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+    let mut index = BTreeSet::new();
+    for (bytes, row) in &after {
+        let due = core_schedule::DueRow::from_row(row).expect("a due row");
+        let is_once = due.key().job == once.name;
+        assert_eq!(is_once, row.body == before[bytes].body, "a deadline stands byte for byte, also one that passed; a repeating job is rebased");
+        assert!(is_once || due.due_at() > now, "no missed run of a repeating job");
+        assert_eq!(due.armed_on(), id("source"), "it came with the image, so it waits for the join");
+        index.insert(due.key().index_key(due.due_at()).key);
+    }
+    let indexed: BTreeSet<_> = view.scan(&core_schedule::TABLE_DUE_INDEX, b"").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(indexed, index, "one index entry for each row, and no other");
+
+    let unjoined = core_schedule::ThisCopy { id: id("target"), joined: false };
+    assert!(core_schedule::due(&view, Moment(100_000), &unjoined).is_empty());
+    let joined = core_schedule::ThisCopy { id: id("target"), joined: true };
+    assert_eq!(core_schedule::due(&view, now, &joined).len(), 1, "the deadline that passed");
+    assert_eq!(core_schedule::due(&view, Moment(100_000), &joined).len(), 3);
+}
+
+#[test]
 fn a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refuses_the_whole() {
     const SUNDAY_0900_JST: u64 = 1_794_700_800_000;
     let (store, mut wh) = new_store("live");

@@ -16,7 +16,8 @@ It runs on a scratch vault it makes itself and throws away, never on a vault tha
   5. V1..V8 are checked: rooms visible at distinct places; one project; notes and tasks readable in every room;
      the corpus searchable by chunk; the repo bound with no host path anywhere; the whole migration run AGAIN
      changes no row of any table; and Drill A, the true rollback: the image restored into a fresh folder is the
-     vault as it was before the migration, table by table.
+     vault as it was before the migration, table by table, with everything that was scheduled still scheduled; and
+     once the Owner says that no other machine is left, a scheduled job fires there.
 
 Use: python3 -I tools/m3/rehearse_unified_oneiron_project.py --oneiron <built oneiron> [--scratch-parent /tmp] [--keep]
 (or M1_PROGRAM=<built oneiron>). It builds nothing. It prints what it does, a JSON report, and on success the line
@@ -73,6 +74,11 @@ MACHINE_RUN_STATE = CALL_LEDGER | {
     "schedule.due_index", "replica.brought_back", "replica.copy_state", "store.copy", "memory.index.order",
     "memory.index.order.row",
 }
+# What the packs of this vault schedule, one due row and one index entry each. A restore moves a repeating job's next
+# time past the restore, so the rows are counted here and their digests are not compared.
+SCHEDULED = ["import.rescan", "notes.age", "notes.tombstone.review"]
+RESCAN_EVERY = "import.rescan.every"     # the cadence of `import.rescan`: 300 000 ms until it is set
+RESCAN_FAST_MS = 2000
 # Tables that hold what was written. They must be among the ones compared, or the comparison proves nothing.
 WRITTEN = {"memory.entity", "project.revision", "vault.act", "gate.receipt_line"}
 
@@ -230,6 +236,14 @@ class Vault:
 
 def tables_of(count: dict) -> dict[str, tuple[int, str | None]]:
     return {row["table"]: (row["rows"], row.get("digest")) for row in count["tables"]}
+
+
+def rows_in(count: dict, table: str) -> int:
+    return tables_of(count).get(table, (0, None))[0]
+
+
+def scheduled(count: dict) -> dict[str, int]:
+    return {"schedule.due": rows_in(count, "schedule.due"), "schedule.due_index": rows_in(count, "schedule.due_index")}
 
 
 def table_drift(before: dict, after: dict) -> dict[str, list]:
@@ -758,6 +772,33 @@ def copy_keys(keys: Path, to: Path) -> int:
     return copied
 
 
+def fires_again(vault: Vault, pre_due: dict, restored_due: dict) -> dict:
+    """The restored vault joins as the one home, and a job that came with the image runs there.
+
+    `import.rescan` is the job that can be waited for: its cadence is a Setting, and a change of it arms the standing
+    row again. The other two are days away, so a try that is claimed after the change is the rescan's.
+    """
+    vault.call("replica.no_other_machine_left")
+    joined = vault.settled()
+    need(scheduled(joined) == pre_due, "the join changed what is scheduled", pre_due, scheduled(joined))
+    tries = rows_in(joined, "run.try")
+    need(tries == 0, "a job ran before its time came", tries)
+    vault.call("setting.set", {"key": RESCAN_EVERY, "place": "Vault", "value": {"Map": {"every_ms": {"Int": RESCAN_FAST_MS}}}})
+    began = time.time()
+    while True:
+        count = vault.whole_count()
+        fired = rows_in(count, "run.try") - tries
+        # Two tries: the second one shows that the first armed the job again.
+        if fired >= 2:
+            break
+        need(time.time() - began < 60, "no scheduled job ran on the restored home", scheduled(count), fired)
+        time.sleep(0.5)
+    need(scheduled(count) == pre_due, "a job that ran was not armed again", pre_due, scheduled(count))
+    return {"jobs": SCHEDULED, "rows_pre_image": pre_due, "rows_restored": restored_due, "rows_after_firing": scheduled(count),
+            "joined_by": "replica.no_other_machine_left", "fired": "import.rescan", "cadence_key": RESCAN_EVERY,
+            "cadence_ms": RESCAN_FAST_MS, "run_try_delta": fired, "seconds_to_two_firings": round(time.time() - began, 1)}
+
+
 # --------------------------------------------------------------------------------------------------------------
 
 def rehearse(oneiron: str, work: Path, report: dict) -> None:
@@ -806,6 +847,8 @@ def rehearse(oneiron: str, work: Path, report: dict) -> None:
         pre = {"commit": before["commit"], "image_seq": backup["seq"], "tables": tables_of(before),
                "rows": sum(rows for rows, _ in tables_of(before).values())}
         need(backup["seq"] == before["commit"], "the image is not of the commit that was counted", backup["seq"], before["commit"])
+        pre_due = scheduled(before)
+        need(set(pre_due.values()) == {len(SCHEDULED)}, "the vault does not schedule the jobs of its packs, each once", pre_due)
         report["pre_migration_image"] = {"seq": backup["seq"], "content": backup["content"], "bytes": backup["bytes"],
                                          "blobs": backup["blobs"], "key_files_copied": key_files, "taken_live": True,
                                          "tables": len(pre["tables"]), "rows": pre["rows"]}
@@ -872,6 +915,8 @@ def rehearse(oneiron: str, work: Path, report: dict) -> None:
         back = rollback.start()
         need(back["rooted"] is True and back["vault"] == status["vault"], "the restored vault is another vault", back)
         count = rollback.settled()
+        restored_due = scheduled(count)
+        need(restored_due == pre_due, "what was scheduled did not come back with the image", pre_due, restored_due)
         rolled = table_drift({"tables": [{"table": t, "rows": r, "digest": d} for t, (r, d) in pre["tables"].items()]}, count)
         written = {name: change for name, change in rolled.items() if name not in MACHINE_RUN_STATE}
         report["rollback_run_state_tables_that_differ"] = {
@@ -892,6 +937,8 @@ def rehearse(oneiron: str, work: Path, report: dict) -> None:
             "run_state_tables_that_differ": sorted(rolled),
             "old_projects_back": len(LEGACY), "unified_project_present": False, "corpus_sources_present": 0}
         say(f"  V8_drill_a_true_rollback: {json.dumps(checks['V8_drill_a_true_rollback'])}")
+        checks["V8_schedule_rearmed"] = fires_again(rollback, pre_due, restored_due)
+        say(f"  V8_schedule_rearmed: {json.dumps(checks['V8_schedule_rearmed'])}")
         rollback.stop()
         rollback = None
         # The drill took nothing from the migrated vault: it opens again as it was left.

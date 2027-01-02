@@ -977,18 +977,32 @@ fn machine_here(view: &dyn View, copy: &core_rows::replica::CopyState) -> Id {
 fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let copy = copy_state_here(&view);
-    let machine = machine_here(&view, &copy);
-    let folded = gate.with_mldsa87(|| {
-        fold_at_open(
-            &view,
-            &FoldContext {
-                tables: &gate.tables,
-                times,
-                machine,
-                copy: &copy,
-            },
-        )
-    })?;
+    let mut machine = machine_here(&view, &copy);
+    let fold_as = |gate: &Gate, machine| {
+        gate.with_mldsa87(|| {
+            fold_at_open(
+                &view,
+                &FoldContext {
+                    tables: &gate.tables,
+                    times,
+                    machine,
+                    copy: &copy,
+                },
+            )
+        })
+    };
+    let mut folded = fold_as(gate, machine)?;
+    if let Some(home) = restored_home(&view, &gate.keystore, &folded, &copy, machine) {
+        machine = home;
+        // The fold reads this machine's name only to say that its own key's copy has joined; until it has, the
+        // fold is the same under either name.
+        if copy.joined {
+            folded = fold_as(gate, machine)?;
+        }
+        // The open set these by the storage id, before the fold could say who this machine is.
+        commit::size_store(gate, machine);
+        commit::compress_store(gate, machine);
+    }
     let local = read_local(&view);
     gate.signing_key = signing_key_here(&gate.keystore, &folded, local.as_ref(), machine);
     gate.folded = std::sync::Arc::new(folded);
@@ -999,6 +1013,28 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     commit::sync_mldsa87_provider(gate, machine);
     gate.refresh_read_handle();
     Ok(())
+}
+
+/// The vault's home machine, where this is a copy brought back from an image that holds nothing of its own name
+/// (an image carries neither the local row nor the machine key's row, so `named` is the new storage id) and the
+/// keystore here holds the home's own key. The copy goes on as that machine, under its new storage id: what came
+/// with the image still waits for the join, which reads the storage id alone (SC-5). It holds after the join too,
+/// or the next open would forget it. A copy that pairs as a machine of its own has a local row, and this is `None`.
+fn restored_home(
+    view: &dyn View,
+    keystore: &Keystore,
+    folded: &Folded,
+    copy: &core_rows::replica::CopyState,
+    named: Id,
+) -> Option<Id> {
+    if named != copy.storage || read_local(view).is_some() || read_machine_key(view).is_some() {
+        return None;
+    }
+    core_replica::copies::copy_state_row(view)?;
+    let home = folded.machine.effective_home()?;
+    let key = folded.machine.record(&home)?.key;
+    let its_own = MachineId::of_key(&key) == home && keystore.holds(&KeyHandle(key.id()));
+    its_own.then_some(home.0)
 }
 
 /// The key this machine signs with, if the keystore here holds one: the key that roots the vault
@@ -1324,8 +1360,10 @@ pub(crate) fn grant_rows_missing(gate: &Gate) -> Batch {
 
 /// Open and receive use the effective home. Claiming a job at tick
 /// additionally requires that Replica's hand-over permits it (T13).
+/// A copy that has not joined arms nothing as the home: the rows that came with its image wait for the join, and a
+/// row armed here beside them would run before it.
 pub(crate) fn arms_as_home(gate: &Gate) -> bool {
-    gate.folded.machine.effective_home() == Some(MachineId(gate.machine))
+    gate.copy.joined && gate.folded.machine.effective_home() == Some(MachineId(gate.machine))
 }
 
 fn arm_installed_jobs(gate: &Gate, view: &dyn View, times: Times) -> Result<Batch, Refusal> {
@@ -1362,8 +1400,25 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
 
 fn home_without_pairing(gate: &Gate, view: &dyn View) -> bool {
     crate::tick::due::home_in_force(gate, view)
-        && read_local(view)
-            .is_some_and(|row| row.made_with != MadeWith::Joining && row.pairing.is_none())
+        && match read_local(view) {
+            Some(row) => row.made_with != MadeWith::Joining && row.pairing.is_none(),
+            // An image carries no local row. The Owner's word that no other machine is left stands for it.
+            None => core_replica::copies::joined_on_owners_word(view).is_some(),
+        }
+}
+
+/// What the open of a joined home does and the open of this copy could not, done once its join has landed: the
+/// reconnect fence of a home with no peer is lifted, and the jobs its image did not hold are armed.
+pub(crate) fn after_join(gate: &mut Gate, times: Times) -> Result<Option<Receipt>, Refusal> {
+    if read_local(&gate.store.snapshot()).is_none() {
+        if sole_local_copy(gate) {
+            after_restart(gate, times)?;
+            gate.finish_local_restart();
+        } else if clean_paired_home_reopen(gate) {
+            gate.finish_local_restart();
+        }
+    }
+    arm_jobs_here(gate, times)
 }
 
 /// Rooting alone adds no peer. Use the Home in force and every machine in the
