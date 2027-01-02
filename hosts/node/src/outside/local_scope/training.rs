@@ -768,10 +768,14 @@ fn copy_verified_readonly_at<'a>(
 /// Opens a kept checkpoint in `by-hash/` without following symlinks and verifies it is a host-made
 /// read-only (`0444`), unlinked (`nlink == 1`) regular file whose bytes and length match `pin`
 /// without changing while read.
+fn is_sealed_kept(stat: &Stat) -> bool {
+    (stat.st_mode as u32 & 0o777) == 0o444 && stat.st_nlink == 1
+}
+
 fn open_kept(state: &Path, pin: &FilePin) -> Option<KeptFile> {
     let dir = open_kept_dir(state, false).ok()?;
     let (mut file, stat) = open_regular_at(&dir, OsStr::new(&pin.hash.to_hex()))?;
-    if (stat.st_mode as u32 & 0o777) != 0o444 || stat.st_nlink != 1 {
+    if !is_sealed_kept(&stat) {
         return None;
     }
     let before = FileStability::of(&stat)?;
@@ -782,7 +786,7 @@ fn open_kept(state: &Path, pin: &FilePin) -> Option<KeptFile> {
         return None;
     }
     let after = fstat(&file).ok()?;
-    if (after.st_mode as u32 & 0o777) != 0o444 || after.st_nlink != 1 {
+    if !is_sealed_kept(&after) {
         return None;
     }
     (FileStability::of(&after) == Some(before)).then_some(KeptFile {
