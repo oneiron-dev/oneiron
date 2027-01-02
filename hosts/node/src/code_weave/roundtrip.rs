@@ -730,9 +730,12 @@ impl CodeWeave {
                 landed.deleted.push((*path).clone());
             }
         }
-        touched
-            .files
-            .extend(gone.iter().filter_map(|(_, entry)| entry.file()));
+        // The commit drops what it has not, whichever parent holds it: a document only the second has goes as well.
+        touched.files.extend(before.iter().flat_map(|side| {
+            side.iter()
+                .filter(|(path, _)| !commit.files.contains_key(*path))
+                .filter_map(|(_, entry)| entry.file())
+        }));
         touched.paths.extend(paths);
         // A merge may keep one file at two paths. Its document stays at the path the first parent holds it at, or else
         // at the first path that takes it, and the other path opens a document of its own. One the vault opened stays

@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+
+use core_rows::memory::EntityId;
 
 use super::*;
 use crate::code_weave::git_object::{self, GitOid, MODE_EXEC, MODE_FILE, MODE_LINK};
@@ -27,9 +29,9 @@ const LIB: &str = concat!(
 );
 const MAIN: &str = "refs/heads/main";
 
-/// Stock git as a peer runs it, its own configuration closed off.
-pub(super) fn peer(at: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+/// Stock git as a peer runs it, its own configuration closed off, whether it succeeds or not.
+fn peer_tries(at: &Path, args: &[&str]) -> Output {
+    Command::new("git")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .envs([
@@ -49,7 +51,12 @@ pub(super) fn peer(at: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(at)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// What stock git answers a peer; it succeeds.
+pub(super) fn peer(at: &Path, args: &[&str]) -> String {
+    let out = peer_tries(at, args);
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -771,6 +778,69 @@ fn code_weave_a_merge_that_drops_bytes_only_its_second_parent_holds_takes_them_f
     push(&mut weave, &bare, &work, old).unwrap();
     let live = reopened(weave).live().clone();
     assert_eq!(live.keys().collect::<Vec<_>>(), ["other.txt"]);
+}
+
+/// The document that was at `p.txt` is deleted, `other.txt` alone is live, and the vault's next commit does not put
+/// `p.txt` back.
+fn p_txt_is_gone_for_good(weave: CodeWeave, document: EntityId) {
+    let mut weave = reopened(weave);
+    assert_eq!(weave.file_at("p.txt"), None);
+    assert_eq!(weave.live().keys().collect::<Vec<_>>(), ["other.txt"]);
+    assert!(weave.meta(document).unwrap().unwrap().deleted);
+    let next = weave
+        .commit("next", None, &agent("ada", "commit", 11))
+        .unwrap();
+    let entries = weave.frontier(next).unwrap().entries;
+    assert_eq!(entries.keys().collect::<Vec<_>>(), ["other.txt"]);
+}
+
+#[test]
+fn code_weave_a_merge_that_drops_a_document_only_its_second_parent_holds_takes_it_from_the_live_tree()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let holds = [None, Some(b"second\n".as_slice())];
+    let (mut weave, bare, work, old) = of_two_commits(tmp.path(), "p.txt", holds, false);
+    let p = weave.file_at("p.txt").expect("the head has a document");
+    merge_the_head_into_its_parent(&work);
+    peer(&work, &["rm", "-q", "p.txt"]);
+    peer(
+        &work,
+        &["commit", "-q", "--amend", "-m", "both, without it"],
+    );
+    push(&mut weave, &bare, &work, old).unwrap();
+    p_txt_is_gone_for_good(weave, p);
+}
+
+#[test]
+fn code_weave_a_merge_that_settles_a_deletion_against_the_vaults_committed_edit_as_deleted_deletes_the_document()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut weave = vault();
+    let act = agent("ada", "start", 1);
+    weave
+        .write_file("other.txt", MODE_FILE, b"other\n", &act)
+        .unwrap();
+    let brought_in = ("p.txt", MODE_FILE, b"one\ntwo\n".as_slice());
+    weave.bring_in([brought_in], &act).unwrap();
+    assert_eq!(live_bytes(&weave, "p.txt"), b"one\ntwo\n");
+    weave.commit("start", None, &act).unwrap();
+    let act = agent("ada", "an edit", 2);
+    weave
+        .write_file("p.txt", MODE_FILE, b"one\ntwo of the vault\n", &act)
+        .unwrap();
+    let p = weave.file_at("p.txt").expect("the edit opens a document");
+    let head = weave.commit("an edit", Some(id("green")), &act).unwrap();
+    let (bare, work, old) = exported(&mut weave, head, tmp.path(), "w");
+
+    peer(&work, &["checkout", "-q", "--detach", "main~1"]);
+    commit_of(&work, &[("p.txt", None)]);
+    let merge = peer_tries(&work, &["merge", "-q", "--no-ff", "main"]);
+    assert!(!merge.status.success(), "deleted here, edited there");
+    assert_eq!(peer(&work, &["status", "--porcelain"]), "DU p.txt");
+    peer(&work, &["rm", "-q", "p.txt"]);
+    peer(&work, &["commit", "-qm", "both, without it"]);
+    push(&mut weave, &bare, &work, old).unwrap();
+    p_txt_is_gone_for_good(weave, p);
 }
 
 #[test]
