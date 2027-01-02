@@ -622,41 +622,108 @@ impl ScannedDocument {
     }
 }
 
-/// The text operations of a document with the row each stands in, an edit of the old door among them as the link it is
-/// in the head's line.
-pub(crate) struct TextRows {
-    ops: BTreeMap<OpId, DocumentOp>,
-    keys: BTreeMap<OpId, RowKey>,
+/// One text operation of a document as its own row proves it: the row, the line it is of and what it was made on.
+struct TextRow {
+    key: RowKey,
+    line: DocumentId,
+    cause: Version,
 }
 
+impl Caused for TextRow {
+    fn causes(&self) -> &[OpId] {
+        &self.cause.heads
+    }
+}
+
+/// The text operations of a document for a reader who is given one exact cut of it, an edit of the old door among them
+/// as the link it is in the head's line.
+///
+/// An ordinary read mends what is not here: it takes an emptied operation under an erase's mark for the places of its
+/// characters, and chains an edit of the old door to the one before it that stands where the one it names does not
+/// ([`ScannedDocument::link_legacy`]). Here nothing is mended. A row that a mark keeps out, or that does not prove
+/// itself, is no operation, and what was made on it still names it: so a version that reaches it is not whole.
+pub(crate) struct TextRows(BTreeMap<OpId, TextRow>);
+
 impl TextRows {
-    /// Of the rows `scanned` of `entity`'s document. One that does not read as the operation its key names is none.
+    /// Of the rows `scanned` of `entity`'s document.
     pub(crate) fn of(view: &dyn View, entity: EntityId, scanned: Vec<(Vec<u8>, Row)>) -> TextRows {
-        let mut keys = BTreeMap::new();
-        for (key, _) in &scanned {
-            let key = RowKey::new(TABLE_DOCUMENT, key.clone());
-            if let Some((_, id)) = op_of_key(&key) {
-                keys.insert(id, key);
-            } else if crate::keys::document_key_parts(&key).is_some() {
-                keys.insert(link_id(&key.key), key);
+        let mut rows = BTreeMap::new();
+        // By key, so each writer's in the order of their numbers; `None`: an edit that is not to be read.
+        let mut edits: BTreeMap<RowKey, Option<DocumentEdit>> = marked_edits(view, entity).map(|key| (key, None)).collect();
+        for (key, row) in scanned {
+            let key = RowKey::new(TABLE_DOCUMENT, key);
+            if let Some((of, id)) = op_of_key(&key) {
+                if of == entity && let Some(op) = exact_op(view, &key, &row, entity, id) {
+                    let (line, cause) = (line_of(id, &op), op.cause);
+                    rows.insert(id, TextRow { key, line, cause });
+                }
+            } else if let Some((of, _, writer)) = crate::keys::document_key_parts(&key)
+                && of == entity
+            {
+                let edit = exact_edit(view, &key, &row, entity, writer);
+                edits.insert(key, edit);
             }
         }
-        let mut doc = scan_document(view, entity, Some(scanned));
-        doc.link_legacy(view, entity);
-        TextRows { ops: doc.ops, keys }
+        let mut previous = HashMap::new();
+        for (key, edit) in edits {
+            let Some((_, number, writer)) = crate::keys::document_key_parts(&key) else {
+                continue;
+            };
+            let id = link_id(&key.key);
+            // One that is not to be read is still the one before the writer's next.
+            let before = previous.insert(writer, id);
+            let cause = match edit {
+                None => continue,
+                // No edit is made on itself or on a later one.
+                Some(DocumentEdit { follows: Some(named), .. }) if named >= number => continue,
+                // The very one it names, here or not.
+                Some(DocumentEdit { follows: Some(named), .. }) => {
+                    Some(link_id(&crate::shapes::document_key(entity, named, writer).key))
+                }
+                Some(DocumentEdit { follows: None, .. }) => before,
+            };
+            let (line, cause) = (DocumentId::head(entity), Version::of(cause));
+            rows.insert(id, TextRow { key, line, cause });
+        }
+        TextRows(rows)
     }
 
     /// The operations `at` names, where each of them was written on `line`.
     pub(crate) fn on_line<'v>(&self, line: DocumentId, at: &'v Version) -> Option<&'v [OpId]> {
-        let of_line = |id: &OpId| self.ops.get(id).is_some_and(|op| line_of(*id, op) == line);
+        let of_line = |id: &OpId| self.0.get(id).is_some_and(|row| row.line == line);
         at.heads.iter().all(of_line).then_some(&at.heads[..])
     }
 
-    /// The rows of everything `at` holds; `None` where one of them is not here, an erased edit's too.
+    /// The rows of everything `at` holds; `None` where one of them is not here.
     pub(crate) fn held(&self, at: &Version) -> Option<Vec<RowKey>> {
-        let held = closure(&self.ops, at)?;
-        held.iter().map(|id| self.keys.get(id).cloned()).collect()
+        let held = closure(&self.0, at)?;
+        held.iter().map(|id| Some(self.0.get(id)?.key.clone())).collect()
     }
+}
+
+/// The operation at `key` where no mark keeps it out and its row proves it: by its id, or as one whose words were
+/// redacted, which says how its characters stand. Words that are gone under any other mark, or under none, are not
+/// redacted.
+fn exact_op(view: &dyn View, key: &RowKey, row: &Row, entity: EntityId, id: OpId) -> Option<DocumentOp> {
+    let mark = crate::marks::mark_of(view, key);
+    if mark.as_ref().is_some_and(|mark| mark.keeps_out()) {
+        return None;
+    }
+    let OperationRow { op, redaction_splits, .. } = bound_op(view, key, row, entity, id)?;
+    let redacted = matches!(mark, Some(crate::marks::Mark::Redacted { .. }));
+    let inserted = u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX);
+    let reads = (op.emptied == 0 || redacted) && valid_redaction_generations(op.emptied, inserted, &redaction_splits);
+    reads.then_some(op)
+}
+
+/// The edit of the old door at `key` where no mark keeps it out and its row is, to the last byte, an edit of that entity
+/// by that writer: one whose last field (the edit it names) is cut off would read as naming none.
+fn exact_edit(view: &dyn View, key: &RowKey, row: &Row, entity: EntityId, writer: Id) -> Option<DocumentEdit> {
+    if crate::marks::mark_of(view, key).is_some_and(|mark| mark.keeps_out()) {
+        return None;
+    }
+    let edit = crate::stored::read_whole::<DocumentEdit>(&row.body)?;
+    (edit.entity == entity && edit.writer.id == writer).then_some(edit)
 }
 
 /// The characters of the old door's `edits`, folded in their order, each with a place of its own: the operation id of

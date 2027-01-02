@@ -620,7 +620,11 @@ struct SavedApart {
 
 impl SavedApart {
     fn new() -> SavedApart {
-        let mut bed = Bed::new();
+        SavedApart::over(Bed::new())
+    }
+
+    /// The same saves over what wonder's document of `bed` says.
+    fn over(mut bed: Bed) -> SavedApart {
         let line = DocumentId::head(document_id(&id("wonder's")));
         let first = core_memory::text_ops::read_at(&bed.db.store.snapshot(), line, None).unwrap();
         let first = Frontiers::of(&Default::default(), &first.version);
@@ -821,6 +825,157 @@ fn a_row_of_the_bound_cut_that_is_withheld_withholds_it_and_a_row_of_another_sav
             assert_eq!(apart.read(&apart.bound, &apart.bound), [true; 2], "{what}");
         }
     }
+}
+
+/// What an erase or a delete keeps out is withheld though its row still stands, and the whole of the bound cut with it:
+/// the view gives no row, and Memory's door neither the text nor the layout. A row of another save, marked the same way,
+/// takes nothing.
+#[test]
+fn a_row_of_the_bound_cut_that_is_marked_gone_and_still_stands_withholds_it() {
+    use core_memory::text_ops::{OpRow, op_of_key};
+    let erased = |bed: &mut Bed, key: &RowKey| {
+        let cx = human_write(bed.db.owner.0, 30);
+        let begun = core_memory::erase_begin(&bed.db.store.snapshot(), &cx, key);
+        bed.db.apply_at(begun.unwrap().1, "an erase", 30);
+    };
+    let changes: [(&str, &dyn Fn(&mut Bed, &RowKey)); 3] = [
+        ("deleted", &|bed, key| {
+            let kind = bed.db.store.snapshot().get(key).unwrap().kind;
+            bed.put(delete_mark(key, kind, world("a"), 30));
+        }),
+        ("erased", &erased),
+        ("emptied, the places of its characters kept", &|bed, key| {
+            let row = bed.db.store.snapshot().get(key).unwrap();
+            let mut op: OpRow = row.read().unwrap();
+            op.op.emptied = op.op.insert.chars().count() as u32;
+            op.op.insert.clear();
+            erased(bed, key);
+            bed.put(Draft::of(key.clone(), row.kind, row.place, &op));
+        }),
+    ];
+    let rows = SavedApart::new();
+    let (cut, others) = (rows.of_the_cut(), &rows.rows[2] | &rows.rows[3]);
+    let mut wrong = Vec::new();
+    for (what, change) in changes {
+        for key in cut.iter().chain(&others) {
+            if what.starts_with("emptied") && op_of_key(key).is_none() {
+                continue;
+            }
+            let mut apart = SavedApart::new();
+            change(&mut apart.bed, key);
+            assert!(apart.bed.document_rows().contains(key), "its row stands");
+            let (given, read) = (
+                apart.bed.document_given(),
+                apart.read(&apart.bound, &apart.bound),
+            );
+            let reached = cut.contains(key);
+            let (whole, none) = (given == cut, given.is_empty());
+            if (whole, none) != (!reached, reached) || read != [!reached; 2] {
+                let rows = given.len();
+                wrong.push(format!(
+                    "{what}, of the cut: {reached}: {rows} rows, {read:?}: {key:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The edits of the old door that the bound cut stands on: each has to be here and readable, and so does the very one it
+/// names as the one before it. What is wrong of such edits beside the cut takes nothing of it.
+#[test]
+fn an_edit_of_the_old_door_whose_cause_is_not_here_withholds_the_bound_cut() {
+    use core_memory::shapes::{KIND_DOCUMENT_EDIT, document_key};
+    use core_memory::{DocumentEdit, Writer, WriterClass};
+    let entity = document_id(&id("wonder's"));
+    let edit = |writer: Id, number: u64, follows: Option<u64>| {
+        let edit = DocumentEdit {
+            entity,
+            offset: 0,
+            remove: 0,
+            insert: format!("edit {number}. "),
+            writer: Writer {
+                id: writer,
+                class: WriterClass::Human,
+            },
+            source: Source::UserStated,
+            follows,
+        };
+        let key = document_key(entity, number, writer);
+        Draft::of(key, KIND_DOCUMENT_EDIT, world("a"), &edit)
+    };
+    // Three edits of one writer that the first save stands on, each made on the one before it; and, once the saves are
+    // made, three of a writer that no save knew of.
+    let old_door = || {
+        let mut bed = Bed::new();
+        let owner = bed.db.owner.0;
+        for number in [0, 1, 2] {
+            bed.put(edit(owner, number, u64::checked_sub(number, 1)));
+        }
+        let mut apart = SavedApart::over(bed);
+        for number in [0, 1, 2] {
+            let beside = edit(id("another"), number, u64::checked_sub(number, 1));
+            apart.bed.put(beside);
+        }
+        (apart, owner)
+    };
+    let (apart, owner) = old_door();
+    let cut = apart.of_the_cut();
+    assert_eq!((apart.rows[0].len(), cut.len()), (4, 8));
+    assert_eq!(apart.bed.document_given(), cut);
+    assert_eq!(apart.read(&apart.bound, &apart.bound), [true; 2]);
+
+    let changes: [(&str, &dyn Fn(&mut Bed, Id)); 6] = [
+        (
+            "the one before it erased, its row still here",
+            &|bed, writer| {
+                let cx = human_write(bed.db.owner.0, 30);
+                let key = document_key(entity, 1, writer);
+                let begun = core_memory::erase_begin(&bed.db.store.snapshot(), &cx, &key);
+                bed.db.apply_at(begun.unwrap().1, "an erase", 30);
+                assert!(bed.document_rows().contains(&key), "its row stands");
+            },
+        ),
+        (
+            "the one before it deleted, its row still here",
+            &|bed, writer| {
+                let key = document_key(entity, 1, writer);
+                bed.put(delete_mark(&key, KIND_DOCUMENT_EDIT, world("a"), 30));
+            },
+        ),
+        ("the one before it not here", &|bed, writer| {
+            let gone = Batch::new().delete(document_key(entity, 1, writer));
+            bed.db.apply_at(gone, "a row that is not here", 30);
+        }),
+        ("the one before it no edit", &|bed, writer| {
+            bed.rewrite(&document_key(entity, 1, writer), |draft| {
+                draft.body = vec![0xff]
+            });
+        }),
+        ("made on itself", &|bed, writer| {
+            bed.put(edit(writer, 2, Some(2)));
+        }),
+        ("made on a later one", &|bed, writer| {
+            bed.put(edit(writer, 2, Some(7)));
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (what, change) in changes {
+        for (writer, reached) in [(owner, true), (id("another"), false)] {
+            let (mut apart, _) = old_door();
+            change(&mut apart.bed, writer);
+            let given = apart.bed.document_given();
+            let read = apart.read(&apart.bound, &apart.bound);
+            let (whole, none) = (given == cut, given.is_empty());
+            if (whole, none) != (!reached, reached) || read != [!reached; 2] {
+                let rows = given.len();
+                wrong.push(format!(
+                    "{what}, of the cut: {reached}: {rows} rows, {read:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Bound at two cuts of one document, each is read by itself: no layout of the one with the text of the other.

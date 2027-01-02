@@ -36,6 +36,7 @@ mod record_fields_and_corpus_stats;
 mod redactions;
 mod rosters;
 mod rows;
+mod rows_of_a_cut;
 mod second_pass;
 mod second_reading;
 mod source_in_batch;

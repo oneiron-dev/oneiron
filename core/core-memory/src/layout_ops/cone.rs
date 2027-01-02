@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// text's version does not name, the edits of every block that a step of this layout brings.
 ///
 /// `None`, failing closed: a version names an operation that is not of this line, or any operation reached is not here,
-/// does not read, is not the one its key names, or was kept out by an erase or a delete. Who may read the rows is the
-/// caller's to judge.
+/// does not read, is not the one its key names, or was kept out by an erase or a delete, whether or not its row still
+/// stands. That holds of the steps of the layout, the edits of the text and of the blocks, and the edits of the old door
+/// alike. Who may read the rows is the caller's to judge.
 pub fn rows_of_cut(
     view: &dyn View,
     document: DocumentId,
