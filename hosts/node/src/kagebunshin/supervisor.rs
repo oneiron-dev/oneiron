@@ -1931,6 +1931,7 @@ echo '{"type":"result","is_error":false,"result":"The ledger has 42 rows.","sess
                      "from": {"table": "memory.entity", "key": "the recipe"}}], "cursor": ["next"]})),
                 "memory.read_row" => ScriptedDoor::done(json!({"row": {"body": {
                     "kind": dreamer_recipe::RECIPE_KIND, "fields": {"path": path}}}})),
+                "setting.read" if args == dreamer_recipe::REFUSED_PLACES => ScriptedDoor::done(json!({"value": {"List": []}})),
                 "setting.read" => ScriptedDoor::done(json!({"value": {"Bool": true}})),
                 "dispatch.lane.claim" => ScriptedDoor::done(json!(LaneClaimed::Claimed(fence.clone()))),
                 "dispatch.lane.settle" => ScriptedDoor::done(json!({})),
@@ -1966,12 +1967,14 @@ echo '{"type":"result","is_error":false,"result":"The ledger has 42 rows.","sess
 
         let door = &sup.door;
         let recipe = [
-            "memory.read_row", "setting.read", "dispatch.lane.claim", "extract.owed.page", "extract.candidates",
-            "consolidate.settle", "extract.owed.done", "dreamer.pass", "dispatch.lane.settle",
+            "memory.read_row", "dispatch.lane.claim", "extract.owed.page", "extract.candidates", "consolidate.settle",
+            "extract.owed.done", "dreamer.pass", "dispatch.lane.settle",
         ];
         for verb in recipe {
             assert_eq!(door.count(verb), 1, "{verb}: {:?}", door.verbs());
         }
+        // The switch of the wakes, and the places the Owner keeps the Dreamer out of.
+        assert_eq!(door.count("setting.read"), 2, "{:?}", door.verbs());
         for verb in ["recall.ask", "agentdef.resolve", "memory.read_document_at", "dispatch.forks.list"] {
             assert_eq!(door.count(verb), 0, "{verb}");
         }

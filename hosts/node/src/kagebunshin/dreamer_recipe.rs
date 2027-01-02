@@ -29,15 +29,26 @@
 //!   of it is marked. The runner settles spans only where extraction's model answers inside the call: a model on the
 //!   vault's machine.
 //!
+//! - **The places kept out.** `dreamer.refused_places` is read at each place before anything else is asked there, by the
+//!   rule of the pass's own fence (`pack-dreamer`, `fence.rs`): an entry is the hex of a world's or a project's id, or
+//!   its first eight characters or more. A place it names is passed by: nothing is listed, sent, settled or marked
+//!   there. Where a wider place holds one that it names, the spans that stand there are taken out before
+//!   `extract.candidates` and stay owed. A list that is not read or does not read, and a span whose place is not read
+//!   while the list names any, are never taken for "nothing is kept out".
+//!
 //! The continuous recipe, for each place it works at: `extract.owed.page` (the best of what is owed a reading) →
 //! `extract.candidates` (many spans in one call) → `consolidate.settle` → `extract.owed.done` for the spans whose
 //! settlement answered (a span that was not read, whose candidate was left out or held, stays owed) → `dreamer.pass`
-//! over the rows that were read and the claims they came to, which writes the `dreamer.note`. A refusal of the pass is
+//! over the rows that were read and the claims they came to, which writes the `dreamer.note`. Of the turns that were
+//! read the pass is handed the imported ones alone: it reads those by their session's owner and refuses a call that
+//! names a live turn, whole, so a live one is settled and marked and never handed on. A refusal of the pass is
 //! an answer and is reported; a refusal of an earlier step ends the plan for that place, and nothing of it is marked.
 
 use super::door::{DoorError, KagebunshinDoor};
 use super::drivers::TurnOutcome;
 use super::process::CancelToken;
+use core_rows::conversation::TurnBody;
+use core_rows::scope::{Axis, Place};
 use forms_dispatch::{ClaimFence, LaneClaimArgs, LaneClaimed, LaneRenewArgs, LaneRenewed, LaneSettleArgs};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -51,6 +62,12 @@ pub const CONTINUOUS_FILE: &str = "recipes/continuous.md";
 pub const SUGGEST_FILE: &str = "recipes/suggest.md";
 pub const WAKES_ON: &str = "dreamer.wakes.on";
 pub const SUGGEST_ON: &str = "dreamer.suggest.on";
+/// The worlds and projects the Owner keeps the Dreamer out of: `pack_dreamer::keys::REFUSED_PLACES`.
+pub const REFUSED_PLACES: &str = "dreamer.refused_places";
+/// The fewest and the most hex characters an entry of that list has: of an id's beginning, and of a whole id.
+const ENTRY_LENGTH: std::ops::RangeInclusive<usize> = 8..=66;
+/// The pass's own word for a place it is kept out of, and for a list that does not read.
+pub const WORD_PLACE_REFUSED: &str = "dreamer.place_refused";
 
 /// How many owed spans one occurrence reads at one place at the most; the rest stays owed to the next.
 pub const SPANS_A_PLACE: u32 = 32;
@@ -126,6 +143,8 @@ type Refused = (String, String);
 #[derive(Default)]
 struct Tally {
     places: usize,
+    /// The places among them that `dreamer.refused_places` names: nothing was asked there.
+    kept_out: usize,
     owed: usize,
     unread: BTreeMap<String, usize>,
     left_out: usize,
@@ -202,6 +221,69 @@ fn reads_as_candidates(found: &Value) -> bool {
     ["candidates", "unread", "left_out"].iter().all(|list| found[*list].is_array())
 }
 
+/// The Owner's list of refused places as it is in force at one place.
+struct RefusedPlaces(Vec<String>);
+
+impl RefusedPlaces {
+    /// The list as `setting.read` answers it. `None`: no list, or an entry of it is no id of a place.
+    fn read(answer: &Value) -> Option<Self> {
+        let entry = |value: &Value| {
+            let text = value["Text"].as_str()?.trim().to_ascii_lowercase();
+            (ENTRY_LENGTH.contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(text)
+        };
+        answer["value"]["List"].as_array()?.iter().map(entry).collect::<Option<_>>().map(Self)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether the list names the world or the project of `place`: by the id's full hex, by its short text (without
+    /// the rule's byte), or by the beginning of either.
+    fn names(&self, place: &Place) -> bool {
+        let project = match place.project {
+            Axis::One(project) => Some(project),
+            Axis::Whole => None,
+        };
+        std::iter::once(place.world).chain(project).any(|id| {
+            let full = id.to_hex();
+            self.0.iter().any(|entry| full.starts_with(entry) || full[2..].starts_with(entry))
+        })
+    }
+}
+
+/// A place as the Door writes it. `None`: the vault's own (`null`), or what names no place.
+fn place_of(value: &Value) -> Option<Place> {
+    serde_json::from_value(value.clone()).ok()
+}
+
+/// Where the row that `memory.read_row` showed stands, when it is a turn that was imported: the mark its importer kept
+/// on it. Nothing of its words is taken.
+fn imported_turn(shown: &Value) -> Option<Place> {
+    let stored: Vec<u8> = serde_json::from_value(shown.pointer("/row/body")?.clone()).ok()?;
+    let turn: TurnBody = core_rows::form::decode(&stored).ok()?;
+    let kept: Value = serde_json::from_slice(&turn.kept).ok()?;
+    (kept["imported"] == true).then(|| place_of(&shown["row"]["place"])).flatten()
+}
+
+/// The pass reads an imported turn together with its messages, which are shown at the turn's own place and not at one
+/// around it: a turn that stands further in than the run is passed over where it stands.
+fn stands_further_in(turn: &Place, run: Option<&Place>) -> bool {
+    match run {
+        Some(run) => turn != run && turn.is_inside(run),
+        None => *turn != Place::whole_world(turn.world),
+    }
+}
+
+/// Adds each of `more` that is not among `rows`.
+fn add(rows: &mut Vec<Value>, more: impl IntoIterator<Item = Value>) {
+    for row in more {
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
+    }
+}
+
 impl Runner<'_> {
     fn whole(&mut self) -> Step<String> {
         let recipe = self.recipe()?;
@@ -256,6 +338,16 @@ impl Runner<'_> {
                 answered => return self.answered(verb, answered),
             }
         }
+    }
+
+    /// What the Door shows of one row, asked once, after a look for a stop and a renewal that is due. `None`: it is not
+    /// shown, whatever the reason.
+    fn row(&mut self, key: &Value, place: &Value) -> Step<Option<Value>> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(Stop::Cancelled);
+        }
+        self.renew()?;
+        Ok(self.call("memory.read_row", key, place)?.ok())
     }
 
     /// The call name of the next step: its own, and the same however often that step is asked again.
@@ -415,15 +507,66 @@ impl Runner<'_> {
             tally.lines.push(format!("- {verb} was refused ({word}): the plan for this place ended, and nothing of it was marked"));
         };
         tally.lines.push(format!("place {place}:"));
-        // 1. The best of what is owed a reading.
-        let asked = json!({"state": "Owed", "after": null, "limit": SPANS_A_PLACE});
-        let page = match self.ask("extract.owed.page", &asked, place)? {
-            Ok(page) => page,
-            Err(no) => return Ok(refused(tally, "extract.owed.page", no)),
+        // 0. Whether the Owner keeps the Dreamer out of it. Nothing is listed here before that is known.
+        let asked = self.ask("setting.read", &json!(REFUSED_PLACES), place)?;
+        let here = place_of(place);
+        let mut closed = |why: &str| {
+            tally.refused.push(format!("{REFUSED_PLACES}: {WORD_PLACE_REFUSED}"));
+            tally.lines.push(format!("- {why}: nothing was asked at this place"));
         };
-        let sources: Vec<Value> = list(&page["spans"]).iter().map(|span| span["source"].clone()).filter(|s| !s.is_null()).collect();
+        let kept_out = match asked {
+            Ok(answer) => match RefusedPlaces::read(&answer) {
+                Some(kept_out) => kept_out,
+                None => return Ok(closed(&format!("{REFUSED_PLACES} does not read as a list of ids of places"))),
+            },
+            Err((word, _)) => return Ok(closed(&format!("{REFUSED_PLACES} is not read ({word})"))),
+        };
+        match &here {
+            None if !kept_out.is_empty() => return Ok(closed(&format!("{REFUSED_PLACES} names places, and this one names no world to hold against it"))),
+            Some(here) if kept_out.names(here) => {
+                tally.kept_out += 1;
+                tally.lines.push(format!("- the Owner keeps the Dreamer out of this place ({REFUSED_PLACES}): nothing was asked here"));
+                return Ok(());
+            }
+            _ => {}
+        }
+        // 1. The best of what is owed a reading. Spans that stand where the Dreamer is kept out take no room among
+        // them: the pages behind are read until there are enough, or no more.
+        let (mut sources, mut after, mut left) = (Vec::<Value>::new(), Value::Null, 0_usize);
+        let more = loop {
+            let asked = json!({"state": "Owed", "after": after, "limit": SPANS_A_PLACE});
+            let page = match self.ask("extract.owed.page", &asked, place)? {
+                Ok(page) => page,
+                Err(no) => return Ok(refused(tally, "extract.owed.page", no)),
+            };
+            let next = page["next"].clone();
+            let mut room = true;
+            for source in list(&page["spans"]).iter().map(|span| &span["source"]).filter(|source| !source.is_null()) {
+                if sources.len() >= SPANS_A_PLACE as usize {
+                    room = false;
+                    break;
+                }
+                if !kept_out.is_empty() {
+                    let stands = self.row(&source["key"], place)?.and_then(|shown| place_of(&shown["row"]["place"]));
+                    if stands.is_none_or(|stands| kept_out.names(&stands)) {
+                        left += 1;
+                        continue;
+                    }
+                }
+                sources.push(source.clone());
+            }
+            let full = !room || sources.len() >= SPANS_A_PLACE as usize;
+            // With nothing kept out one page is all that is asked. A page that leads to itself ends the reading too.
+            if kept_out.is_empty() || full || next.is_null() || next == after {
+                break !room || !next.is_null();
+            }
+            after = next;
+        };
         tally.owed += sources.len();
-        tally.lines.push(format!("- owed: {} span(s){}", sources.len(), if page["next"].is_null() { "" } else { ", and more behind them" }));
+        tally.lines.push(format!("- owed: {} span(s){}", sources.len(), if more { ", and more behind them" } else { "" }));
+        if left > 0 {
+            tally.lines.push(format!("- {left} span(s) stand where the Dreamer is kept out, or where that is not known: they were not read and stay owed"));
+        }
         if sources.is_empty() {
             return Ok(());
         }
@@ -454,8 +597,12 @@ impl Runner<'_> {
             item.map(|item| &item["outcome"])
         };
         // 4. A span is done when it was read and every candidate of it has its answer; a held one stays owed.
-        let (mut done, mut rows): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
-        let mut claims: Vec<Value> = Vec::new();
+        let mut done: Vec<Value> = Vec::new();
+        // What the pass is handed here, and apart from it, by the place they stand at, the imported turns further in.
+        let mut rows: Vec<Value> = Vec::new();
+        let mut came_here: Vec<Value> = Vec::new();
+        let mut further_in: BTreeMap<Place, (Vec<Value>, Vec<Value>)> = BTreeMap::new();
+        let mut live = 0_usize;
         for source in &sources {
             if let Some(unread) = list(&found["unread"]).iter().find(|u| &u["source"] == source) {
                 *tally.unread.entry(tag(&unread["why"]).unwrap_or("unread").to_owned()).or_default() += 1;
@@ -488,28 +635,60 @@ impl Runner<'_> {
                 continue;
             }
             done.push(source.clone());
-            if matches!(source["key"]["table"].as_str(), Some("memory.entity" | "memory.record")) {
-                rows.push(source["key"].clone());
+            match source["key"]["table"].as_str() {
+                Some("memory.entity" | "memory.record") => rows.push(source["key"].clone()),
+                Some("memory.turn") => match self.row(&source["key"], place)?.as_ref().and_then(imported_turn) {
+                    Some(stands) if stands_further_in(&stands, here.as_ref()) => {
+                        let (turns, claims) = further_in.entry(stands).or_default();
+                        turns.push(source["key"].clone());
+                        claims.extend(came_to);
+                        continue;
+                    }
+                    Some(_) => rows.push(source["key"].clone()),
+                    None => live += 1,
+                },
+                _ => {}
             }
-            claims.extend(came_to);
+            came_here.extend(came_to);
         }
         if !done.is_empty() {
             match self.ask("extract.owed.done", &json!({"spans": done}), place)? {
-                Ok(marked) => tally.marked += marked["changed"].as_u64().unwrap_or(0),
+                Ok(marked) => {
+                    tally.marked += marked["changed"].as_u64().unwrap_or(0);
+                    // The vault marks a settled span by itself too, and may have been first.
+                    if let Some(stood) = marked["unchanged"].as_u64().filter(|stood| *stood > 0) {
+                        tally.lines.push(format!("- {stood} span(s) were left as they stood: marked before, or moved since they were read"));
+                    }
+                }
                 Err(no) => return Ok(refused(tally, "extract.owed.done", no)),
             }
         }
         tally.lines.push(format!("- read and settled: {} span(s), marked done", done.len()));
+        if live > 0 {
+            tally.lines.push(format!("- {live} turn(s) of them are live, or do not read as imported: the pass is not handed them"));
+        }
         // 5. The pass over what was read and what it came to: it alone writes the note.
-        for claim in claims {
-            if !rows.contains(&claim) {
-                rows.push(claim);
-            }
+        add(&mut rows, came_here);
+        let mut passes = Vec::new();
+        for (stands, (mut turns, claims)) in further_in {
+            add(&mut turns, claims.into_iter().filter(|claim| !rows.contains(claim)));
+            passes.push((json!(stands), turns));
         }
-        if rows.is_empty() {
+        if !rows.is_empty() {
+            passes.insert(0, (place.clone(), rows));
+        }
+        if passes.is_empty() {
             tally.lines.push("- dreamer.pass: no row to read, no note".into());
-            return Ok(());
         }
+        for (at, rows) in passes {
+            self.pass(&rows, &at, tally)?;
+        }
+        Ok(())
+    }
+
+    /// One pass over `rows`, at the place they are shown at. A refusal of it is an answer: what was settled stands,
+    /// and no note was written there.
+    fn pass(&mut self, rows: &[Value], place: &Value, tally: &mut Tally) -> Step<()> {
         match self.ask("dreamer.pass", &json!({"rows": rows}), place)? {
             Ok(passed) => match passed["note"].as_str() {
                 Some(note) => {
@@ -518,7 +697,6 @@ impl Runner<'_> {
                 }
                 None => tally.lines.push("- dreamer.pass answered and named no note: no note is reported here".into()),
             },
-            // A refusal of the pass is an answer: what was settled stands, and no note was written here.
             Err((word, _)) => tally.lines.push(format!("- dreamer.pass was refused ({word}): no note here")),
         }
         Ok(())
@@ -536,10 +714,14 @@ impl Tally {
             notes => format!("note {}", notes.join(", ")),
         };
         let mut text = format!(
-            "Takeaway: {}: {} span(s) owed at {} place(s), {} marked done, {} left owed; outcomes: {}; {}.",
+            "Takeaway: {}: {} span(s) owed at {} place(s){}, {} marked done, {} left owed; outcomes: {}; {}.",
             recipe.job(),
             self.owed,
-            self.places,
+            self.places - self.kept_out,
+            match self.kept_out {
+                0 => String::new(),
+                kept_out => format!(" ({kept_out} more kept out by {REFUSED_PLACES})"),
+            },
             self.marked,
             self.kept_owed + self.unread.values().sum::<usize>(),
             counted(&self.outcomes),
@@ -563,6 +745,7 @@ mod tests {
     use super::super::process::cancel_token;
     use super::*;
     use forms_dispatch::{ForkSpec, HarnessWant, this_vault};
+    use std::sync::Mutex;
 
     fn id(n: u8) -> core_base::Id {
         super::super::drivers::raw_api::tests::id(&n.to_string())
@@ -611,6 +794,7 @@ mod tests {
         ScriptedDoor::new(move |verb, args| match verb {
             "memory.read_row" => ScriptedDoor::done(json!({"row": {"body": {"kind": RECIPE_KIND, "fields": {"path": path}}}})),
             "setting.read" if args == WAKES_ON => ScriptedDoor::done(json!({"value": {"Bool": wakes_on}})),
+            "setting.read" if args == REFUSED_PLACES => ScriptedDoor::done(json!({"value": {"List": []}})),
             "setting.read" => ScriptedDoor::done(json!({"value": {"Bool": suggest_on}})),
             "dispatch.lane.claim" => ScriptedDoor::done(json!(LaneClaimed::Claimed(fence(&occ)))),
             "dispatch.lane.settle" => ScriptedDoor::done(json!({})),
@@ -643,7 +827,7 @@ mod tests {
         let text = text_of(run(&door, &occurrence(), &cancel_token()));
         let verbs = door.verbs();
         let order = [
-            "memory.read_row", "setting.read", "dispatch.lane.claim", "extract.owed.page", "extract.candidates",
+            "memory.read_row", "setting.read", "dispatch.lane.claim", "setting.read", "extract.owed.page", "extract.candidates",
             "consolidate.settle", "extract.owed.done", "dreamer.pass", "dispatch.lane.settle",
         ];
         assert_eq!(verbs, order);
@@ -808,5 +992,230 @@ mod tests {
         });
         assert_eq!(run(&door, &soon, &cancel_token()).word(), Some(WORD_LANE_NOT_HELD));
         assert_eq!(door.verbs(), ["memory.read_row", "setting.read", "dispatch.lane.claim", "dispatch.lane.renew"]);
+    }
+
+    fn place_in(world: core_base::Id, project: Option<core_base::Id>) -> Place {
+        Place { project: project.map_or(Axis::Whole, Axis::One), ..Place::whole_world(world) }
+    }
+
+    /// The vault of [`vault`] with `dreamer.refused_places` answered as `listed`, and each owed row standing at the
+    /// place `stands` says (`None`: its row is not shown).
+    fn vault_that_keeps_out(listed: crate::kagebunshin::door::DoorResult<Value>, stands: fn(u64) -> Option<Place>) -> ScriptedDoor {
+        let (inner, listed) = (vault(CONTINUOUS_FILE, true, true), Mutex::new(listed));
+        ScriptedDoor::new(move |verb, args| match verb {
+            "setting.read" if args == REFUSED_PLACES => match &*listed.lock().unwrap() {
+                Ok(answer) => Ok(answer.clone()),
+                Err(_) => Err(DoorError::Refusal { verb: verb.into(), word: "gate.not_admitted".into(), why: "no".into(), actor: None }),
+            },
+            "memory.read_row" if args["key"].as_array().is_some_and(|key| key.len() == 1) => match stands(args["key"][0].as_u64().unwrap()) {
+                Some(place) => ScriptedDoor::done(json!({"row": {"place": place, "body": {"label": "the words of a row"}}})),
+                None => ScriptedDoor::done(Value::Null),
+            },
+            _ => inner.call(verb, args, None, None),
+        })
+    }
+
+    fn entries(texts: &[String]) -> crate::kagebunshin::door::DoorResult<Value> {
+        let list: Vec<Value> = texts.iter().map(|text| json!({"Text": text})).collect();
+        ScriptedDoor::done(json!({"value": {"List": list}}))
+    }
+
+    /// The steps that list, send, settle, mark or pass over what is owed.
+    fn touched(door: &ScriptedDoor) -> [usize; 5] {
+        ["extract.owed.page", "extract.candidates", "consolidate.settle", "extract.owed.done", "dreamer.pass"].map(|verb| door.count(verb))
+    }
+
+    /// Astra P1: the Owner's list is asked before anything of a place is. Every spelling the pass's own fence takes
+    /// names the place here, and the other places of the same occurrence are worked at.
+    #[test]
+    fn a_place_the_owner_keeps_the_dreamer_out_of_is_passed_by_before_anything_is_listed_there() {
+        let (world, refused, open) = (id(4), id(5), id(6));
+        let hex = refused.to_hex();
+        for text in [hex.clone(), hex[2..].to_owned(), hex[..8].to_owned(), hex[2..10].to_owned(), hex.to_uppercase(), format!(" {hex} ")] {
+            let door = vault_that_keeps_out(entries(std::slice::from_ref(&text)), |_| Some(place_in(id(4), Some(id(6)))));
+            let mut occ = occurrence();
+            occ.work_places = vec![json!(place_in(world, Some(refused))), json!(place_in(world, Some(open)))];
+            let said = text_of(run(&door, &occ, &cancel_token()));
+            assert_eq!(touched(&door), [1, 1, 1, 1, 1], "{text}");
+            let calls = door.calls();
+            let asked: Vec<_> = calls.iter().filter(|c| c.1 == REFUSED_PLACES).collect();
+            assert_eq!(asked.len(), 2, "the list is read at each place");
+            assert!(said.contains("owed at 1 place(s) (1 more kept out by dreamer.refused_places), 2 marked done"), "{said}");
+            assert!(said.contains("note the-note") && !said.contains("the words of a row"), "{said}");
+
+            occ.work_places.truncate(1);
+            let door = vault_that_keeps_out(entries(&[text]), |_| None);
+            assert!(text_of(run(&door, &occ, &cancel_token())).contains("0 marked done"));
+            assert_eq!((touched(&door), door.count("dispatch.lane.settle")), ([0; 5], 1));
+        }
+        // A world it names holds every place of that world.
+        for project in [None, Some(open)] {
+            let door = vault_that_keeps_out(entries(&[world.to_hex()]), |_| None);
+            let mut occ = occurrence();
+            occ.work_places = vec![json!(place_in(world, project))];
+            text_of(run(&door, &occ, &cancel_token()));
+            assert_eq!(touched(&door), [0; 5]);
+        }
+    }
+
+    #[test]
+    fn a_list_of_refused_places_that_does_not_read_keeps_the_runner_out_of_every_place() {
+        let good = id(5).to_hex();
+        let wrong = [
+            entries(&["0132e28".into()]),
+            entries(&[String::new()]),
+            entries(&["the owner's home".into()]),
+            entries(&["0".repeat(67)]),
+            entries(&[good.clone(), "short".into()]),
+            ScriptedDoor::done(json!({"value": {"List": [{"Int": 12_345_678}]}})),
+            ScriptedDoor::done(json!({"value": {"Text": good}})),
+            ScriptedDoor::done(json!({"value": {"Bool": false}})),
+            ScriptedDoor::done(json!({"value": null})),
+            ScriptedDoor::done(Value::Null),
+            Err(DoorError::Held("refused".into())),
+        ];
+        for listed in wrong {
+            let what = format!("{listed:?}");
+            let door = vault_that_keeps_out(listed, |_| None);
+            let mut occ = occurrence();
+            occ.work_places = vec![json!(place_in(id(4), Some(id(6))))];
+            let outcome = run(&door, &occ, &cancel_token());
+            assert_eq!(outcome.word(), Some(WORD_STEP_REFUSED), "{what}");
+            let TurnOutcome::Failed { why, .. } = outcome else { panic!("a failure: {outcome:?}") };
+            assert!(why.contains(WORD_PLACE_REFUSED), "{what}: {why}");
+            assert_eq!((touched(&door), door.count("dispatch.lane.settle")), ([0; 5], 1), "{what}");
+        }
+        // A list that names a place, and a place of work that names no world: whether it is that place is not known.
+        for nowhere in [Value::Null, json!("a world"), json!({"world": "not an id"})] {
+            let door = vault_that_keeps_out(entries(&[id(5).to_hex()]), |_| None);
+            let mut occ = occurrence();
+            occ.work_places = vec![nowhere];
+            assert_eq!(run(&door, &occ, &cancel_token()).word(), Some(WORD_STEP_REFUSED));
+            assert_eq!(touched(&door), [0; 5]);
+        }
+    }
+
+    #[test]
+    fn what_stands_further_in_where_the_dreamer_is_kept_out_is_taken_out_before_the_reading() {
+        // At the world: the first span stands in the refused project, the second's place is not shown.
+        let door = vault_that_keeps_out(entries(&[id(5).to_hex()]), |n| match n {
+            1 => Some(place_in(id(4), Some(id(5)))),
+            2 => None,
+            3 => Some(place_in(id(4), None)),
+            _ => Some(place_in(id(4), Some(id(6)))),
+        });
+        let mut occ = occurrence();
+        occ.work_places = vec![json!(place_in(id(4), None))];
+        let said = text_of(run(&door, &occ, &cancel_token()));
+        let calls = door.calls();
+        let args_of = |verb: &str| calls.iter().find(|c| c.0 == verb).map(|c| c.1.clone()).unwrap();
+        assert_eq!(args_of("extract.candidates"), json!({"sources": [source(3), source(4)]}));
+        assert_eq!(args_of("extract.owed.done"), json!({"spans": [source(4)]}));
+        assert!(said.contains("2 span(s) stand where the Dreamer is kept out"), "{said}");
+
+        // A first page of refused spans alone does not keep the runner from what is owed behind it.
+        let inner = vault_that_keeps_out(entries(&[id(5).to_hex()]), |n| Some(place_in(id(4), Some(id(if n == 9 { 5 } else { 6 })))));
+        let door = ScriptedDoor::new(move |verb, args| match verb {
+            "extract.owed.page" if args["after"].is_null() => {
+                ScriptedDoor::done(json!({"spans": [{"source": source(9)}], "next": {"table": "extract.owed", "key": [1]}}))
+            }
+            _ => inner.call(verb, args, None, None),
+        });
+        text_of(run(&door, &occ, &cancel_token()));
+        let calls = door.calls();
+        let pages: Vec<_> = calls.iter().filter(|c| c.0 == "extract.owed.page").map(|c| c.1["after"].clone()).collect();
+        assert_eq!(pages, [Value::Null, json!({"table": "extract.owed", "key": [1]})]);
+        let read = calls.iter().find(|c| c.0 == "extract.candidates").map(|c| c.1.clone()).unwrap();
+        assert_eq!(read, json!({"sources": [source(1), source(2), source(3), source(4)]}));
+    }
+
+    fn turn(n: u8) -> Value {
+        json!({"key": {"table": "memory.turn", "key": [n]}, "version": format!("v{n}")})
+    }
+
+    /// The row of a turn as the Door shows it: its body is the stored bytes.
+    fn turn_row(place: Place, kept: &[u8]) -> Value {
+        let body = TurnBody {
+            conversation: core_rows::conversation::ConversationId(id(1)),
+            session: core_rows::conversation::SessionId(id(2)),
+            author: id(3),
+            at: core_rows::scope::Moment(1),
+            follows: None,
+            thread: None,
+            text: "words nobody else is told".into(),
+            level: 1,
+            kept: kept.to_vec(),
+        };
+        json!({"row": {"place": place, "body": core_rows::form::encode(&body).unwrap()}})
+    }
+
+    /// A vault that owes `owed`, reads each span to one new claim of its own number, and shows the turns 1 and 2 as
+    /// imported (2 further in, in a project), 3 as live and 4 not at all.
+    fn vault_with_turns(owed: Vec<Value>) -> ScriptedDoor {
+        let inner = vault(CONTINUOUS_FILE, true, true);
+        ScriptedDoor::new(move |verb, args| match verb {
+            "extract.owed.page" => {
+                let spans: Vec<Value> = owed.iter().map(|source| json!({"source": source})).collect();
+                ScriptedDoor::done(json!({"spans": spans, "next": null}))
+            }
+            "memory.read_row" if args["table"] == "memory.turn" => ScriptedDoor::done(match args["key"][0].as_u64().unwrap() {
+                1 => turn_row(place_in(id(4), None), br#"{"imported": true}"#),
+                2 => turn_row(place_in(id(4), Some(id(6))), br#"{"imported": true}"#),
+                3 => turn_row(place_in(id(4), None), br#"{"imported": "true"}"#),
+                _ => Value::Null,
+            }),
+            "extract.candidates" => {
+                let found: Vec<Value> = list(&args["sources"]).iter().map(|source| json!({"source": source})).collect();
+                ScriptedDoor::done(json!({"candidates": found, "unread": [], "left_out": []}))
+            }
+            "consolidate.settle" => {
+                let items: Vec<Value> = list(&args["candidates"]).iter().enumerate().map(|(index, found)| {
+                    let claim = json!({"table": "memory.claim", "key": found["source"]["key"]["key"]});
+                    json!({"candidate": index, "outcome": {"NewClaim": {"claim": claim}}})
+                }).collect();
+                ScriptedDoor::done(json!({"items": items}))
+            }
+            // The pass refuses a call that names a turn that is not imported, whole.
+            "dreamer.pass" if list(&args["rows"]).iter().any(|row| row["table"] == "memory.turn" && row["key"][0].as_u64() > Some(2)) => {
+                Err(DoorError::Refusal { verb: verb.into(), word: "dreamer.source_not_shown".into(), why: "no".into(), actor: None })
+            }
+            _ => inner.call(verb, args, None, None),
+        })
+    }
+
+    fn passes(door: &ScriptedDoor) -> Vec<Value> {
+        door.calls().iter().filter(|c| c.0 == "dreamer.pass").map(|c| c.1["rows"].clone()).collect()
+    }
+
+    fn claim(n: u8) -> Value {
+        json!({"table": "memory.claim", "key": [n]})
+    }
+
+    #[test]
+    fn an_imported_turn_is_handed_to_the_pass_and_a_live_one_never_is() {
+        let mut occ = occurrence();
+        occ.work_places = vec![json!(place_in(id(4), None))];
+        let went = |owed: Vec<Value>| {
+            let door = vault_with_turns(owed.clone());
+            let said = text_of(run(&door, &occ, &cancel_token()));
+            assert!(said.contains(&format!("{} marked done", owed.len())), "every settled span is marked: {said}");
+            assert!(!said.contains("words nobody else is told") && !said.contains("refused"), "{said}");
+            assert_eq!(door.count("recall.ask"), 0);
+            (passes(&door), said)
+        };
+        // Alone.
+        assert_eq!(went(vec![turn(1)]).0, [json!([turn(1)["key"], claim(1)])]);
+        // Beside an entity and a record.
+        let record = json!({"key": {"table": "memory.record", "key": [8]}, "version": "v8"});
+        let (beside, _) = went(vec![source(7), turn(1), record.clone()]);
+        assert_eq!(beside, [json!([source(7)["key"], turn(1)["key"], record["key"], claim(7), claim(1), claim(8)])]);
+        // A live turn, and one that is not shown, are settled and marked, and do not cost the others their note.
+        let (mixed, said) = went(vec![turn(3), turn(1), turn(4)]);
+        assert_eq!(mixed, [json!([turn(1)["key"], claim(3), claim(1), claim(4)])]);
+        assert!(said.contains("2 turn(s) of them are live") && said.contains("note the-note"), "{said}");
+        // One further in is passed over where it stands, with what it alone came to.
+        let door = vault_with_turns(vec![turn(2), turn(1)]);
+        text_of(run(&door, &occ, &cancel_token()));
+        assert_eq!(passes(&door), [json!([turn(1)["key"], claim(1)]), json!([turn(2)["key"], claim(2)])]);
     }
 }
