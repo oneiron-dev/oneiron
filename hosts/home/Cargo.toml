@@ -56,6 +56,7 @@ pack-compute-scheduler = { path = "../../packs/pack-compute-scheduler" }
 pack-document-editing = { path = "../../packs/pack-document-editing" }
 pack-entity-resolution = { path = "../../packs/pack-entity-resolution" }
 pack-experiment-loop = { path = "../../packs/pack-experiment-loop" }
+pack-feedback = { path = "../../packs/pack-feedback" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
 pack-grant-slate = { path = "../../packs/pack-grant-slate" }
 pack-hubs = { path = "../../packs/pack-hubs" }

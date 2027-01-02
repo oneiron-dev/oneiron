@@ -2871,6 +2871,7 @@ dependencies = [
  "pack-document-editing",
  "pack-entity-resolution",
  "pack-experiment-loop",
+ "pack-feedback",
  "pack-gpu-jobs",
  "pack-grant-slate",
  "pack-hubs",
@@ -5640,6 +5641,20 @@ dependencies = [
  "proptest",
  "serde",
  "unicode-normalization",
+]
+
+[[package]]
+name = "pack-feedback"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "host-node",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

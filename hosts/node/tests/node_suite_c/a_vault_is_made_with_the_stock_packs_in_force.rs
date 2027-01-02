@@ -37,6 +37,7 @@ const STOCK_PACKS: &[&str] = &[
     "fold",
     "themes",
     "room",
+    "feedback",
 ];
 
 const NAMED_VERBS: &[&str] = &[
@@ -249,7 +250,12 @@ fn a_joining_copy_is_made_with_nothing_in_force() {
 #[test]
 fn a_fresh_stock_vault_runs_its_jobs_turns_and_no_request_leaves() {
     let service = Service::start(vec![]);
-    let external = ["api.openai.com", "openrouter.ai", "api.anthropic.com"];
+    let external = [
+        "api.openai.com",
+        "openrouter.ai",
+        "api.anthropic.com",
+        "oneiron.dev",
+    ];
     let hosts = external.map(|h| format!("{h}={}", service.address()));
     let flags: Vec<_> = hosts.iter().flat_map(|h| ["--reach", h.as_str()]).collect();
     let (mut home, _) = Home::of_a_making_with_flags(&["--stock"], &flags);

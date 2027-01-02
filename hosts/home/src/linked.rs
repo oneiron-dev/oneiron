@@ -41,6 +41,7 @@ pub const STOCK_PACKS: &[&str] = &[
     "fold",
     "themes",
     "room",
+    "feedback",
 ];
 
 /// Stock packs come first. The Owner can install the remaining packs by name.
@@ -164,6 +165,11 @@ pub fn linked() -> Linked {
             pack_room_participation::declaration(),
             pack_room_participation::body(),
             room::forms,
+        )
+        .pack(
+            pack_feedback::declaration(),
+            pack_feedback::body(),
+            pack_feedback::forms,
         );
     let rest = rest_of_the_tree();
     home.compiled.extend(rest.compiled);

@@ -49,6 +49,7 @@ const __PAGED_VERBS = Object.freeze({
     "extract.owed.page": {
         inKey: "after", outKey: "next", listKey: "spans", kind: "token", first: { limit: 100 }
     },
+    "feedback.list": { inKey: "after", outKey: "next", listKey: "items", kind: "token", first: { limit: 100 } },
     "fold.output.read": {
         inKey: "from", outKey: "total", listKey: "bytes", kind: "count", first: { from: 0, len: 65536 }
     },

@@ -1,0 +1,26 @@
+[package]
+name = "pack-feedback"
+description = "Built-in, configurable, grant-based local and global anonymous feedback with native Check-In approval."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+host-node = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+serde_json = { workspace = true }
+
+[[test]]
+name = "feedback"
+path = "tests/feedback/main.rs"
